@@ -683,6 +683,44 @@ final class LauncherBackend
             setKv(mob, "astc", "1");
             fixed.add("astc=1");
         }
+        String rawAt = getKv(mob, "astcThreads", "");
+        if (!rawAt.isEmpty())
+        {
+            try
+            {
+                if (Integer.parseInt(rawAt) > 2)
+                {
+                    setKv(mob, "astcThreads", "2");
+                    fixed.add("astcThreads=2");
+                }
+            }
+            catch (Throwable ignored) {}
+        }
+        String rawAq = getKv(mob, "astcQuality", "");
+        if ("98".equals(rawAq) || "85".equals(rawAq))
+        {
+            setKv(mob, "astcQuality", "10");
+            fixed.add("astcQuality=10");
+        }
+        String rawAc = getKv(mob, "astcCacheMB", "");
+        if (!rawAc.isEmpty() && !"auto".equalsIgnoreCase(rawAc))
+        {
+            try
+            {
+                long acMb = Long.parseLong(rawAc);
+                if (acMb > 0L && acMb < 2048L)
+                {
+                    removeKv(mob, "astcCacheMB");
+                    fixed.add("astcCacheMB=auto");
+                }
+            }
+            catch (Throwable ignored) {}
+        }
+        if ("1".equals(getKv(mob, "gpuTextureBuild", "auto")))
+        {
+            setKv(mob, "gpuTextureBuild", "auto");
+            fixed.add("gpuTextureBuild=auto");
+        }
         if ("0".equals(getKv(mob, "plainIcons", "auto")))
         {
             setKv(mob, "plainIcons", "auto");
@@ -781,6 +819,10 @@ final class LauncherBackend
         // Keep ASTC 4x4 + plainIcons auto + system CPU scheduler (friendly to Dimensity all-big-core & FPSGO)
         File mob = mobileTxtFile(c);
         setKv(mob, "astc", "1");
+        setKv(mob, "astcQuality", hw.isLegacyMali ? "0" : "10");
+        setKv(mob, "astcThreads", "2");
+        removeKv(mob, "astcCacheMB");
+        setKv(mob, "gpuTextureBuild", "auto");
         setKv(mob, "plainIcons", "auto");
         setKv(mob, "schedPin", "0");
         setKv(mob, "schedClear", "0");
@@ -3175,6 +3217,15 @@ final class LauncherBackend
         opts.inPreferredConfig = Bitmap.Config.ARGB_8888;
         opts.inPremultiplied = false;
         opts.inScaled = false;
+        // On huge 2K/4K source textures (>4M pixels), pre-subsample 2x during native decode when
+        // exact 2x division still stays >= target size: cuts peak 4096^2 decode RAM from ~128 MB to ~32 MB
+        // and speeds up downscaling ~4x without sacrificing straight-alpha mod4 quality.
+        if (!isMask && pixels > 4000000L
+            && (bounds[0] % 2 == 0) && (bounds[1] % 2 == 0)
+            && (bounds[0] / 2) >= nw && (bounds[1] / 2) >= nh)
+        {
+            opts.inSampleSize = 2;
+        }
         Bitmap src = BitmapFactory.decodeFile(srcFile.getAbsolutePath(), opts);
         if (src == null) return false;
         int sw = src.getWidth();
@@ -3192,6 +3243,7 @@ final class LauncherBackend
         }
 
         int[] dstPx = scaleRgbaStraight(srcPx, sw, sh, nw, nh, isMask);
+        srcPx = null; // Release large source pixel buffer before allocating output Bitmap
         Bitmap dst = null;
         try
         {
@@ -3242,6 +3294,30 @@ final class LauncherBackend
         return rel;
     }
 
+    static long[] readAstcCacheStats(Context c)
+    {
+        long count = 0L, bytes = 0L;
+        try
+        {
+            File astcDir = new File(new File(rwUserDir(c), "TextureCache"), "astc1");
+            File[] files = astcDir.listFiles();
+            if (files != null)
+            {
+                for (int i = 0; i < files.length; i++)
+                {
+                    File f = files[i];
+                    if (f.isFile() && f.getName().endsWith(".astc"))
+                    {
+                        count++;
+                        bytes += f.length();
+                    }
+                }
+            }
+        }
+        catch (Throwable ignored) {}
+        return new long[] { count, bytes };
+    }
+
     static long invalidateStaleTextureCaches(Context c)
     {
         long freed = 0L;
@@ -3254,6 +3330,16 @@ final class LauncherBackend
             {
                 long len = atlasChecked.length();
                 if (atlasChecked.delete()) freed += len;
+            }
+            // Clear ARM Mali / Dimensity ASTC 4x4 cache (TextureCache/astc1) so resized/restored textures
+            // never leave stale pre-compression .astc blobs filling the ASTC quota and forcing 4x RGBA fallback.
+            File astc1 = new File(texCache, "astc1");
+            if (astc1.isDirectory())
+            {
+                long astcBytes = dirSize(astc1);
+                deleteRecursive(astc1);
+                astc1.mkdirs();
+                freed += astcBytes;
             }
             File v47 = new File(texCache, "v47");
             File[] tiers = v47.listFiles();
@@ -3542,7 +3628,7 @@ final class LauncherBackend
     {
         File modsRoot = modsDir(c);
         File backupRoot = texBackupDir(c);
-        int done = 0, masksDone = 0, skipped = 0;
+        int done = 0, masksDone = 0, skipped = 0, oomSkipped = 0;
         long bytesBefore = 0L, bytesAfter = 0L, vramSaved = 0L;
 
         for (int i = 0; i < files.size(); i++)
@@ -3633,10 +3719,21 @@ final class LauncherBackend
                     vramSaved += (((long) wh[0] * wh[1] - (long) nw * nh) * 4L) / 3L;
                 }
             }
+            catch (OutOfMemoryError oom)
+            {
+                for (int ti = 0; ti < createdTmps.size(); ti++) createdTmps.get(ti).delete();
+                skipped++;
+                oomSkipped++;
+                System.gc();
+            }
             catch (Throwable e)
             {
                 for (int ti = 0; ti < createdTmps.size(); ti++) createdTmps.get(ti).delete();
                 skipped++;
+            }
+            if (done > 0 && (done % 16 == 0))
+            {
+                System.gc();
             }
             if (cb != null && (i % 8 == 0 || i == files.size() - 1))
             {
@@ -3646,9 +3743,11 @@ final class LauncherBackend
         }
         long cacheCleared = (done > 0) ? invalidateStaleTextureCaches(c) : 0L;
         return "完成：安全优化 " + done + " 张贴图" + (masksDone > 0 ? ("（同步遮罩 " + masksDone + " 张）") : "")
-            + "，跳过 " + skipped + " 张，预计省显存 " + formatBytes(vramSaved)
+            + "，跳过 " + skipped + " 张"
+            + (oomSkipped > 0 ? ("（其中超大解码内存不足跳过 " + oomSkipped + " 张）") : "")
+            + "，预计省显存 " + formatBytes(vramSaved)
             + "，磁盘净变化 " + formatBytes(Math.max(0L, bytesBefore - bytesAfter))
-            + (cacheCleared > 0 ? ("，已清理旧缓存 " + formatBytes(cacheCleared)) : "")
+            + (cacheCleared > 0 ? ("，已清理旧图集/ASTC 缓存 " + formatBytes(cacheCleared)) : "")
             + "（原图已备份，可随时还原）。";
     }
 

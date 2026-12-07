@@ -1,11 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.local.waylith.port.custom"
-    android:versionCode="9"
-    android:versionName="0.7.7.9">
+    android:versionCode="10"
+    android:versionName="0.7.8.0">
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="34" />
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
     <!-- The import of the player's game (the tester's APK) and the game itself keep their processes alive as foreground
          services (ImportService, GameService). -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />

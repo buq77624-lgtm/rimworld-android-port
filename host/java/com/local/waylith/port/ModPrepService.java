@@ -3,6 +3,7 @@ package com.local.waylith.port;
 import android.app.Service;
 import android.content.Intent;
 import android.os.IBinder;
+import android.os.PowerManager;
 import android.util.Log;
 
 import java.io.File;
@@ -34,6 +35,19 @@ public final class ModPrepService extends Service
         {
             @Override public void run()
             {
+                PowerManager.WakeLock wl = null;
+                try
+                {
+                    PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+                    if (pm != null)
+                    {
+                        wl = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "port17:modprep");
+                        wl.setReferenceCounted(false);
+                        wl.acquire(15L * 60L * 1000L);
+                    }
+                }
+                catch (Throwable ignored) {}
+
                 int code;
                 try
                 {
@@ -50,6 +64,10 @@ public final class ModPrepService extends Service
                 {
                     Log.e("port17", "modprep failed", t);
                     code = -10;
+                }
+                finally
+                {
+                    try { if (wl != null && wl.isHeld()) wl.release(); } catch (Throwable ignored) {}
                 }
                 if (code < 0)
                 {

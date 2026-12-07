@@ -68,9 +68,13 @@ namespace PortModPrep
 				}
 
 				List<string> targetDirs = CollectTargetModDirs(ext, modsDir, mode);
+				bool tightHeap = !string.IsNullOrEmpty(Environment.GetEnvironmentVariable("DOTNET_GCHeapHardLimit"));
+				int gcEveryMods = tightHeap ? 4 : 12;
+				long gcEveryDllBytes = tightHeap ? (8L << 20) : (24L << 20);
 				var sw = Stopwatch.StartNew();
 				int total = targetDirs.Count;
-				int prepped = 0, skipped = 0, failed = 0;
+				int prepped = 0, skipped = 0, failed = 0, incompatible = 0;
+				long dllBytesSinceGc = 0;
 
 				for (int i = 0; i < total; i++)
 				{
@@ -84,6 +88,13 @@ namespace PortModPrep
 					string folderName = Path.GetFileName(dir);
 					try
 					{
+						string pid = NormalizePkgId(ReadPackageId(dir));
+						if (pid == "zetrith.prepatcher" || pid == "prepatcher")
+						{
+							incompatible++;
+							Console.WriteLine("[modprep] skipped 1.6 Mono-only mod: " + folderName + " (" + pid + ")");
+							continue;
+						}
 						if (force)
 						{
 							string st = Path.Combine(dir, stampName);
@@ -97,23 +108,28 @@ namespace PortModPrep
 						else
 						{
 							WriteText(progressPath, $"{i}/{total}|正在预编译：{folderName}|{prepped}|{skipped}|{sw.ElapsedMilliseconds}");
+							long modDllBytes = MeasureModDllBytes(dir, 0);
 							Action<string> logger = line => Console.WriteLine("[modprep] " + line);
 							prepareFn.Invoke(null, new object[] { dir, logger });
 							prepped++;
-							if (prepped % 12 == 0)
+							dllBytesSinceGc += modDllBytes;
+							if (prepped % gcEveryMods == 0 || dllBytesSinceGc >= gcEveryDllBytes)
 							{
-								if (releaseFn != null)
-								{
-									try { releaseFn.Invoke(null, null); } catch { }
-								}
-								GC.Collect();
+								dllBytesSinceGc = 0;
+								ReleaseAndTrim(releaseFn, aggressive: false);
 							}
 						}
 					}
 					catch (Exception ex)
 					{
 						failed++;
-						Console.Error.WriteLine("[modprep] failed on " + folderName + ": " + ex.Message);
+						Exception inner = ex is TargetInvocationException tie && tie.InnerException != null ? tie.InnerException : ex;
+						Console.Error.WriteLine("[modprep] failed on " + folderName + ": " + inner.GetType().Name + ": " + inner.Message);
+						if (inner is OutOfMemoryException)
+						{
+							dllBytesSinceGc = 0;
+							ReleaseAndTrim(releaseFn, aggressive: true);
+						}
 					}
 					if ((i + 1) % 3 == 0 || i + 1 == total)
 					{
@@ -121,15 +137,16 @@ namespace PortModPrep
 					}
 				}
 
-				if (releaseFn != null)
-				{
-					try { releaseFn.Invoke(null, null); } catch { }
-				}
+				ReleaseAndTrim(releaseFn, aggressive: false);
 
-				string summary = failed > 0
-					? $"ok\n离线预编译完成：新预编译 {prepped} 个，已命中 v16 缓存 {skipped} 个，跳过异常 {failed} 个，耗时 {sw.Elapsed.TotalSeconds:F1} 秒。"
-					: $"ok\n离线预编译完成：新预编译 {prepped} 个，已命中 v16 缓存 {skipped} 个，总耗时 {sw.Elapsed.TotalSeconds:F1} 秒。下次进游戏将直接跳过模组预处理。";
-				WriteText(resultPath, summary);
+				var sb = new StringBuilder();
+				sb.Append("ok\n离线预编译完成：新预编译 ").Append(prepped)
+					.Append(" 个，已命中 v16 缓存 ").Append(skipped).Append(" 个");
+				if (incompatible > 0) sb.Append("，已跳过 1.6 Mono 专用不兼容模组（如 Prepatcher）").Append(incompatible).Append(" 个");
+				if (failed > 0) sb.Append("，跳过异常 ").Append(failed).Append(" 个");
+				sb.Append("，耗时 ").Append(sw.Elapsed.TotalSeconds.ToString("F1")).Append(" 秒。");
+				if (failed == 0 && incompatible == 0) sb.Append("下次进游戏将直接跳过模组预处理。");
+				WriteText(resultPath, sb.ToString());
 				return 0;
 			}
 			catch (Exception e)
@@ -235,6 +252,51 @@ namespace PortModPrep
 			}
 			catch { }
 			return false;
+		}
+
+		private static void ReleaseAndTrim(MethodInfo releaseFn, bool aggressive)
+		{
+			if (releaseFn != null)
+			{
+				try { releaseFn.Invoke(null, null); } catch { }
+			}
+			try
+			{
+				if (aggressive)
+				{
+					GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: true);
+					GC.WaitForPendingFinalizers();
+					GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: true);
+				}
+				else
+				{
+					GC.Collect(GC.MaxGeneration, GCCollectionMode.Optimized, blocking: false);
+				}
+			}
+			catch { }
+		}
+
+		private static long MeasureModDllBytes(string dir, int depth)
+		{
+			if (depth > 3) return 0;
+			long sum = 0;
+			try
+			{
+				foreach (string f in Directory.EnumerateFiles(dir, "*.dll"))
+				{
+					try { sum += new FileInfo(f).Length; } catch { }
+				}
+				foreach (string sub in Directory.EnumerateDirectories(dir))
+				{
+					string nm = Path.GetFileName(sub).ToLowerInvariant();
+					if (nm == "assemblies" || nm == "1.7" || nm == "1.6" || nm == "1.5" || nm == "common" || nm == "v1.7")
+					{
+						sum += MeasureModDllBytes(sub, depth + 1);
+					}
+				}
+			}
+			catch { }
+			return sum;
 		}
 
 		private static void WriteText(string path, string text)

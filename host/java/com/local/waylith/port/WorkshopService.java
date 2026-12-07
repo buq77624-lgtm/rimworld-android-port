@@ -5,6 +5,7 @@ import android.content.Intent;
 import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
+import android.os.PowerManager;
 import android.util.Log;
 
 import java.io.File;
@@ -49,6 +50,19 @@ public final class WorkshopService extends Service
         {
             @Override public void run()
             {
+                PowerManager.WakeLock wl = null;
+                try
+                {
+                    PowerManager pm = (PowerManager) getSystemService(POWER_SERVICE);
+                    if (pm != null)
+                    {
+                        wl = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "port17:workshop");
+                        wl.setReferenceCounted(false);
+                        wl.acquire(30L * 60L * 1000L);
+                    }
+                }
+                catch (Throwable ignored) {}
+
                 int code = -1;
                 boolean relaunchSafe = false;
                 try
@@ -95,6 +109,7 @@ public final class WorkshopService extends Service
                 }
                 finally
                 {
+                    try { if (wl != null && wl.isHeld()) wl.release(); } catch (Throwable ignored) {}
                     Log.i("port17", "workshop service exiting (" + code + ", relaunchSafe=" + relaunchSafe + ")");
                     if (relaunchSafe)
                     {

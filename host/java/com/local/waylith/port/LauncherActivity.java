@@ -2712,7 +2712,7 @@ public final class LauncherActivity extends Activity
         }
         catch (Throwable ignored)
         {
-            return "0.7.7.9";
+            return "0.7.8.0";
         }
     }
 
@@ -4411,34 +4411,56 @@ public final class LauncherActivity extends Activity
         String rawAq = LauncherBackend.getKv(mob, "astcQuality", "10");
         String curAq = ("0".equals(rawAq) || "10".equals(rawAq) || "60".equals(rawAq) || "98".equals(rawAq))
             ? rawAq : ("85".equals(rawAq) ? "98" : "10");
-        memCard.addView(advSegRow("ASTC 编码画质 (astcQuality)",
-            "仅 Mali/天玑等无 BC 纹理的 GPU 生效（Adreno 机型原生使用 BC）；数值越高越清晰、默认 10",
+        memCard.addView(advSegRow(
+            guardLocked ? "ASTC 编码画质 (astcQuality · 护栏禁 98)" : "ASTC 编码画质 (astcQuality)",
+            "仅 Mali/天玑等无 BC 纹理的 GPU 生效（Adreno 机型原生使用 BC）；数值越高越清晰、默认 10（老 Mali 推荐 0/10）",
             new String[] { "极速 0", "标准 10", "高清 60", "精细 98" },
             new String[] { "0", "10", "60", "98" },
             curAq, new LauncherUi.SegmentListener()
             {
-                @Override public void onSelect(String val) { LauncherBackend.setKv(mob, "astcQuality", val); rebuild.run(); }
+                @Override public void onSelect(String val)
+                {
+                    if (guardLocked && "98".equals(val))
+                    {
+                        showDimensityGuardBlockedToast("精细 98 编码极慢，易堵满 128MB ASTC 队列导致贴图退回 4 倍 RGBA");
+                        rebuild.run();
+                        return;
+                    }
+                    LauncherBackend.setKv(mob, "astcQuality", val);
+                    rebuild.run();
+                }
             }));
         memCard.addView(LauncherUi.insetDivider(this, pal));
 
         String rawAt = LauncherBackend.getKv(mob, "astcThreads", "2");
         String curAt = ("1".equals(rawAt) || "2".equals(rawAt) || "4".equals(rawAt)) ? rawAt : "2";
-        memCard.addView(advSegRow("ASTC 并发编码线程 (astcThreads)",
+        memCard.addView(advSegRow(
+            guardLocked ? "ASTC 并发编码线程 (护栏封顶 ≤2 核)" : "ASTC 并发编码线程 (astcThreads)",
             "仅 Mali/天玑等无 BC 纹理的 GPU 生效（Adreno 机型原生使用 BC）；控制后台转码并发核数",
             new String[] { "1 核", "2 核", "4 核" },
             new String[] { "1", "2", "4" },
             curAt, new LauncherUi.SegmentListener()
             {
-                @Override public void onSelect(String val) { LauncherBackend.setKv(mob, "astcThreads", val); rebuild.run(); }
+                @Override public void onSelect(String val)
+                {
+                    if (guardLocked && "4".equals(val))
+                    {
+                        showDimensityGuardBlockedToast("4 核并发 ASTC 编码易与主线程抢核并推高解码内存峰值");
+                        rebuild.run();
+                        return;
+                    }
+                    LauncherBackend.setKv(mob, "astcThreads", val);
+                    rebuild.run();
+                }
             }));
         memCard.addView(LauncherUi.insetDivider(this, pal));
 
         String rawAc = LauncherBackend.getKv(mob, "astcCacheMB", "auto");
-        String curAc = ("1024".equals(rawAc) || "2048".equals(rawAc) || "4096".equals(rawAc)) ? rawAc : "auto";
+        String curAc = ("2048".equals(rawAc) || "4096".equals(rawAc) || "6144".equals(rawAc)) ? rawAc : "auto";
         memCard.addView(advSegRow("ASTC 磁盘缓存上限 (astcCacheMB)",
-            "仅 Mali/天玑等无 BC 纹理的 GPU 生效（Adreno 机型原生使用 BC）；按空闲存储 1/4（3G~8G）动态分配",
-            new String[] { "自动", "1G", "2G", "4G" },
-            new String[] { "auto", "1024", "2048", "4096" },
+            "仅 Mali/天玑等无 BC 纹理的 GPU 生效；自动按空闲存储 1/4（3G~8G）分配，避免缓存满后退回 4 倍 RGBA",
+            new String[] { "自动", "2G", "4G", "6G" },
+            new String[] { "auto", "2048", "4096", "6144" },
             curAc, new LauncherUi.SegmentListener()
             {
                 @Override public void onSelect(String val)
@@ -9127,11 +9149,16 @@ public final class LauncherActivity extends Activity
                             @Override public void run() { LauncherBackend.writeUtf8(cancelFile, "1"); }
                         };
 
-                        boolean retriedSafe = false;
+                        boolean startSafe = LauncherBackend.isMediaTekOrMaliDevice(appCtx);
+                        boolean retriedSafe = startSafe;
+                        if (startSafe)
+                        {
+                            item.update(3, "检测到天玑/Mali：已自动启用安全模式（1.5G 堆 + GC7 + 防息屏）…");
+                        }
                         Intent svc = new Intent(appCtx, ModPrepService.class);
                         svc.putExtra("mode", mode);
                         svc.putExtra("force", force);
-                        svc.putExtra("safe", false);
+                        svc.putExtra("safe", startSafe);
                         if (Build.VERSION.SDK_INT >= 26) appCtx.startForegroundService(svc);
                         else appCtx.startService(svc);
 
@@ -9215,9 +9242,10 @@ public final class LauncherActivity extends Activity
                                     if (missingProcChecks >= 3 && !resultFile.isFile())
                                     {
                                         String err = LauncherBackend.readUtf8(new File(LauncherBackend.extDir(appCtx), "logs/modprep-stderr.txt")).trim();
-                                        String finalErr = err.isEmpty() ? "预编译进程已退出" : err;
+                                        String finalErr = (err.isEmpty() ? "预编译进程被系统提前结束" : err)
+                                            + "\n（已完成模组均已落盘保存缓存，直接再次点击预编译即可断点续编）";
                                         item.fail(finalErr);
-                                        onBackgroundTaskResult(appCtx, TAB_MODS, null, "预编译退出：" + finalErr);
+                                        onBackgroundTaskResult(appCtx, TAB_MODS, null, "预编译中断（可断点续编）");
                                         break;
                                     }
                                 }
@@ -11467,6 +11495,7 @@ public final class LauncherActivity extends Activity
             syncWorkshopNetConfigToDisk();
             Intent i = new Intent(this, WorkshopService.class);
             i.setAction(WorkshopService.ACTION_START);
+            i.putExtra("safe", LauncherBackend.isMediaTekOrMaliDevice(this));
             if (Build.VERSION.SDK_INT >= 26) startForegroundService(i);
             else startService(i);
             if (!silent) toast("正在启动独立工坊服务 (:workshop)…");
@@ -11624,7 +11653,16 @@ public final class LauncherActivity extends Activity
         gpuCard.addView(cardHeader("01 // GPU TEXTURE PIPELINE", "显卡贴图管线与图集保护", texTag));
         gpuCard.addView(LauncherUi.fullDivider(this, pal));
 
-        TextView gpuInfo = LauncherUi.text(this, detectGpuPipelineHint(), 11.5f, pal.secondary, false);
+        final LauncherBackend.DeviceHardwareProfile texHw = LauncherBackend.detectHardwareProfile(this);
+        final boolean texGuardLocked = texHw.isDimensityOrMali && !LauncherBackend.isDimensityGuardUnlocked(this);
+        String gpuBannerText = detectGpuPipelineHint();
+        if (texHw.isDimensityOrMali)
+        {
+            long[] astcStats = LauncherBackend.readAstcCacheStats(this);
+            gpuBannerText = gpuBannerText + "\nASTC 4×4 磁盘缓存 (astc1)：" + astcStats[0] + " 项 · "
+                + LauncherBackend.formatBytes(astcStats[1]) + "（压缩或还原贴图后自动清理防占满配额）";
+        }
+        TextView gpuInfo = LauncherUi.text(this, gpuBannerText, 11.5f, texHw.isDimensityOrMali ? pal.accent : pal.secondary, false);
         gpuInfo.setPadding(LauncherUi.dp(this, 14), LauncherUi.dp(this, 8), LauncherUi.dp(this, 14), LauncherUi.dp(this, 6));
         gpuCard.addView(gpuInfo);
         gpuCard.addView(LauncherUi.insetDivider(this, pal));
@@ -11665,15 +11703,25 @@ public final class LauncherActivity extends Activity
 
         String rawTexBuild = mob.containsKey("gpuTextureBuild") ? mob.get("gpuTextureBuild") : "auto";
         String curTexBuild = ("0".equals(rawTexBuild) || "1".equals(rawTexBuild)) ? rawTexBuild : "auto";
-        gpuCard.addView(LauncherUi.settingRow(this, pal, "散图加载编码器 (gpuTextureBuild)",
+        gpuCard.addView(LauncherUi.settingRow(this, pal,
+            texGuardLocked ? "散图加载编码器 (护栏禁强 GPU)" : "散图加载编码器 (gpuTextureBuild)",
             "批量解码模组 PNG 时如遇花图/黑叉可切 CPU，需重启生效",
             LauncherUi.segmentedControl(this, pal, new String[] { "自动", "CPU 最稳", "GPU 加速" }, new String[] { "auto", "0", "1" }, curTexBuild, new LauncherUi.SegmentListener()
             {
-                @Override public void onSelect(String v) { LauncherBackend.setKv(mobileFile, "gpuTextureBuild", v); renderActiveTab(); }
+                @Override public void onSelect(String v)
+                {
+                    if (texGuardLocked && "1".equals(v))
+                    {
+                        showDimensityGuardBlockedToast("天玑/Mali 禁止强制 GPU 散图构建，以免绕过 DEVICE_LOST 7 天安全回退");
+                        renderActiveTab();
+                        return;
+                    }
+                    LauncherBackend.setKv(mobileFile, "gpuTextureBuild", v);
+                    renderActiveTab();
+                }
             })));
         gpuCard.addView(LauncherUi.insetDivider(this, pal));
 
-        final boolean texGuardLocked = isDimensityGuardLocked();
         boolean astcOn = !"0".equals(mob.get("astc"));
         gpuCard.addView(guardRowIfLocked(LauncherUi.settingRow(this, pal,
             texGuardLocked ? "🔒 硬件贴图压缩 (ASTC · 天玑护栏已锁定)" : "硬件贴图压缩 (ASTC · 仅 Mali/天玑)",
@@ -11692,17 +11740,30 @@ public final class LauncherActivity extends Activity
         String rawFileAq = mob.containsKey("astcQuality") ? mob.get("astcQuality") : "10";
         String curQual = ("0".equals(rawFileAq) || "10".equals(rawFileAq) || "60".equals(rawFileAq) || "98".equals(rawFileAq))
             ? rawFileAq : ("85".equals(rawFileAq) ? "98" : "10");
-        gpuCard.addView(LauncherUi.settingRow(this, pal, "ASTC 编码画质", "仅 Mali/天玑生效",
+        gpuCard.addView(LauncherUi.settingRow(this, pal,
+            texGuardLocked ? "ASTC 编码画质 (护栏禁 98)" : "ASTC 编码画质",
+            "仅 Mali/天玑生效（推荐标准 10，老 Mali 可选极速 0）",
             LauncherUi.segmentedControl(this, pal, new String[] { "极速 0", "标准 10", "高清 60", "精细 98" }, new String[] { "0", "10", "60", "98" }, curQual, new LauncherUi.SegmentListener()
             {
-                @Override public void onSelect(String v) { LauncherBackend.setKv(mobileFile, "astcQuality", v); renderActiveTab(); }
+                @Override public void onSelect(String v)
+                {
+                    if (texGuardLocked && "98".equals(v))
+                    {
+                        showDimensityGuardBlockedToast("精细 98 编码极慢，易堵满 ASTC 队列并退回 4 倍 RGBA");
+                        renderActiveTab();
+                        return;
+                    }
+                    LauncherBackend.setKv(mobileFile, "astcQuality", v);
+                    renderActiveTab();
+                }
             })));
         gpuCard.addView(LauncherUi.insetDivider(this, pal));
 
         String rawFileMb = mob.containsKey("astcCacheMB") ? mob.get("astcCacheMB") : "auto";
-        String curMb = ("1024".equals(rawFileMb) || "2048".equals(rawFileMb) || "4096".equals(rawFileMb)) ? rawFileMb : "auto";
-        gpuCard.addView(LauncherUi.settingRow(this, pal, "ASTC 磁盘缓存上限", "仅 Mali/天玑生效",
-            LauncherUi.segmentedControl(this, pal, new String[] { "自动", "1G", "2G", "4G" }, new String[] { "auto", "1024", "2048", "4096" }, curMb, new LauncherUi.SegmentListener()
+        String curMb = ("2048".equals(rawFileMb) || "4096".equals(rawFileMb) || "6144".equals(rawFileMb)) ? rawFileMb : "auto";
+        gpuCard.addView(LauncherUi.settingRow(this, pal, "ASTC 磁盘缓存上限",
+            "仅 Mali/天玑生效（自动按可用空间 1/4 分配 3G~8G，防满后退回 RGBA）",
+            LauncherUi.segmentedControl(this, pal, new String[] { "自动", "2G", "4G", "6G" }, new String[] { "auto", "2048", "4096", "6144" }, curMb, new LauncherUi.SegmentListener()
             {
                 @Override public void onSelect(String v)
                 {
@@ -11738,6 +11799,27 @@ public final class LauncherActivity extends Activity
         LinearLayout pngCard = LauncherUi.groupCard(this, pal);
         pngCard.addView(cardHeader("02 // OFFLINE DOWNSCALE", "超大贴图安全瘦身 v2", null));
         pngCard.addView(LauncherUi.fullDivider(this, pal));
+
+        if (texHw.isDimensityOrMali)
+        {
+            final int recDim = (stats != null && stats.totalRamMb > 0L && stats.totalRamMb <= 8500L) ? 512 : 1024;
+            pngCard.addView(LauncherUi.settingRow(this, pal,
+                "🛡️ 天玑 / Mali 离线瘦身推荐（" + recDim + "px · 4×4 对齐）",
+                "Mali 首次加载需 CPU 将贴图转码为 ASTC 4×4；离线将 2K/4K 大图缩至 " + recDim
+                    + "px 可提速 ASTC 转码 4~16 倍、大幅压低峰值内存，完成后自动清理旧 astc1 缓存。",
+                LauncherUi.goldButton(this, pal, "按 " + recDim + " 扫描", new View.OnClickListener()
+                {
+                    @Override public void onClick(View v)
+                    {
+                        selectedTexMaxDim = recDim;
+                        getSharedPreferences(PREFS, MODE_PRIVATE).edit().putInt("tex_max_dim", selectedTexMaxDim).apply();
+                        lastTexScan = null;
+                        renderActiveTab();
+                        startTexScanTask();
+                    }
+                })));
+            pngCard.addView(LauncherUi.insetDivider(this, pal));
+        }
 
         pngCard.addView(LauncherUi.settingRow(this, pal, "单边上限",
             "仅处理 Textures/ 普通贴图 · 自动4倍对齐 · 同步缩放遮罩 · 跳过UI/特效/DDS/精灵表",

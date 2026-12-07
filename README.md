@@ -4,7 +4,7 @@
 
 > 非官方玩家项目，基于上游开源项目 [samilry/rimworld-android-port](https://github.com/samilry/rimworld-android-port)（MIT）Fork 并二次开发，与 Ludeon Studios 无关，也未经其认可。本仓库不含 RimWorld 的任何代码、素材或二进制文件，给玩家用的安卓安装包里也没有；运行需要玩家自己拥有的正版游戏。见文末[免责声明](#免责声明)。
 
-## 本定制分支新增特性（当前版本 v0.7.7.9）
+## 本定制分支新增特性（当前版本 v0.7.8.0）
 
 在上游 Port17 核心移植的基础上，本分支重点扩展了**桌面级启动器工作台、模组生态管理、视觉与布局调控、显存/引擎调优**：
 
@@ -13,10 +13,11 @@
   - 集成参考 [ToumanLin/RimArcho](https://github.com/ToumanLin/RimArcho) 的依赖拓扑约束与智能排序引擎（`RimArchoOrderEngine` / `RimArchoRules`）、排序方案快照与一键回滚。
   - 支持拖拽排序、拾取放置、**多选批量启用/停用、一键启用全部、类 PC Shift 区间连选与边缘自动滚动滑扫多选**（`DragReorderListView`）。
   - 自动检测全部官方 DLC（皇权/文化/生物科技/异象/奥德赛），首次导入自动初始化 `ModsConfig.xml`；模组索引缓存带 `game/Data` + `game/Mods` 目录指纹校验，增删或导入模组后自动刷新。
-- **独立隔离进程服务**：
-  - `:modprep` 离线模组预编译服务（`ModPrepService` + `setup/ModPrepRunner.cs`）：进游戏前提前完成 PC Mod 预编译，大幅缩短进主菜单等待时间。
-  - `:workshop` 独立无头创意工坊服务（`WorkshopService` + `workshop/HeadlessHost.cs`）：无需启动游戏即可登录 Steam 浏览、订阅、下载并安装创意工坊 Mod。
+- **独立隔离进程服务（含天玑 / Mali 专项适配）**：
+  - `:modprep` 离线模组预编译服务（`ModPrepService` + `setup/ModPrepRunner.cs`）：进游戏前提前完成 PC Mod 预编译；天玑机型首启即自动启用安全模式（`1.5 GB` 堆 + `GC7 / 24M` + 禁 W^X）与 `PARTIAL_WAKE_LOCK` 防息屏强杀，按 4 模组 / 8 MB DLL 高频释放 Cecil 内存并自动跳过 1.6 Mono 专用 `Prepatcher`，中断可断点续编。
+  - `:workshop` 独立无头创意工坊服务（`WorkshopService` + `workshop/HeadlessHost.cs`）：无需启动游戏即可登录 Steam 浏览、订阅、下载并安装创意工坊 Mod（天玑自动安全模式 + 防息屏锁）。
   - `:aitranslate` 模组 AI 汉化辅助服务（`AiTranslateService`）。
+  - **离线贴图安全瘦身 & Mali ASTC 管线适配**：2K/4K 超大 PNG 自动启用 `inSampleSize=2` 低峰值内存缩放（4×4 对齐、同步缩放遮罩）、压缩/还原后自动同步清理 Mali 专属 `TextureCache/astc1` 防挤爆 ASTC 配额退回 4 倍 RGBA；护栏同步限制 `astcThreads ≤ 2`、禁用 `astcQuality=98`、禁 `astcCacheMB < 2G` 及禁强制 `gpuTextureBuild=1`。
 - **高级引擎调优与实时监控（实装到引擎层）**：
   - CoreCLR JIT/GC/TieredPGO、多核 JIT（`startup.mcj`）、CPU 亲和与 ADPF 调度提示、帧率策略、ASTC 压缩、冷贴图卸载、内存裁剪等全部参数均直通 `runtime.env` / `mobile.txt` / `vram.txt`，并输出启动后实效自检报告（`logs/engine_audit.txt`）。
   - **Vulkan 显存预算调控与天玑 / ARM Mali 全链路防护（`mobile/VramBudget.cs` + `host/vulkan/vulkan_interpose.c` + `host/host.c` + `mobile/Sched.cs` + `LauncherBackend`）**：支持自定义显存预算档位或解除 4096 MB 限制（附风险提示）；提供 6 重硬件信号探测（含首次进游戏前无头 EGL GPU 探测与 Mali 驱动库探测，区分老款 Mali-G57/G68/G77 与全大核天玑）、**天玑防误触安全护栏**（自动校准并锁定 12 项高危开关，启动器与游戏内同步防护，支持开发者红字二次确认解锁）、Vulkan `VkDestroyDescriptorPool` 锁修复与 Swapchain 锁+FIFO/INHERIT 回退、CoreCLR 39 位虚拟地址默认免 W^X 保护与 ASTC 解码峰值 GC 内存护航，并在模组诊断中对 1.6 Mono 专用 `Prepatcher` 标红提示。
@@ -162,9 +163,9 @@ flowchart TB
 
 > An unofficial fan fork of [samilry/rimworld-android-port](https://github.com/samilry/rimworld-android-port) (MIT), not affiliated with or endorsed by Ludeon Studios. This repository contains no RimWorld code, assets or binaries, and neither does the APK made for players; you need your own copy of the game. See the [disclaimer](#disclaimer).
 
-### Custom Fork Additions & Inspirations (v0.7.7.9)
+### Custom Fork Additions & Inspirations (v0.7.8.0)
 
-Built on top of upstream Port17, this fork adds a desktop-style Android Launcher, dual-pane Mod Manager (multi-select, Shift-style range select, swipe-to-select, DLC auto-detection, directory-fingerprinted index cache, legacy Mono `Prepatcher` red diagnostic), offline `:modprep`, headless `:workshop`, background `:aitranslate`, Vulkan VRAM budget control, full MediaTek Dimensity / ARM Mali 6-signal auto-detection & safety guardrails (auto-locking 12 crash-prone options in Launcher & in-game with optional developer unlock), HUD Studio, and an independent UIScale-aware memory overlay (`RSS | VRAM`).
+Built on top of upstream Port17, this fork adds a desktop-style Android Launcher, dual-pane Mod Manager (multi-select, Shift-style range select, swipe-to-select, DLC auto-detection, directory-fingerprinted index cache, legacy Mono `Prepatcher` red diagnostic), offline `:modprep` (with Dimensity safe-mode `GC7/24M`, 4-mod/8 MB Cecil GC trim & WakeLock), headless `:workshop`, background `:aitranslate`, low-RAM 4×4-aligned offline Texture Optimizer (with `TextureCache/astc1` invalidation & live ASTC cache telemetry), Vulkan VRAM budget control, full MediaTek Dimensity / ARM Mali 6-signal auto-detection & safety guardrails (auto-locking risky Vulkan/ASTC/GC/CPU options in Launcher & in-game with optional developer unlock), HUD Studio, and an independent UIScale-aware memory overlay (`RSS | VRAM`).
 
 > Want to modify or build your own fork on top of this branch? See the **[Customization & Modding Guide (docs/CUSTOMIZING.md)](docs/CUSTOMIZING.md)**.
 

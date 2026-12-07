@@ -598,8 +598,10 @@ JNIEXPORT jint JNICALL Java_com_local_waylith_port_SetupService_runSetup(JNIEnv*
     {
         setenv("DOTNET_GCHeapHardLimit", "0x60000000", 1);
         setenv("DOTNET_EnableWriteXorExecute", "0", 1);
+        setenv("DOTNET_GCConserveMemory", "7", 1);
+        setenv("DOTNET_GCgen0size", "0x1800000", 1);
     }
-    fprintf(stderr, "setup: starting the runtime%s\n", safeMode ? " (safe mode: GCHeapHardLimit 1.5 GB, no W^X)" : "");
+    fprintf(stderr, "setup: starting the runtime%s\n", safeMode ? " (safe mode: GCHeapHardLimit 1.5 GB, GC7/24M, no W^X)" : "");
     snprintf(path, sizeof path, "%s/setup/init-error.txt", ext);
     unlink(path);
     static char tpa[1 << 18];
@@ -696,8 +698,10 @@ JNIEXPORT jint JNICALL Java_com_local_waylith_port_ModPrepService_runModPrep(JNI
     {
         setenv("DOTNET_GCHeapHardLimit", "0x60000000", 1);
         setenv("DOTNET_EnableWriteXorExecute", "0", 1);
+        setenv("DOTNET_GCConserveMemory", "7", 1);
+        setenv("DOTNET_GCgen0size", "0x1800000", 1);
     }
-    fprintf(stderr, "modprep: starting runtime%s\n", safeMode ? " (safe mode: GCHeapHardLimit 1.5 GB, no W^X)" : "");
+    fprintf(stderr, "modprep: starting runtime%s\n", safeMode ? " (safe mode: GCHeapHardLimit 1.5 GB, GC7/24M, no W^X)" : "");
     snprintf(initErrPath, sizeof initErrPath, "%s/setup/modprep-init-error.txt", ext);
     unlink(initErrPath);
 
@@ -802,8 +806,10 @@ JNIEXPORT jint JNICALL Java_com_local_waylith_port_WorkshopService_runWorkshop(J
     {
         setenv("DOTNET_GCHeapHardLimit", "0x60000000", 1);
         setenv("DOTNET_EnableWriteXorExecute", "0", 1);
+        setenv("DOTNET_GCConserveMemory", "7", 1);
+        setenv("DOTNET_GCgen0size", "0x1800000", 1);
     }
-    fprintf(stderr, "workshop: starting runtime%s\n", safeMode ? " (safe mode: GCHeapHardLimit 1.5 GB, no W^X)" : "");
+    fprintf(stderr, "workshop: starting runtime%s\n", safeMode ? " (safe mode: GCHeapHardLimit 1.5 GB, GC7/24M, no W^X)" : "");
 
     static char tpa[1 << 20];
     tpa[0] = 0;
