@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
@@ -16,7 +17,11 @@ namespace PortWorkshop
 {
 	internal static class Texts
 	{
+#if HEADLESS_WORKSHOP
+		public static string Say(string chinese, string english) => chinese;
+#else
 		public static string Say(string chinese, string english) => PortMobile.ModInstall.Chinese ? chinese : english;
+#endif
 	}
 
 	internal enum ItemState
@@ -40,10 +45,16 @@ namespace PortWorkshop
 		public ulong Manifest;
 		public uint Updated;
 		public string FileUrl = "";
+		public string PreviewUrl = "";
+		public string Summary = "";
+		public string Tags = "";
+		public uint Subscriptions;
 		public bool Collection;
 		public ulong RequiredBy; // added because another item needs it
 		public ItemState State;
 		public float Progress;
+		public ulong DownloadedBytes;
+		public long SpeedBytesPerSec;
 		public string Error = "";
 		public bool Selected;
 		public string Note = "";
@@ -61,6 +72,16 @@ namespace PortWorkshop
 		public static readonly List<Item> Items = new List<Item>();
 		public static volatile bool Busy;
 		public static volatile string Status = "";
+		public static volatile int QueueDone;
+		public static volatile int QueueTotal;
+		private static long activeDownloadIdBits;
+		public static ulong ActiveDownloadId
+		{
+			get => (ulong)Interlocked.Read(ref activeDownloadIdBits);
+			set => Interlocked.Exchange(ref activeDownloadIdBits, (long)value);
+		}
+		private static readonly object ctsLock = new object();
+		private static CancellationTokenSource downloadCts;
 		private static readonly List<object> outcomes = new List<object>();
 		public static volatile bool ReportReady;
 
@@ -138,6 +159,18 @@ namespace PortWorkshop
 					if (ulong.TryParse(Path.GetFileName(folder), out ulong named) && !found.ContainsKey(named))
 					{
 						found[named] = null;
+						continue;
+					}
+					string aboutDir = Directory.EnumerateDirectories(folder)
+						.FirstOrDefault(d => Path.GetFileName(d).Equals("About", StringComparison.OrdinalIgnoreCase));
+					if (aboutDir != null)
+					{
+						string pubFile = Directory.EnumerateFiles(aboutDir)
+							.FirstOrDefault(f => Path.GetFileName(f).Equals("PublishedFileId.txt", StringComparison.OrdinalIgnoreCase));
+						if (pubFile != null && ulong.TryParse(File.ReadAllText(pubFile).Trim(), out ulong pubId) && pubId != 0 && !found.ContainsKey(pubId))
+						{
+							found[pubId] = null;
+						}
 					}
 				}
 				catch (Exception)
@@ -147,6 +180,32 @@ namespace PortWorkshop
 			return found;
 		}
 
+		private static string CleanSummary(string raw)
+		{
+			if (string.IsNullOrWhiteSpace(raw)) return "";
+			string s = Regex.Replace(raw, "\\[/?[a-zA-Z0-9*=_:\\s\"'-]{1,48}\\]", " ");
+			s = Regex.Replace(s, "\\s+", " ").Trim();
+			return s.Length > 240 ? s.Substring(0, 237).TrimEnd() + "…" : s;
+		}
+
+		private static string FormatTags(List<PublishedFileDetails.Tag> rawTags)
+		{
+			if (rawTags == null || rawTags.Count == 0) return "";
+			var vers = new List<string>();
+			var other = new List<string>();
+			var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+			foreach (var t in rawTags)
+			{
+				string s = (t?.tag ?? "").Trim();
+				if (string.IsNullOrEmpty(s) || !seen.Add(s)) continue;
+				if (Regex.IsMatch(s, "^\\d+\\.\\d+$")) vers.Add(s);
+				else other.Add(s);
+			}
+			vers.Sort((a, b) => string.Compare(b, a, StringComparison.Ordinal));
+			var merged = vers.Take(3).Concat(other.Take(3)).ToList();
+			return string.Join(",", merged);
+		}
+
 		private static void Fill(Item item, PublishedFileDetails details, Dictionary<ulong, Stamp> installed)
 		{
 			item.Title = string.IsNullOrEmpty(details.title) ? item.Id.ToString() : details.title;
@@ -154,6 +213,12 @@ namespace PortWorkshop
 			item.Manifest = details.hcontent_file;
 			item.Updated = details.time_updated;
 			item.FileUrl = details.file_url ?? "";
+			item.PreviewUrl = details.preview_url ?? "";
+			item.Subscriptions = details.subscriptions;
+			string rawDesc = !string.IsNullOrWhiteSpace(details.short_description) ? details.short_description : details.file_description;
+			if (!string.IsNullOrWhiteSpace(rawDesc)) item.Summary = CleanSummary(rawDesc);
+			string fmtTags = FormatTags(details.tags);
+			if (!string.IsNullOrEmpty(fmtTags)) item.Tags = fmtTags;
 			item.Collection = details.file_type == 2;
 			if (details.result != 1)
 			{
@@ -171,6 +236,11 @@ namespace PortWorkshop
 			{
 				return;
 			}
+			ApplyInstalledState(item, installed);
+		}
+
+		private static void ApplyInstalledState(Item item, Dictionary<ulong, Stamp> installed)
+		{
 			item.Error = "";
 			if (!installed.TryGetValue(item.Id, out Stamp stamp))
 			{
@@ -297,7 +367,69 @@ namespace PortWorkshop
 			Run(Texts.Say("正在读取订阅……", "Reading the subscriptions..."), async () =>
 			{
 				List<PublishedFileDetails> subscribed = await Session.Subscriptions();
-				await Add(subscribed.Select(d => d.publishedfileid).ToList(), true);
+				Dictionary<ulong, Stamp> installed = Installed(ModsFolder);
+				var seen = new HashSet<ulong>();
+				var missingChildren = new List<ulong>();
+				var childRequiredBy = new Dictionary<ulong, ulong>();
+				foreach (PublishedFileDetails one in subscribed)
+				{
+					seen.Add(one.publishedfileid);
+				}
+				foreach (PublishedFileDetails one in subscribed)
+				{
+					if (one.file_type == 2)
+					{
+						if (one.children != null)
+						{
+							foreach (var child in one.children)
+							{
+								if (!seen.Contains(child.publishedfileid) && !missingChildren.Contains(child.publishedfileid))
+								{
+									missingChildren.Add(child.publishedfileid);
+								}
+							}
+						}
+						continue;
+					}
+					Item item = Get(one.publishedfileid, true);
+					lock (Items)
+					{
+						Fill(item, one, installed);
+						if (item.State == ItemState.Unknown || item.State == ItemState.Outdated)
+						{
+							item.Selected = true;
+						}
+					}
+					if (one.children != null)
+					{
+						foreach (var child in one.children)
+						{
+							if (!childRequiredBy.ContainsKey(child.publishedfileid))
+							{
+								childRequiredBy[child.publishedfileid] = one.publishedfileid;
+							}
+							if (!seen.Contains(child.publishedfileid) && !missingChildren.Contains(child.publishedfileid))
+							{
+								missingChildren.Add(child.publishedfileid);
+							}
+						}
+					}
+				}
+				if (missingChildren.Count > 0)
+				{
+					await Add(missingChildren, true);
+				}
+				lock (Items)
+				{
+					foreach (var kv in childRequiredBy)
+					{
+						Item childItem = Items.FirstOrDefault(i => i.Id == kv.Key);
+						if (childItem != null && childItem.RequiredBy == 0)
+						{
+							childItem.RequiredBy = kv.Value;
+						}
+					}
+				}
 				Status = Texts.Say("订阅了 " + subscribed.Count + " 个。", subscribed.Count + " subscribed.");
 			});
 		}
@@ -351,50 +483,214 @@ namespace PortWorkshop
 			lock (Items)
 			{
 				chosen = Items.Where(i => i.Selected && !i.Collection && (i.Manifest != 0 || i.FileUrl.Length > 0)).ToList();
+			}
+			StartDownloadQueue(chosen);
+		}
+
+		public static void DownloadOne(ulong id)
+		{
+			if (Busy) return;
+			List<Item> chosen;
+			lock (Items)
+			{
+				Item item = Items.FirstOrDefault(i => i.Id == id && !i.Collection && (i.Manifest != 0 || i.FileUrl.Length > 0));
+				chosen = item != null ? new List<Item> { item } : new List<Item>();
+			}
+			StartDownloadQueue(chosen);
+		}
+
+		public static void CancelDownloads()
+		{
+			lock (ctsLock)
+			{
+				if (downloadCts != null && !downloadCts.IsCancellationRequested)
+				{
+					downloadCts.Cancel();
+					Status = Texts.Say("正在取消下载……", "Cancelling downloads...");
+				}
+			}
+		}
+
+		public static void RemoveItem(ulong id)
+		{
+			lock (Items)
+			{
+				Items.RemoveAll(i => i.Id == id && i.State != ItemState.Queued && i.State != ItemState.Downloading && i.State != ItemState.Installing);
+			}
+		}
+
+		public static void SelectUpdatable()
+		{
+			lock (Items)
+			{
+				foreach (Item item in Items)
+				{
+					if (!item.Collection && item.State != ItemState.Queued && item.State != ItemState.Downloading && item.State != ItemState.Installing)
+					{
+						item.Selected = (item.State == ItemState.Outdated || item.State == ItemState.Unknown) && (item.Manifest != 0 || item.FileUrl.Length > 0);
+					}
+				}
+			}
+		}
+
+		private static void StartDownloadQueue(List<Item> chosen)
+		{
+			if (chosen == null || chosen.Count == 0 || Busy)
+			{
+				return;
+			}
+			lock (Items)
+			{
 				foreach (Item item in chosen)
 				{
 					item.State = ItemState.Queued;
 					item.Error = "";
 					item.Progress = 0f;
+					item.DownloadedBytes = 0;
+					item.SpeedBytesPerSec = 0;
 				}
 			}
-			if (chosen.Count == 0)
+			var cts = new CancellationTokenSource();
+			lock (ctsLock)
 			{
-				return;
+				downloadCts = cts;
 			}
+			QueueDone = 0;
+			QueueTotal = chosen.Count;
+			ActiveDownloadId = 0;
 			Run(Texts.Say("下载中……", "Downloading..."), async () =>
 			{
-				lock (outcomes)
+				CancellationToken ct = cts.Token;
+				try
 				{
-					outcomes.Clear();
+					lock (outcomes)
+					{
+						outcomes.Clear();
+					}
+					int done = 0;
+					foreach (Item item in chosen)
+					{
+						ct.ThrowIfCancellationRequested();
+						ActiveDownloadId = item.Id;
+						Status = Texts.Say($"下载中（{done + 1}/{chosen.Count}）：{item.Title}", $"Downloading ({done + 1}/{chosen.Count}): {item.Title}");
+						try
+						{
+							await Download(item, ct);
+						}
+						catch (OperationCanceledException)
+						{
+							throw;
+						}
+						catch (Exception e)
+						{
+							Log("download of " + item.Id + " failed: " + e);
+							item.State = ItemState.Failed;
+							item.Error = e.Message;
+							item.SpeedBytesPerSec = 0;
+						}
+						done++;
+						QueueDone = done;
+					}
+					int ok = chosen.Count(i => i.State == ItemState.Done);
+					Status = Texts.Say($"完成：{ok} 个装好了" + (ok < chosen.Count ? $"，{chosen.Count - ok} 个失败" : "") + "。", $"Finished: {ok} installed" + (ok < chosen.Count ? $", {chosen.Count - ok} failed" : "") + ".");
+#if HEADLESS_WORKSHOP
+					if (ok > 0)
+					{
+						HeadlessHost.MarkModsDirty();
+					}
+#else
+					// The main menu's update notice no longer names what is installed anew now.
+					Updates.Refresh(ModsFolder);
+					ReportReady = true;
+#endif
 				}
-				int done = 0;
-				foreach (Item item in chosen)
+				catch (OperationCanceledException)
 				{
-					Status = Texts.Say($"下载中（{done + 1}/{chosen.Count}）：{item.Title}", $"Downloading ({done + 1}/{chosen.Count}): {item.Title}");
-					try
+					Dictionary<ulong, Stamp> installed = Installed(ModsFolder);
+					lock (Items)
 					{
-						await Download(item);
+						foreach (Item item in chosen)
+						{
+							if (item.State == ItemState.Queued || item.State == ItemState.Downloading)
+							{
+								item.Progress = 0f;
+								item.DownloadedBytes = 0;
+								item.SpeedBytesPerSec = 0;
+								ApplyInstalledState(item, installed);
+							}
+						}
 					}
-					catch (Exception e)
+					int ok = chosen.Count(i => i.State == ItemState.Done);
+#if HEADLESS_WORKSHOP
+					if (ok > 0)
 					{
-						Log("download of " + item.Id + " failed: " + e);
-						item.State = ItemState.Failed;
-						item.Error = e.Message;
+						HeadlessHost.MarkModsDirty();
 					}
-					done++;
+#endif
+					Status = Texts.Say(ok > 0 ? $"已取消剩余下载（已完成 {ok} 个）" : "下载已取消", ok > 0 ? $"Cancelled ({ok} finished)" : "Cancelled");
 				}
-				int ok = chosen.Count(i => i.State == ItemState.Done);
-				Status = Texts.Say($"完成：{ok} 个装好了" + (ok < chosen.Count ? $"，{chosen.Count - ok} 个失败" : "") + "。", $"Finished: {ok} installed" + (ok < chosen.Count ? $", {chosen.Count - ok} failed" : "") + ".");
-				// The main menu's update notice no longer names what is installed anew now.
-				Updates.Refresh(ModsFolder);
-				ReportReady = true;
+				finally
+				{
+					ActiveDownloadId = 0;
+					QueueDone = 0;
+					QueueTotal = 0;
+					lock (Items)
+					{
+						foreach (Item item in chosen)
+						{
+							item.SpeedBytesPerSec = 0;
+						}
+					}
+					lock (ctsLock)
+					{
+						if (ReferenceEquals(downloadCts, cts))
+						{
+							downloadCts = null;
+						}
+					}
+					cts.Dispose();
+				}
 			});
+		}
+
+		public static void ToggleSelect(ulong id, bool selected)
+		{
+			lock (Items)
+			{
+				Item item = Items.FirstOrDefault(i => i.Id == id && !i.Collection);
+				if (item != null)
+				{
+					item.Selected = selected;
+				}
+			}
+		}
+
+		public static void SelectAllDownloadable(bool selected)
+		{
+			lock (Items)
+			{
+				foreach (Item item in Items)
+				{
+					if (!item.Collection && item.State != ItemState.Queued && item.State != ItemState.Downloading && item.State != ItemState.Installing)
+					{
+						item.Selected = selected;
+					}
+				}
+			}
+		}
+
+		public static void ClearIdleItems()
+		{
+			lock (Items)
+			{
+				Items.RemoveAll(i => i.State != ItemState.Queued && i.State != ItemState.Downloading && i.State != ItemState.Installing);
+			}
 		}
 
 		/// <summary>On the game's thread: the mod page is refreshed and a box says what was installed.</summary>
 		public static void Report()
 		{
+#if !HEADLESS_WORKSHOP
 			ReportReady = false;
 			List<object> all;
 			lock (outcomes)
@@ -406,11 +702,15 @@ namespace PortWorkshop
 			{
 				PortMobile.ModInstall.Report(all);
 			}
+#endif
 		}
 
-		private static async Task Download(Item item)
+		private static async Task Download(Item item, CancellationToken ct)
 		{
+			ct.ThrowIfCancellationRequested();
 			item.State = ItemState.Downloading;
+			item.DownloadedBytes = 0;
+			item.SpeedBytesPerSec = 0;
 			string stage = Path.Combine(StageRoot, item.Id.ToString());
 			if (Directory.Exists(stage))
 			{
@@ -422,20 +722,30 @@ namespace PortWorkshop
 			{
 				if (item.Manifest != 0)
 				{
-					await FromDepot(item, modFolder);
+					await FromDepot(item, modFolder, ct);
 				}
 				else if (item.FileUrl.Length > 0)
 				{
-					await FromUrl(item, modFolder, stage);
+					await FromUrl(item, modFolder, stage, ct);
 				}
 				else
 				{
 					throw new Exception(Texts.Say("工坊没有给出这个 mod 的内容", "The Workshop gives no content for this item"));
 				}
+				ct.ThrowIfCancellationRequested();
 				File.WriteAllLines(Path.Combine(modFolder, ".workshop"), new[] { item.Id.ToString(), item.Manifest.ToString(), item.Updated.ToString(), item.Title });
 				item.State = ItemState.Installing;
+				item.SpeedBytesPerSec = 0;
 				item.Progress = 1f;
-				object outcome = PortMobile.ModInstall.Install(stage, ModsFolder, GameVersion, out string problems);
+				string problems;
+#if HEADLESS_WORKSHOP
+				bool ok = HeadlessInstall.Install(stage, ModsFolder, GameVersion, out problems);
+				if (!ok)
+				{
+					throw new Exception(problems.Length > 0 ? problems : "安装模组失败");
+				}
+#else
+				object outcome = PortMobile.ModInstall.Install(stage, ModsFolder, GameVersion, out problems);
 				lock (outcomes)
 				{
 					outcomes.Add(outcome);
@@ -444,13 +754,16 @@ namespace PortWorkshop
 				{
 					throw new Exception(problems);
 				}
+#endif
 				item.State = ItemState.Done;
 				item.Error = problems;
 				item.Selected = false;
+				item.SpeedBytesPerSec = 0;
 				Log("installed " + item.Id + " " + item.Title + (problems.Length > 0 ? " (" + problems + ")" : ""));
 			}
 			finally
 			{
+				item.SpeedBytesPerSec = 0;
 				try
 				{
 					if (Directory.Exists(stage))
@@ -521,8 +834,9 @@ namespace PortWorkshop
 		}
 
 		/// <summary>As the Steam client does it: RimWorld's depot holds the item; its manifest lists the files and their chunks.</summary>
-		private static async Task FromDepot(Item item, string folder)
+		private static async Task FromDepot(Item item, string folder, CancellationToken ct)
 		{
+			ct.ThrowIfCancellationRequested();
 			byte[] key = await Session.DepotKey();
 			List<Server> servers = await Session.Servers();
 			ulong code = await Session.RequestCode(item.Manifest);
@@ -531,18 +845,34 @@ namespace PortWorkshop
 			Exception last = null;
 			foreach (Server server in servers.Take(10))
 			{
+				ct.ThrowIfCancellationRequested();
+				Session.ActiveCdnHost = server.Host ?? "";
+				using var manifestCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+				manifestCts.CancelAfter(TimeSpan.FromSeconds(25));
 				try
 				{
 					string token = await Session.CdnToken(server);
-					manifest = await Session.Cdn.DownloadManifestAsync(Session.App, item.Manifest, code, server, key, null, token);
+					manifest = await Session.Cdn.DownloadManifestAsync(Session.App, item.Manifest, code, server, key, null, token).WaitAsync(manifestCts.Token);
 					chunkServer = server;
 					Log("manifest of " + item.Id + " from " + server.Host + (token != null ? " (with a token)" : ""));
 					break;
 				}
+				catch (OperationCanceledException) when (ct.IsCancellationRequested)
+				{
+					throw;
+				}
 				catch (Exception e)
 				{
-					last = e;
-					Log("manifest from " + server.Host + " failed: " + e.Message);
+					if (manifestCts.IsCancellationRequested && !ct.IsCancellationRequested)
+					{
+						Session.MarkCdnServerSlow(server);
+						last = new TimeoutException("Manifest timeout: " + (server.Host ?? ""));
+					}
+					else
+					{
+						last = e;
+					}
+					Log("manifest from " + server.Host + " failed: " + last.Message);
 				}
 			}
 			if (manifest == null)
@@ -559,6 +889,7 @@ namespace PortWorkshop
 			string root = Path.GetFullPath(folder);
 			foreach (DepotManifest.FileData file in files)
 			{
+				ct.ThrowIfCancellationRequested();
 				string relative = file.FileName.Replace('\\', '/').TrimStart('/');
 				string path = Path.GetFullPath(Path.Combine(root, relative));
 				if (!path.StartsWith(root + "/", StringComparison.Ordinal) && path != root)
@@ -580,28 +911,51 @@ namespace PortWorkshop
 					chunkJobs.Add((path, chunk));
 				}
 			}
-			using var gate = new SemaphoreSlim(8);
+			int concurrency = Math.Clamp(Session.ChunkConcurrency, 2, 12);
+			using var gate = new SemaphoreSlim(concurrency);
 			int next = 0;
+			var speedClock = Stopwatch.StartNew();
+			long speedWindowStartMs = 0;
+			ulong speedWindowBytes = 0;
+			object speedLock = new object();
 			var tasks = chunkJobs.Select(async job =>
 			{
-				await gate.WaitAsync();
+				await gate.WaitAsync(ct);
 				try
 				{
+					ct.ThrowIfCancellationRequested();
 					byte[] buffer = new byte[job.chunk.UncompressedLength];
 					int written = -1;
 					Exception failure = null;
 					int start = Interlocked.Increment(ref next);
+					int poolSize = Math.Min(servers.Count, 10);
 					for (int attempt = 0; attempt < 5 && written < 0; attempt++)
 					{
-						Server server = attempt == 0 ? chunkServer : servers[(start + attempt) % Math.Min(servers.Count, 10)];
+						ct.ThrowIfCancellationRequested();
+						Server server = attempt == 0 ? chunkServer : servers[(start + attempt) % poolSize];
+						Session.ActiveCdnHost = server?.Host ?? "";
+						using var chunkCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+						chunkCts.CancelAfter(TimeSpan.FromSeconds(20));
 						try
 						{
 							string token = await Session.CdnToken(server);
-							written = await Session.Cdn.DownloadDepotChunkAsync(Session.App, job.chunk, server, buffer, key, null, token);
+							written = await Session.Cdn.DownloadDepotChunkAsync(Session.App, job.chunk, server, buffer, key, null, token).WaitAsync(chunkCts.Token);
+						}
+						catch (OperationCanceledException) when (ct.IsCancellationRequested)
+						{
+							throw;
 						}
 						catch (Exception e)
 						{
-							failure = e;
+							if (chunkCts.IsCancellationRequested && !ct.IsCancellationRequested)
+							{
+								Session.MarkCdnServerSlow(server);
+								failure = new TimeoutException("CDN chunk timeout: " + (server?.Host ?? ""));
+							}
+							else
+							{
+								failure = e;
+							}
 						}
 					}
 					if (written < 0)
@@ -613,7 +967,20 @@ namespace PortWorkshop
 						RandomAccess.Write(handle, new ReadOnlySpan<byte>(buffer, 0, written), (long)job.chunk.Offset);
 					}
 					ulong now = Interlocked.Add(ref done, (ulong)written);
-					item.Progress = total > 0 ? (float)now / total : 1f;
+					item.DownloadedBytes = now;
+					item.Progress = total > 0 ? Math.Min(0.99f, (float)now / total) : 1f;
+					lock (speedLock)
+					{
+						long ms = speedClock.ElapsedMilliseconds;
+						long dt = ms - speedWindowStartMs;
+						if (dt >= 400)
+						{
+							long delta = (long)(now - speedWindowBytes);
+							item.SpeedBytesPerSec = dt > 0 && delta >= 0 ? (delta * 1000L) / dt : 0;
+							speedWindowStartMs = ms;
+							speedWindowBytes = now;
+						}
+					}
 				}
 				finally
 				{
@@ -624,17 +991,40 @@ namespace PortWorkshop
 		}
 
 		/// <summary>An old item that is one file on Steam's servers (a zip of the mod, as far as RimWorld goes).</summary>
-		private static async Task FromUrl(Item item, string folder, string stage)
+		private static async Task FromUrl(Item item, string folder, string stage, CancellationToken ct)
 		{
 			string zip = Path.Combine(stage, "item.zip");
-			using (var http = new HttpClient())
-			using (var response = await http.GetAsync(item.FileUrl, HttpCompletionOption.ResponseHeadersRead))
+			using (var http = new HttpClient { Timeout = TimeSpan.FromMinutes(3) })
+			using (var response = await http.GetAsync(item.FileUrl, HttpCompletionOption.ResponseHeadersRead, ct))
 			{
 				response.EnsureSuccessStatusCode();
-				using var source = await response.Content.ReadAsStreamAsync();
+				ulong total = (ulong)(response.Content.Headers.ContentLength ?? (long)item.Size);
+				using var source = await response.Content.ReadAsStreamAsync(ct);
 				using var target = File.Create(zip);
-				await source.CopyToAsync(target);
+				byte[] buf = new byte[65536];
+				ulong done = 0;
+				var speedClock = Stopwatch.StartNew();
+				long speedWindowStartMs = 0;
+				ulong speedWindowBytes = 0;
+				int read;
+				while ((read = await source.ReadAsync(buf, 0, buf.Length, ct)) > 0)
+				{
+					await target.WriteAsync(buf, 0, read, ct);
+					done += (ulong)read;
+					item.DownloadedBytes = done;
+					item.Progress = total > 0 ? Math.Min(0.99f, (float)done / total) : 0.5f;
+					long ms = speedClock.ElapsedMilliseconds;
+					long dt = ms - speedWindowStartMs;
+					if (dt >= 400)
+					{
+						long delta = (long)(done - speedWindowBytes);
+						item.SpeedBytesPerSec = dt > 0 && delta >= 0 ? (delta * 1000L) / dt : 0;
+						speedWindowStartMs = ms;
+						speedWindowBytes = done;
+					}
+				}
 			}
+			ct.ThrowIfCancellationRequested();
 			ZipFile.ExtractToDirectory(zip, folder);
 			File.Delete(zip);
 		}
