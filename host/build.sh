@@ -67,7 +67,7 @@ ls -la "$LIB" | awk 'NR>3 {print $5"\t"$9}'
 # The Java side: our Boot class plus the runtime's crypto helper classes, in one classes.dex.
 rm -rf "$OUT/classes" "$OUT/dex"
 mkdir -p "$OUT/classes" "$OUT/dex"
-"$JDK/bin/javac.exe" -encoding UTF-8 -source 8 -target 8 -nowarn -bootclasspath "$SDK/platforms/android-34/android.jar" -d "$OUT/classes" host/java/com/local/waylith/port/Boot.java host/java/com/local/waylith/port/MainActivity.java host/java/com/local/waylith/port/TextInputView.java host/java/com/local/waylith/port/ZipNames.java host/java/com/local/waylith/port/Payload.java host/java/com/local/waylith/port/SetupService.java host/java/com/local/waylith/port/ImportService.java host/java/com/local/waylith/port/GameService.java host/java/com/local/waylith/port/DocumentReader.java host/java/com/local/waylith/port/Diagnostics.java host/java/com/local/waylith/port/ReportSummary.java host/java/com/local/waylith/port/ExportLogsActivity.java host/java/com/local/waylith/port/ReimportActivity.java host/java/com/local/waylith/port/FilesProvider.java
+"$JDK/bin/javac.exe" -encoding UTF-8 -source 8 -target 8 -nowarn -bootclasspath "$SDK/platforms/android-34/android.jar" -d "$OUT/classes" host/java/com/local/waylith/port/*.java
 # (d8.bat breaks on the space in the JDK path; the jar is run directly.)
 "$JDK/bin/java.exe" -cp "$BT/lib/d8.jar" com.android.tools.r8.D8 --release --min-api 26 --lib "$SDK/platforms/android-34/android.jar" --output "$OUT/dex" "$OUT"/classes/com/local/waylith/port/*.class "$DOTNET_RUNTIME_PACK/runtimes/android-arm64/native/libSystem.Security.Cryptography.Native.Android.dex"
 cp "$OUT/dex/classes.dex" "$OUT/apk/classes.dex"
@@ -76,7 +76,7 @@ MANIFEST=host/AndroidManifest.xml
 if [ -n "$TEST_PACKAGE" ]; then
   # The files provider's authority goes with the package (FilesProvider.authority): two apps may not have the same one,
   # and the test package would not install beside the game.
-  sed -e "s/package=\"com.local.waylith.port\"/package=\"$TEST_PACKAGE\"/" -e "s/android:authorities=\"com.local.waylith.port\./android:authorities=\"$TEST_PACKAGE./" -e "s/android:label=\"Port17\"/android:label=\"${TEST_LABEL:-Port17 测试}\"/g" host/AndroidManifest.xml > "$OUT/AndroidManifest.test.xml"
+  sed -e "s/package=\"com.local.waylith.port.custom\"/package=\"$TEST_PACKAGE\"/" -e "s/package=\"com.local.waylith.port\"/package=\"$TEST_PACKAGE\"/" -e "s/android:authorities=\"com.local.waylith.port.custom\./android:authorities=\"$TEST_PACKAGE./" -e "s/android:authorities=\"com.local.waylith.port\./android:authorities=\"$TEST_PACKAGE./" -e "s/android:label=\"Port17[^\"]*\"/android:label=\"${TEST_LABEL:-Port17 测试}\"/g" host/AndroidManifest.xml > "$OUT/AndroidManifest.test.xml"
   MANIFEST="$OUT/AndroidManifest.test.xml"
   APK_NAME="${APK_NAME%.apk}-test.apk"
 fi
@@ -86,7 +86,11 @@ fi
 # their licenses) and the license texts; the tester's import dialog shows them (MainActivity.showNotices).
 mkdir -p "$OUT/apk/assets/licenses"
 cp host/licenses/* "$OUT/apk/assets/licenses/"
-(cd "$OUT/apk" && "$JDK/bin/jar.exe" uf ../unsigned.apk assets/licenses)
+if [ -d host/assets/theme ]; then
+  mkdir -p "$OUT/apk/assets/theme"
+  cp host/assets/theme/* "$OUT/apk/assets/theme/"
+fi
+(cd "$OUT/apk" && "$JDK/bin/jar.exe" uf ../unsigned.apk assets)
 
 # BinaryFormatter as on the PC: the game ships the NuGet package System.Runtime.Serialization.Formatters 10.0.0, Microsoft's
 # compatibility package with the implementation (MIT; byte for byte the PC game's file), where the runtime pack's copy
@@ -133,6 +137,7 @@ if [ "$PAYLOAD" = port ]; then
   cp -r build/workshop/. "$P/game/workshop/"
   printf -- "-NoCrashDialog\n-Verbose\n" > "$P/game/args.txt"
   cp build/setup/PortSetup.dll build/setup/Mono.Cecil.dll build/setup/Mono.Cecil.Rocks.dll "$P/setup/"
+  [ -f build/setup/PortModPrep.dll ] && cp build/setup/PortModPrep.dll "$P/setup/"
   ls build/forwarders | sed 's/\.dll$//' > "$P/setup/forwarders.txt"
   printf "%s\n%s\n" "$(cat build/setup/PortSetup.dll build/game/PortHooks.dll | md5sum | cut -c1-16)" "$(head -1 build/game/Version.txt | cut -d' ' -f1)" > "$P/setup/version.txt"
   BYTES=$(du -sb "$P" | cut -f1)

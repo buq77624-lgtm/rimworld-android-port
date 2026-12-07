@@ -20,5 +20,12 @@ mkdir -p build/setup
   echo "setup/Setup.cs patch/Patch.cs patch/ModPrep.cs"
 } > build/setup.rsp
 dotnet "$CSC" @build/setup.rsp
+{
+  echo "-nologo -target:exe -main:PortModPrep.Program -optimize+ -nullable:disable -langversion:latest -nostdlib+ -noconfig -deterministic+"
+  echo "-out:build/setup/PortModPrep.dll"
+  for f in System.Runtime System.Runtime.Loader System.Console System.Collections System.Linq System.Threading System.Diagnostics.Process System.Private.Xml System.Private.Xml.Linq System.Private.CoreLib netstandard; do echo "-r:\"$(cygpath -w "$RT/$f.dll")\""; done
+  echo "setup/ModPrepRunner.cs"
+} > build/modprep.rsp
+dotnet "$CSC" @build/modprep.rsp
 cp "$CECIL/Mono.Cecil.dll" "$CECIL/Mono.Cecil.Rocks.dll" build/setup/
-ls -la build/setup/PortSetup.dll | awk '{print "PortSetup.dll", $5, "bytes"}'
+ls -la build/setup/PortSetup.dll build/setup/PortModPrep.dll | awk '{print $9, $5, "bytes"}'

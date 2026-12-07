@@ -1,8 +1,31 @@
-# Port17：RimWorld 1.7 安卓移植（非官方）
+# Port17 定制分支（`buq77624-lgtm/rimworld-android-port`）
 
 **中文** · [English](#english)
 
-> 非官方玩家项目，与 Ludeon Studios 无关，也未经其认可。本仓库不含 RimWorld 的任何代码、素材或二进制文件，给玩家用的安卓安装包里也没有；运行需要玩家自己拥有的正版游戏。见文末[免责声明](#免责声明)。
+> 非官方玩家项目，基于上游开源项目 [samilry/rimworld-android-port](https://github.com/samilry/rimworld-android-port)（MIT）Fork 并二次开发，与 Ludeon Studios 无关，也未经其认可。本仓库不含 RimWorld 的任何代码、素材或二进制文件，给玩家用的安卓安装包里也没有；运行需要玩家自己拥有的正版游戏。见文末[免责声明](#免责声明)。
+
+## 本定制分支新增特性（当前版本 v0.7.7）
+
+在上游 Port17 核心移植的基础上，本分支重点扩展了**桌面级启动器工作台、模组生态管理、视觉与布局调控、显存/引擎调优**：
+
+- **现代桌面级安卓启动器（`LauncherActivity` / `LauncherBackend`）**：支持独立共存包名（`com.local.waylith.port.custom`）、多版本游戏归档与一键切换、存档管理、材质包/贴图批量优化、日志与崩溃诊断导出、后台任务中心及首启引导动画。
+- **双栏交互式模组工作台**：
+  - 集成参考 [ToumanLin/RimArcho](https://github.com/ToumanLin/RimArcho) 的依赖拓扑约束与智能排序引擎（`RimArchoOrderEngine` / `RimArchoRules`）、排序方案快照与一键回滚。
+  - 支持拖拽排序、拾取放置、**多选批量启用/停用、一键启用全部、类 PC Shift 区间连选与边缘自动滚动滑扫多选**（`DragReorderListView`）。
+  - 自动检测全部官方 DLC（皇权/文化/生物科技/异象/奥德赛），首次导入自动初始化 `ModsConfig.xml`；模组索引缓存带 `game/Data` + `game/Mods` 目录指纹校验，增删或导入模组后自动刷新。
+- **独立隔离进程服务**：
+  - `:modprep` 离线模组预编译服务（`ModPrepService` + `setup/ModPrepRunner.cs`）：进游戏前提前完成 PC Mod 预编译，大幅缩短进主菜单等待时间。
+  - `:workshop` 独立无头创意工坊服务（`WorkshopService` + `workshop/HeadlessHost.cs`）：无需启动游戏即可登录 Steam 浏览、订阅、下载并安装创意工坊 Mod。
+  - `:aitranslate` 模组 AI 汉化辅助服务（`AiTranslateService`）。
+- **高级引擎调优与实时监控（实装到引擎层）**：
+  - CoreCLR JIT/GC/TieredPGO、多核 JIT（`startup.mcj`）、CPU 亲和与 ADPF 调度提示、帧率策略、ASTC 压缩、冷贴图卸载、内存裁剪等全部参数均直通 `runtime.env` / `mobile.txt` / `vram.txt`，并输出启动后实效自检报告（`logs/engine_audit.txt`）。
+  - **Vulkan 显存预算调控（`mobile/VramBudget.cs` + `host/vulkan/vulkan_interpose.c`）**：支持自定义显存预算档位或解除 4096 MB 限制（附风险提示），并修正在缺少 `VK_EXT_memory_budget` 的安卓驱动上的 VMA 水位统计。
+  - **独立内存悬浮窗 & 界面 TPS/FPS 开关（`mobile/Counters.cs`）**：游戏内「设置 → 界面」与启动器高级设置独立控制右下角 TPS/FPS 与顶部居中内存悬浮窗（`RSS | VRAM`，自适应 `Prefs.UIScale` 缩放、不挡触控）。
+- **游戏内 HUD 布局与虚拟按键调控中心（`mobile/HudEditor.cs` / `HudScale.cs` / `KeyWheel.cs`）**：支持分区独立 HUD 缩放与可视化拖拽编辑虚拟按键栏。
+
+---
+
+## 上游项目简介（samilry/rimworld-android-port）
 
 Port17 让 RimWorld 1.7 在安卓手机上运行，电脑版的 mod 不用改就能用。1.7 把游戏从 Unity 搬到了 Ludeon 自研的 Waylith 引擎：一个 .NET 10 程序，用 Vulkan 渲染。电脑版跑在 Ludeon 修改过的 .NET 运行时上，手机上用的是微软发布的标准 .NET 10 CoreCLR for Android。本项目补上两者之间的差距：安卓宿主、平台层、引擎原生库的安卓版、运行时兼容开关的模拟、mod 在手机上的现场准备，以及一层为手指设计的触控和界面适配。
 

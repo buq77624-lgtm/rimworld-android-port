@@ -31,7 +31,20 @@ EOF
   for f in Assembly-CSharp UnityStubs; do echo "-r:\"$(cygpath -w "build/game/$f.dll")\""; done
   echo "-r:\"$(cygpath -w build/PortMobile.dll)\""
   for f in SteamKit2 protobuf-net protobuf-net.Core QRCoder; do echo "-r:\"$(cygpath -w "build/workshop/$f.dll")\""; done
-  ls workshop/*.cs | tr '\n' ' '
+  ls workshop/*.cs | grep -v 'HeadlessHost\.cs$' | tr '\n' ' '
 } > build/workshop.rsp
 dotnet "$CSC" @build/workshop.rsp
 ls -la build/workshop/PortWorkshop.dll | awk '{print "PortWorkshop.dll", $5, "bytes"}'
+
+if [ -f build/PortHooks.dll ]; then
+  {
+    echo "-nologo -target:exe -optimize+ -nullable:disable -langversion:latest -nostdlib+ -noconfig -deterministic+ -define:HEADLESS_WORKSHOP"
+    echo "-out:build/workshop/PortWorkshopHost.dll"
+    for f in System.Runtime System.Private.CoreLib System.Console System.Collections System.Collections.NonGeneric System.Linq System.Threading System.Threading.Thread System.Net.Http System.Net.Primitives System.Net.Sockets System.Net.WebProxy System.Net.NameResolution System.IO.Compression System.IO.Compression.ZipFile System.Security.Cryptography System.Text.RegularExpressions System.Runtime.InteropServices System.Memory System.Private.Uri System.Text.Json System.Text.Encodings.Web System.Private.Xml System.Private.Xml.Linq System.ComponentModel.Primitives netstandard; do echo "-r:\"$(cygpath -w "$RT/$f.dll")\""; done
+    echo "-r:\"$(cygpath -w build/PortHooks.dll)\""
+    for f in SteamKit2 protobuf-net protobuf-net.Core QRCoder ZstdSharp System.IO.Hashing; do echo "-r:\"$(cygpath -w "build/workshop/$f.dll")\""; done
+    echo "workshop/Session.cs workshop/Downloads.cs workshop/HeadlessHost.cs"
+  } > build/workshop_host.rsp
+  dotnet "$CSC" @build/workshop_host.rsp
+  ls -la build/workshop/PortWorkshopHost.dll | awk '{print "PortWorkshopHost.dll", $5, "bytes"}'
+fi
