@@ -5,7 +5,7 @@ Port17：RimWorld 1.7 安卓移植（非官方 Fork 定制版）
 https://github.com/samilry/rimworld-android-port
 定制内容包含：启动器界面重构、后台任务中心、多设备自适应、Steam 工坊缩略图与连接优化、AI 边玩边译、模组智能排序及 RML 方案导入导出等。
 
-上游核心与规则借鉴 / Upstream & Sorting Rules References
+上游核心与借鉴致谢 / Upstream & Community Inspirations
 ----------
 
 ● samilry/rimworld-android-port
@@ -13,11 +13,21 @@ MIT License. Core Android port runtime, PortHooks, PortMobile, PortSetup, PortWo
 https://github.com/samilry/rimworld-android-port
 
 ● RimArcho (ToumanLin/RimArcho)
-模组智能排序规则、拓扑约束与日志语料约束强度表（observed.json）参考。
+模组智能排序规则、强/弱拓扑约束分级与日志语料约束强度表（observed.json）及多版本/排错设计参考。
 https://github.com/ToumanLin/RimArcho
 
-● RimSort Community-Rules-Database
-社区模组排序规则数据库（communityRules.json）。
+● RimCrow (Inky-Feather/RimCrow)
+双栏交互式模组工作台布局、缩略图缓存、依赖与异常高亮、拖拽排序、快照方案、贴图优化与日志诊断等桌面管理器设计参考。
+https://github.com/Inky-Feather/RimCrow
+
+● AI 智能汉化网络 / RimWorld-Auto-AI-Translation-Core (as5611198)
+多 AI 供应商 / OpenAI 兼容接口接入、Keyed/DefInjected/Defs 缺失词条扫描、占位符与 XML 安全校验及后台汉化体验参考。
+https://github.com/as5611198/RimWorld-Auto-AI-Translation-Core
+https://steamcommunity.com/sharedfiles/filedetails/?id=3721659501
+
+● RimSort & Community-Rules-Database
+社区模组排序规则数据库（communityRules.json）与层级规则规范。
+https://github.com/RimSort/RimSort
 https://github.com/RimSort/Community-Rules-Database
 
 

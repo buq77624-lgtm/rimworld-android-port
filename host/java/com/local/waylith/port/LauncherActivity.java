@@ -2720,10 +2720,12 @@ public final class LauncherActivity extends Activity
             + "免费开源，不含任何 RimWorld 游戏本体或素材，需导入玩家自购正版 RimWorld 1.7。\n\n"
             + "【Ludeon Studios 声明】\n"
             + "Portions of the materials used to create this content/mod are trademarks and/or copyrighted works of Ludeon Studios Inc. All rights reserved by Ludeon. This content/mod is not official and is not endorsed by Ludeon.\n\n"
-            + "【Fork 扩展与借鉴的开源项目】\n"
+            + "【Fork 扩展与借鉴致谢的开源项目】\n"
             + "• samilry/rimworld-android-port (MIT) —— 上游核心移植（CoreCLR / Waylith / Vulkan / PortHooks / PortMobile / PortSetup / PortWorkshop）\n"
-            + "• ToumanLin/RimArcho —— 模组智能排序、拓扑约束与日志语料权重表（observed.json）参考：\n  https://github.com/ToumanLin/RimArcho\n"
-            + "• RimSort Community-Rules-Database —— 社区模组排序规则库（communityRules.json）：\n  https://github.com/RimSort/Community-Rules-Database\n\n"
+            + "• ToumanLin/RimArcho —— 模组智能排序、强/弱拓扑约束与日志语料权重表（observed.json）及多版本/排错参考：\n  https://github.com/ToumanLin/RimArcho\n"
+            + "• Inky-Feather/RimCrow —— 双栏模组工作台交互、缩略图预览、依赖高亮、快照与贴图/日志诊断设计参考：\n  https://github.com/Inky-Feather/RimCrow\n"
+            + "• AI 智能汉化网络 (RimWorld-Auto-AI-Translation-Core) —— 多 AI 供应商兼容、模组词条扫描与后台智能汉化体验参考：\n  https://github.com/as5611198/RimWorld-Auto-AI-Translation-Core\n"
+            + "• RimSort & Community-Rules-Database —— 社区模组排序规则库（communityRules.json）：\n  https://github.com/RimSort/Community-Rules-Database\n\n"
             + "【底层与第三方开源组件清单】\n";
         String notice = LauncherBackend.readLicenseAsset(this, "licenses/NOTICE.txt");
         if (notice.isEmpty())

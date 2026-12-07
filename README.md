@@ -23,6 +23,18 @@
   - **独立内存悬浮窗 & 界面 TPS/FPS 开关（`mobile/Counters.cs`）**：游戏内「设置 → 界面」与启动器高级设置独立控制右下角 TPS/FPS 与顶部居中内存悬浮窗（`RSS | VRAM`，自适应 `Prefs.UIScale` 缩放、不挡触控）。
 - **游戏内 HUD 布局与虚拟按键调控中心（`mobile/HudEditor.cs` / `HudScale.cs` / `KeyWheel.cs`）**：支持分区独立 HUD 缩放与可视化拖拽编辑虚拟按键栏。
 
+## 借鉴与致谢项目（Inspirations & Acknowledgments）
+
+本定制分支在功能设计、算法规则与交互体验上深度借鉴并致敬以下优秀 RimWorld 开源社区项目：
+
+| 项目 | 仓库 / 地址 | 借鉴与参考内容 |
+|---|---|---|
+| **Port17（上游核心）** | [samilry/rimworld-android-port](https://github.com/samilry/rimworld-android-port) | MIT 开源上游核心移植：.NET 10 CoreCLR、Waylith / Vulkan / GLFW / 音频原生层、`PortHooks` / `PortMobile` / `PortSetup` / `PortWorkshop` 基础架构 |
+| **RimArcho** | [ToumanLin/RimArcho](https://github.com/ToumanLin/RimArcho) | 模组智能排序算法、强/弱拓扑约束分级与日志语料约束权重表（`observed.json`）、多版本管理及红字排错思路（见 `RimArchoOrderEngine.java` / `RimArchoRules.java`） |
+| **RimCrow** | [Inky-Feather/RimCrow](https://github.com/Inky-Feather/RimCrow) | 双栏交互式模组工作台布局、模组缩略图缓存、依赖与异常高亮、拖拽排序、多方案/快照备份、贴图优化与日志分组诊断等桌面端模组管理器交互设计 |
+| **AI 智能汉化网络（ATC）** | [as5611198/RimWorld-Auto-AI-Translation-Core](https://github.com/as5611198/RimWorld-Auto-AI-Translation-Core) · [Steam 工坊](https://steamcommunity.com/sharedfiles/filedetails/?id=3721659501) | 多 AI 供应商 / OpenAI 兼容接口接入、自动扫描 `Keyed` / `DefInjected` / `Defs` 未汉化词条、占位符与 XML 标签安全校验及边玩边译体验（见 `AiTranslateService.java`） |
+| **RimSort & 社区排序规则库** | [RimSort/RimSort](https://github.com/RimSort/RimSort) · [RimSort/Community-Rules-Database](https://github.com/RimSort/Community-Rules-Database) | 社区模组排序规则库（`communityRules.json`）、`loadTop` / `loadBottom` 层级规范及模组排序规则生态 |
+
 ---
 
 ## 上游项目简介（samilry/rimworld-android-port）
@@ -144,9 +156,25 @@ flowchart TB
 
 ## English
 
-**Port17: an unofficial Android port of RimWorld 1.7**
+**Port17 Custom Fork (`buq77624-lgtm/rimworld-android-port`)**
 
-> An unofficial fan project, not affiliated with or endorsed by Ludeon Studios. This repository contains no RimWorld code, assets or binaries, and neither does the APK made for players; you need your own copy of the game. See the [disclaimer](#disclaimer).
+> An unofficial fan fork of [samilry/rimworld-android-port](https://github.com/samilry/rimworld-android-port) (MIT), not affiliated with or endorsed by Ludeon Studios. This repository contains no RimWorld code, assets or binaries, and neither does the APK made for players; you need your own copy of the game. See the [disclaimer](#disclaimer).
+
+### Custom Fork Additions & Inspirations (v0.7.7)
+
+Built on top of upstream Port17, this fork adds a desktop-style Android Launcher, dual-pane Mod Manager (multi-select, Shift-style range select, swipe-to-select, DLC auto-detection, directory-fingerprinted index cache), offline `:modprep`, headless `:workshop`, background `:aitranslate`, Vulkan VRAM budget control, HUD Studio, and an independent UIScale-aware memory overlay (`RSS | VRAM`).
+
+Special thanks and inspirations from the RimWorld open-source community:
+
+- **[samilry/rimworld-android-port](https://github.com/samilry/rimworld-android-port)** (MIT): Upstream Android CoreCLR / Waylith / Vulkan / `PortHooks` / `PortMobile` / `PortSetup` / `PortWorkshop` core port.
+- **[ToumanLin/RimArcho](https://github.com/ToumanLin/RimArcho)**: Smart mod sorting, strong/weak topological constraint grading via log-corpus strength weights (`observed.json`), multi-version management, and error-log diagnostics.
+- **[Inky-Feather/RimCrow](https://github.com/Inky-Feather/RimCrow)**: Dual-pane interactive mod manager UX, preview thumbnail caching, dependency/issue highlighting, drag-and-drop ordering, snapshots/profiles, texture optimization, and grouped log diagnostics.
+- **[AI Translation Network / RimWorld-Auto-AI-Translation-Core](https://github.com/as5611198/RimWorld-Auto-AI-Translation-Core)** ([Steam Workshop](https://steamcommunity.com/sharedfiles/filedetails/?id=3721659501)): Multi-provider OpenAI-compatible AI translation workflow, `Keyed`/`DefInjected`/`Defs` scanning, placeholder/XML safety checks, and background translation UX.
+- **[RimSort](https://github.com/RimSort/RimSort) & [Community-Rules-Database](https://github.com/RimSort/Community-Rules-Database)**: Community load-order rules (`communityRules.json`) and tier conventions.
+
+---
+
+**Upstream Port17 Overview**
 
 Port17 runs RimWorld 1.7 on Android phones, with PC mods working unchanged. Version 1.7 moved the game from Unity to Ludeon's in-house Waylith engine: a .NET 10 application that renders with Vulkan. On the PC it runs on Ludeon's patched .NET runtime; on the phone it runs on Microsoft's stock .NET 10 CoreCLR for Android. The project closes the gap between the two: an Android host, a platform layer, Android builds of the engine's native libraries, emulation of the runtime's compatibility switches, on-device preparation of mods, and a touch and interface layer made for fingers.
 
