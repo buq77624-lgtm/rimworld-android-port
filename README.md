@@ -23,6 +23,8 @@
   - **独立内存悬浮窗 & 界面 TPS/FPS 开关（`mobile/Counters.cs`）**：游戏内「设置 → 界面」与启动器高级设置独立控制右下角 TPS/FPS 与顶部居中内存悬浮窗（`RSS | VRAM`，自适应 `Prefs.UIScale` 缩放、不挡触控）。
 - **游戏内 HUD 布局与虚拟按键调控中心（`mobile/HudEditor.cs` / `HudScale.cs` / `KeyWheel.cs`）**：支持分区独立 HUD 缩放与可视化拖拽编辑虚拟按键栏。
 
+> 想基于本分支继续修改、定制界面或新增引擎参数？请阅读 **[二次开发与自定义修改指南（docs/CUSTOMIZING.md）](docs/CUSTOMIZING.md)**。
+
 ## 借鉴与致谢项目（Inspirations & Acknowledgments）
 
 本定制分支在功能设计、算法规则与交互体验上深度借鉴并致敬以下优秀 RimWorld 开源社区项目：
@@ -163,6 +165,8 @@ flowchart TB
 ### Custom Fork Additions & Inspirations (v0.7.7)
 
 Built on top of upstream Port17, this fork adds a desktop-style Android Launcher, dual-pane Mod Manager (multi-select, Shift-style range select, swipe-to-select, DLC auto-detection, directory-fingerprinted index cache), offline `:modprep`, headless `:workshop`, background `:aitranslate`, Vulkan VRAM budget control, HUD Studio, and an independent UIScale-aware memory overlay (`RSS | VRAM`).
+
+> Want to modify or build your own fork on top of this branch? See the **[Customization & Modding Guide (docs/CUSTOMIZING.md)](docs/CUSTOMIZING.md)**.
 
 Special thanks and inspirations from the RimWorld open-source community:
 
