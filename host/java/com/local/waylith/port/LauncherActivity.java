@@ -2445,6 +2445,10 @@ public final class LauncherActivity extends Activity
         // Check live game process status synchronously (<2ms) so returning to an already-running game never reloads
         boolean gameAlive = LauncherBackend.isGameProcessRunning(this);
         stats.gameProcessRunning = gameAlive;
+        if (!gameAlive)
+        {
+            LauncherBackend.enforceDimensityGuardIfActive(this, stats != null ? stats.totalRamMb : 0L);
+        }
         bringGameTaskToFront();
     }
 
@@ -2708,7 +2712,7 @@ public final class LauncherActivity extends Activity
         }
         catch (Throwable ignored)
         {
-            return "0.7.7.8";
+            return "0.7.7.9";
         }
     }
 
@@ -3608,10 +3612,41 @@ public final class LauncherActivity extends Activity
         LauncherUi.animateSheetEnter(sheet);
     }
 
+    private boolean isDimensityGuardLocked()
+    {
+        return LauncherBackend.isDimensityGuardActive(this);
+    }
+
+    private void showDimensityGuardBlockedToast(String reason)
+    {
+        toast("🔒 天玑安全护栏已锁定：" + reason + "（如需微调可在「引擎调优 → 天玑安全护栏」解锁）");
+    }
+
+    private View guardRowIfLocked(View row, boolean locked, final String reason)
+    {
+        if (!locked) return row;
+        FrameLayout wrap = new FrameLayout(this);
+        row.setAlpha(0.54f);
+        wrap.addView(row, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        View shield = new View(this);
+        shield.setClickable(true);
+        shield.setFocusable(false);
+        shield.setOnClickListener(new View.OnClickListener()
+        {
+            @Override public void onClick(View v)
+            {
+                showDimensityGuardBlockedToast(reason);
+            }
+        });
+        wrap.addView(shield, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        return wrap;
+    }
+
     private void populateAdvJitTab(LinearLayout box, final Runnable rebuild)
     {
         final File env = LauncherBackend.runtimeEnvFile(this);
         final File mob = LauncherBackend.mobileTxtFile(this);
+        final boolean guardLocked = isDimensityGuardLocked();
         final Runnable syncHomeAndRebuild = new Runnable()
         {
             @Override public void run()
@@ -3620,6 +3655,20 @@ public final class LauncherActivity extends Activity
                 if (activeTab == TAB_HOME) renderActiveTab();
             }
         };
+
+        if (guardLocked)
+        {
+            LinearLayout gBanner = new LinearLayout(this);
+            gBanner.setOrientation(LinearLayout.VERTICAL);
+            gBanner.setBackground(LauncherUi.roundRect(this, pal.accentTint, pal.accent, 11f));
+            gBanner.setPadding(LauncherUi.dp(this, 12), LauncherUi.dp(this, 8), LauncherUi.dp(this, 12), LauncherUi.dp(this, 8));
+            gBanner.addView(LauncherUi.text(this,
+                "🛡️ 天玑安全护栏已生效：已锁定 W^X 保护、多核 JIT 与安全内存阈值（可在「引擎调优」管理）",
+                11.5f, pal.accent, true));
+            LinearLayout.LayoutParams gLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            gLp.bottomMargin = LauncherUi.dp(this, 8);
+            box.addView(gBanner, gLp);
+        }
 
         String curProf = LauncherBackend.currentPerfProfile(this);
         LinearLayout summaryBox = new LinearLayout(this);
@@ -3691,8 +3740,11 @@ public final class LauncherActivity extends Activity
         jitCard.addView(LauncherUi.insetDivider(this, pal));
 
         final boolean mcJitOn = "1".equals(LauncherBackend.getKv(mob, "multicoreJit", "0"));
-        jitCard.addView(LauncherUi.settingRow(this, pal, "多核 JIT 预热 (startup.mcj)",
-            "首次记录方法列表，下次启动利用空余核心提前异步编译",
+        jitCard.addView(guardRowIfLocked(LauncherUi.settingRow(this, pal,
+            guardLocked ? "🔒 多核 JIT 预热 (startup.mcj)" : "多核 JIT 预热 (startup.mcj)",
+            guardLocked
+                ? "天玑安全护栏已锁定关闭：防止并发异步编译触发 W^X/内存峰值闪退"
+                : "首次记录方法列表，下次启动利用空余核心提前异步编译",
             LauncherUi.appleSwitch(this, pal, mcJitOn, new Runnable()
             {
                 @Override public void run()
@@ -3700,7 +3752,7 @@ public final class LauncherActivity extends Activity
                     LauncherBackend.setKv(mob, "multicoreJit", mcJitOn ? "0" : "1");
                     rebuild.run();
                 }
-            })));
+            })), guardLocked, "多核 JIT 预热易在天玑上引发并发编译与内存峰值闪退"));
         box.addView(jitCard);
 
         box.addView(LauncherUi.groupLabel(this, pal, "垃圾回收 (GC) 与崩溃符号"));
@@ -3709,14 +3761,33 @@ public final class LauncherActivity extends Activity
         String rawGc = LauncherBackend.getKv(env, "DOTNET_GCConserveMemory", "0");
         String curGc = "8".equals(rawGc) ? "7" : rawGc;
         if (!"0".equals(curGc) && !"5".equals(curGc) && !"7".equals(curGc) && !"9".equals(curGc)) curGc = "0";
-        gcCard.addView(advSegRow("GC 内存保守级别 (GCConserveMemory)",
-            "0 追求极限流畅不卡顿，7~9 积极归还内存防系统杀后台",
+        gcCard.addView(advSegRow(
+            guardLocked ? "GC 内存保守级别 (GCConserveMemory · 护栏限下限)" : "GC 内存保守级别 (GCConserveMemory)",
+            guardLocked
+                ? "天玑/Mali 在 ASTC 解码期额外吃 ~2GB 内存：14G 以下锁定 ≥5，10G 以下锁定 ≥7 防杀后台"
+                : "0 追求极限流畅不卡顿，7~9 积极归还内存防系统杀后台",
             new String[] { "0 流畅", "5 均衡", "7 省存", "9 极限" },
             new String[] { "0", "5", "7", "9" },
             curGc, new LauncherUi.SegmentListener()
             {
                 @Override public void onSelect(String val)
                 {
+                    if (guardLocked)
+                    {
+                        long ramMb = stats != null ? stats.totalRamMb : 0L;
+                        if (ramMb > 0L && ramMb <= 10500L && ("0".equals(val) || "5".equals(val)))
+                        {
+                            showDimensityGuardBlockedToast("10GB 及以下天玑机型锁定 GC 保守级别 ≥ 7 防杀后台");
+                            rebuild.run();
+                            return;
+                        }
+                        if ((ramMb <= 0L || ramMb <= 14800L) && "0".equals(val))
+                        {
+                            showDimensityGuardBlockedToast("14GB 及以下天玑机型禁用 GC=0 以保留 ASTC 解码峰值内存");
+                            rebuild.run();
+                            return;
+                        }
+                    }
                     LauncherBackend.setKv(env, "DOTNET_GCConserveMemory", val);
                     syncHomeAndRebuild.run();
                 }
@@ -3726,14 +3797,24 @@ public final class LauncherActivity extends Activity
         String rawGen0 = LauncherBackend.getKv(env, "DOTNET_GCgen0size", "0x2000000");
         String curGen0 = ("0x1800000".equalsIgnoreCase(rawGen0) || "0x2000000".equalsIgnoreCase(rawGen0) || "0x4000000".equalsIgnoreCase(rawGen0))
             ? rawGen0.toLowerCase(Locale.US) : "0x2000000";
-        gcCard.addView(advSegRow("Gen0 新生代缓冲区 (GCgen0size)",
-            "更大可减少小内存回收频率（推荐高配 64M，中低配 24M~32M）",
+        gcCard.addView(advSegRow(
+            guardLocked ? "Gen0 新生代缓冲区 (GCgen0size · 护栏限上限)" : "Gen0 新生代缓冲区 (GCgen0size)",
+            guardLocked
+                ? "12GB 及以下天玑机型锁定 ≤ 32M，避免与 Mali 统一显存叠加触发 OOM"
+                : "更大可减少小内存回收频率（推荐高配 64M，中低配 24M~32M）",
             new String[] { "24M", "32M", "64M" },
             new String[] { "0x1800000", "0x2000000", "0x4000000" },
             curGen0, new LauncherUi.SegmentListener()
             {
                 @Override public void onSelect(String val)
                 {
+                    long ramMb = stats != null ? stats.totalRamMb : 0L;
+                    if (guardLocked && ramMb <= 12800L && "0x4000000".equalsIgnoreCase(val))
+                    {
+                        showDimensityGuardBlockedToast("12GB 及以下天玑机型锁定 Gen0 ≤ 32M 防 OOM");
+                        rebuild.run();
+                        return;
+                    }
                     LauncherBackend.setKv(env, "DOTNET_GCgen0size", val);
                     rebuild.run();
                 }
@@ -3741,8 +3822,9 @@ public final class LauncherActivity extends Activity
         gcCard.addView(LauncherUi.insetDivider(this, pal));
 
         final boolean noWxOn = "0".equals(LauncherBackend.getKv(env, "DOTNET_EnableWriteXorExecute", "1"));
-        gcCard.addView(LauncherUi.settingRow(this, pal, "禁用 W^X 双映射（天玑/39位内核兼容）",
-            "写入 DOTNET_EnableWriteXorExecute=0：解决部分联发科天玑或老内核机型 CoreCLR 启动闪退（错误码 -2）",
+        gcCard.addView(guardRowIfLocked(LauncherUi.settingRow(this, pal,
+            guardLocked ? "🔒 禁用 W^X 双映射（天玑护栏已锁定开启）" : "禁用 W^X 双映射（天玑/39位内核兼容）",
+            "写入 DOTNET_EnableWriteXorExecute=0：解决联发科天玑 39 位内核 CoreCLR 启动闪退（错误码 -2）",
             LauncherUi.appleSwitch(this, pal, noWxOn, new Runnable()
             {
                 @Override public void run()
@@ -3751,7 +3833,7 @@ public final class LauncherActivity extends Activity
                     else LauncherBackend.setKv(env, "DOTNET_EnableWriteXorExecute", "0");
                     rebuild.run();
                 }
-            })));
+            })), guardLocked, "天玑 39 位内核需保持禁用 W^X 双映射，防止 CoreCLR 启动直接闪退"));
         gcCard.addView(LauncherUi.insetDivider(this, pal));
 
         final boolean perfMapOn = "3".equals(LauncherBackend.getKv(env, "DOTNET_PerfMapEnabled", "0"))
@@ -4034,6 +4116,8 @@ public final class LauncherActivity extends Activity
     private void populateAdvEngineTab(LinearLayout box, final Runnable rebuild)
     {
         final File mob = LauncherBackend.mobileTxtFile(this);
+        final LauncherBackend.DeviceHardwareProfile hw = LauncherBackend.detectHardwareProfile(this);
+        final boolean guardLocked = hw.isDimensityOrMali && !LauncherBackend.isDimensityGuardUnlocked(this);
         final boolean compatOn = "1".equals(LauncherBackend.getKv(mob, "compatMode", "0"))
             || "true".equalsIgnoreCase(LauncherBackend.getKv(mob, "compatMode", "0"));
 
@@ -4098,13 +4182,24 @@ public final class LauncherActivity extends Activity
 
         String rawPlain = LauncherBackend.getKv(mob, "plainIcons", "auto").toLowerCase(Locale.US);
         String curPlain = ("auto".equals(rawPlain) || "0".equals(rawPlain) || "1".equals(rawPlain)) ? rawPlain : "auto";
-        dispCard.addView(advSegRow("列表简化图标模式 (plainIcons)",
+        dispCard.addView(advSegRow(
+            guardLocked ? "列表简化图标模式 (plainIcons · 护栏禁关)" : "列表简化图标模式 (plainIcons)",
             "自动在 ARM Mali GPU 上启用以消除灰块与闪烁，Adreno 保留材质",
             new String[] { "自动", "关闭", "开启" },
             new String[] { "auto", "0", "1" },
             curPlain, new LauncherUi.SegmentListener()
             {
-                @Override public void onSelect(String val) { LauncherBackend.setKv(mob, "plainIcons", val); rebuild.run(); }
+                @Override public void onSelect(String val)
+                {
+                    if (guardLocked && "0".equals(val))
+                    {
+                        showDimensityGuardBlockedToast("天玑/Mali 禁止关闭列表简化图标，防止小人/动物图标灰块花屏");
+                        rebuild.run();
+                        return;
+                    }
+                    LauncherBackend.setKv(mob, "plainIcons", val);
+                    rebuild.run();
+                }
             }));
         dispCard.addView(LauncherUi.insetDivider(this, pal));
 
@@ -4146,25 +4241,83 @@ public final class LauncherActivity extends Activity
             })));
         box.addView(dispCard);
 
-        // Card B0: MediaTek Dimensity / ARM Mali GPU Compatibility (game/vulkan.txt)
-        box.addView(LauncherUi.groupLabel(this, pal, "天玑 / ARM Mali GPU 兼容与 Vulkan 保护"));
+        // Card B0: MediaTek Dimensity / ARM Mali GPU Compatibility & Guardrails (game/vulkan.txt)
+        box.addView(LauncherUi.groupLabel(this, pal, "天玑 / ARM Mali GPU 兼容与安全护栏"));
         LinearLayout vkCard = advSectionCard();
         final File vkf = LauncherBackend.vulkanTxtFile(this);
-        final boolean isMtkMali = LauncherBackend.isMediaTekOrMaliDevice(this);
+        final boolean isMtkMali = hw.isDimensityOrMali;
         String chipLine = LauncherBackend.describeChipAndGpu(this);
+        String bannerDetail;
+        int bannerColor;
+        if (isMtkMali && guardLocked)
+        {
+            bannerDetail = "🛡️ 天玑防误触安全护栏已开启：已自动锁定 12 项易致闪退/花屏/爆内存的高危开关，并在启动游戏前自动校验修复。";
+            bannerColor = pal.accent;
+        }
+        else if (isMtkMali)
+        {
+            bannerDetail = "⚠ 天玑安全护栏已临时解锁（开发者模式）：请勿随意关闭 ASTC/全屏障或强开管线缓存/D32/绑核，遇闪退请重新开启护栏。";
+            bannerColor = pal.orange;
+        }
+        else
+        {
+            bannerDetail = "当前为非天玑/非 Mali 机型，安全护栏处于待机状态；ARM Mali（天玑）机型自动检测后会自动锁定高危选项。";
+            bannerColor = pal.secondary;
+        }
         TextView tvChipBanner = LauncherUi.text(this,
-            "当前芯片/GPU：" + chipLine + "\n"
-                + (isMtkMali
-                    ? "已自动启用天玑 / Mali 护航：默认关闭 Vulkan 持久化管线缓存、开启命令全屏障与列表简化图标；如仍遇进图黑屏/闪退可点下方一键预设。"
-                    : "v0.7.7.8 起 ARM Mali（天玑）默认自动关闭持久化管线缓存并支持全大核调度；非天玑机型保持默认自动即可。"),
-            11.5f, isMtkMali ? pal.accent : pal.secondary, false);
+            "当前芯片/GPU：" + chipLine + "\n" + bannerDetail,
+            11.5f, bannerColor, isMtkMali);
         tvChipBanner.setPadding(LauncherUi.dp(this, 14), LauncherUi.dp(this, 10), LauncherUi.dp(this, 14), LauncherUi.dp(this, 10));
         vkCard.addView(tvChipBanner);
         vkCard.addView(LauncherUi.insetDivider(this, pal));
 
+        if (isMtkMali)
+        {
+            vkCard.addView(LauncherUi.settingRow(this, pal, "🛡️ 天玑防误触安全护栏（锁定高危选项）",
+                guardLocked
+                    ? "已开启：禁止误改管线缓存/全屏障/D32/ASTC/W^X/显存上限/CPU绑核（强烈建议保持开启）"
+                    : "已解锁（高风险）：点击重新开启后将立即恢复所有天玑安全配置",
+                LauncherUi.appleSwitch(this, pal, guardLocked, new Runnable()
+                {
+                    @Override public void run()
+                    {
+                        final long ramMb = stats != null ? stats.totalRamMb : 0L;
+                        if (guardLocked)
+                        {
+                            String warn = "确定临时解锁天玑 / Mali 高危选项？\n\n"
+                                + "【误改以下选项极易导致闪退或花屏】\n"
+                                + "• 强开 Vulkan 管线缓存：Mali 驱动并发读缓存卡死/闪退\n"
+                                + "• 关闭全屏障或列表简化图标：角色/动物列表灰块花屏\n"
+                                + "• 关闭 ASTC 或放宽显存/GC：Mali 无原生 BC，显存暴涨 4 倍触发杀后台\n"
+                                + "• 强开 D32（老 Mali-G57/G68/G77）或开启 W^X：进图或启动直接闪退\n"
+                                + "• 手动 CPU 绑核/ADPF：与天玑全大核及 FPSGO 冲突导致发热掉帧\n\n"
+                                + "仅建议熟悉排错的开发者临时测试使用。";
+                            LauncherUi.showAppleDialog(LauncherActivity.this, "解锁天玑安全护栏？", warn, null,
+                                "了解风险并解锁", true, new Runnable()
+                                {
+                                    @Override public void run()
+                                    {
+                                        LauncherBackend.setDimensityGuardUnlocked(LauncherActivity.this, true, ramMb);
+                                        toast("已临时解锁天玑高危选项，请谨慎修改");
+                                        rebuild.run();
+                                    }
+                                }, "保持安全锁定", null);
+                        }
+                        else
+                        {
+                            LauncherBackend.setDimensityGuardUnlocked(LauncherActivity.this, false, ramMb);
+                            toast("🛡️ 已重新开启天玑安全护栏并恢复安全配置");
+                            rebuild.run();
+                        }
+                    }
+                })));
+            vkCard.addView(LauncherUi.insetDivider(this, pal));
+        }
+
         String rawPc = LauncherBackend.getKv(vkf, "pipelinecache", "auto");
         String curPc = ("0".equals(rawPc) || "1".equals(rawPc)) ? rawPc : "auto";
-        vkCard.addView(advSegRow("Vulkan 持久化管线缓存 (pipelinecache)",
+        vkCard.addView(guardRowIfLocked(advSegRow(
+            guardLocked ? "🔒 Vulkan 持久化管线缓存 (pipelinecache)" : "Vulkan 持久化管线缓存 (pipelinecache)",
             "自动模式下 ARM Mali（天玑）关闭以防驱动并发崩/卡死，高通 Adreno 开启加速热启动（重启生效）",
             new String[] { "自动", "强制关", "强制开" },
             new String[] { "auto", "0", "1" },
@@ -4181,12 +4334,13 @@ public final class LauncherActivity extends Activity
                     }
                     rebuild.run();
                 }
-            }));
+            }), guardLocked, "Mali 强制开启 Vulkan 管线缓存易导致驱动并发卡死或闪退"));
         vkCard.addView(LauncherUi.insetDivider(this, pal));
 
         String rawBar = LauncherBackend.getKv(vkf, "barriers", "auto");
         String curBar = ("0".equals(rawBar) || "1".equals(rawBar)) ? rawBar : "auto";
-        vkCard.addView(advSegRow("Vulkan 命令全屏障防图标花屏 (barriers)",
+        vkCard.addView(guardRowIfLocked(advSegRow(
+            guardLocked ? "🔒 Vulkan 命令全屏障防图标花屏 (barriers)" : "Vulkan 命令全屏障防图标花屏 (barriers)",
             "自动模式下 Mali 默认开启，消除小人/动物列表图标错乱或闪烁（重启生效）",
             new String[] { "自动", "强制开", "强制关" },
             new String[] { "auto", "1", "0" },
@@ -4198,12 +4352,15 @@ public final class LauncherActivity extends Activity
                     else LauncherBackend.setKv(vkf, "barriers", val);
                     rebuild.run();
                 }
-            }));
+            }), guardLocked, "Mali 关闭命令全屏障易导致角色/动物图标错乱与闪烁"));
         vkCard.addView(LauncherUi.insetDivider(this, pal));
 
         String rawD24 = LauncherBackend.getKv(vkf, "depth24", "auto");
         String curD24 = ("0".equals(rawD24) || "1".equals(rawD24)) ? rawD24 : "auto";
-        vkCard.addView(advSegRow("深度缓冲降级 D24 (depth24)",
+        boolean lockLegacyD24 = guardLocked && hw.isLegacyMali;
+        vkCard.addView(guardRowIfLocked(advSegRow(
+            lockLegacyD24 ? "🔒 深度缓冲降级 D24 (老 Mali 已锁定 D24)"
+                : (guardLocked ? "深度缓冲降级 D24 (depth24 · 护栏禁 D32)" : "深度缓冲降级 D24 (depth24)"),
             "自动模式下驱动不支持 D32 时自动降级 D24（修复天玑 720 等老 Mali-G57 一进游戏闪退）",
             new String[] { "自动", "强制 D24", "强制 D32" },
             new String[] { "auto", "1", "0" },
@@ -4211,21 +4368,27 @@ public final class LauncherActivity extends Activity
             {
                 @Override public void onSelect(String val)
                 {
+                    if (guardLocked && "0".equals(val))
+                    {
+                        showDimensityGuardBlockedToast("天玑/Mali 禁止强制 D32 深度缓冲，防止驱动不支持导致一进图闪退");
+                        rebuild.run();
+                        return;
+                    }
                     if ("auto".equals(val)) LauncherBackend.removeKv(vkf, "depth24");
                     else LauncherBackend.setKv(vkf, "depth24", val);
                     rebuild.run();
                 }
-            }));
+            }), lockLegacyD24, "老款 Mali-G57/G68/G77 已强制锁定 D24 深度缓冲以防一进图闪退"));
         vkCard.addView(LauncherUi.insetDivider(this, pal));
 
         vkCard.addView(LauncherUi.settingRow(this, pal, "一键应用天玑 / Mali 稳定预设",
-            "关闭管线缓存并清旧缓存、开启全屏障与 ASTC 4×4、禁用 W^X 双映射、恢复系统核调度与安全显存上限",
+            "重新开启护栏，关闭管线缓存并清旧缓存、开启全屏障与 ASTC 4×4、禁用 W^X 双映射、恢复系统核调度与安全显存上限",
             LauncherUi.tintedButton(this, pal, "一键应用", new View.OnClickListener()
             {
                 @Override public void onClick(View v)
                 {
                     LauncherBackend.applyDimensityMaliPreset(LauncherActivity.this);
-                    toast("已应用天玑 / Mali 稳定预设（重启游戏生效）");
+                    toast("已应用天玑 / Mali 稳定预设并开启安全护栏（重启游戏生效）");
                     rebuild.run();
                 }
             })));
@@ -4236,12 +4399,13 @@ public final class LauncherActivity extends Activity
         LinearLayout memCard = advSectionCard();
 
         final boolean astcOn = !"0".equals(LauncherBackend.getKv(mob, "astc", "1"));
-        memCard.addView(LauncherUi.settingRow(this, pal, "ASTC 硬件贴图压缩 (astc)",
+        memCard.addView(guardRowIfLocked(LauncherUi.settingRow(this, pal,
+            guardLocked ? "🔒 ASTC 硬件贴图压缩 (astc · 护栏已锁定开启)" : "ASTC 硬件贴图压缩 (astc)",
             "仅 Mali / 天玑等无原生 BC 压缩的 GPU 自动启用以大幅降显存（需重启生效）；Adreno 原生支持 BC 纹理，无需 ASTC 转码",
             LauncherUi.appleSwitch(this, pal, astcOn, new Runnable()
             {
                 @Override public void run() { LauncherBackend.setKv(mob, "astc", astcOn ? "0" : "1"); rebuild.run(); }
-            })));
+            })), guardLocked, "Mali 无原生 BC 纹理，关闭 ASTC 会导致显存暴涨 4 倍闪退"));
         memCard.addView(LauncherUi.insetDivider(this, pal));
 
         String rawAq = LauncherBackend.getKv(mob, "astcQuality", "10");
@@ -4287,12 +4451,13 @@ public final class LauncherActivity extends Activity
         memCard.addView(LauncherUi.insetDivider(this, pal));
 
         final boolean trimOn = !"0".equals(LauncherBackend.getKv(mob, "trimAfterLoad", "1"));
-        memCard.addView(LauncherUi.settingRow(this, pal, "读档后自动内存裁剪 (trimAfterLoad)",
+        memCard.addView(guardRowIfLocked(LauncherUi.settingRow(this, pal,
+            guardLocked ? "🔒 读档后自动内存裁剪 (trimAfterLoad)" : "读档后自动内存裁剪 (trimAfterLoad)",
             "加载进地图后整理大对象堆并归还空闲文件映射页",
             LauncherUi.appleSwitch(this, pal, trimOn, new Runnable()
             {
                 @Override public void run() { LauncherBackend.setKv(mob, "trimAfterLoad", trimOn ? "0" : "1"); rebuild.run(); }
-            })));
+            })), guardLocked, "天玑统一内存机型需保持读档后内存裁剪以防杀后台"));
         memCard.addView(LauncherUi.insetDivider(this, pal));
 
         String rawSwap = LauncherBackend.getKv(mob, "trimSwapLimit", "512");
@@ -4309,13 +4474,24 @@ public final class LauncherActivity extends Activity
 
         String rawCold = LauncherBackend.getKv(mob, "coldTextureMinutes", "10");
         String curCold = ("0".equals(rawCold) || "5".equals(rawCold) || "10".equals(rawCold) || "20".equals(rawCold)) ? rawCold : "10";
-        memCard.addView(advSegRow("冷贴图显存自动卸载 (coldTextureMinutes)",
+        memCard.addView(advSegRow(
+            guardLocked ? "冷贴图显存自动卸载 (护栏禁关)" : "冷贴图显存自动卸载 (coldTextureMinutes)",
             "长时间未绘制的模组贴图自动卸载以降低显存与功耗",
             new String[] { "关闭", "5分", "10分", "20分" },
             new String[] { "0", "5", "10", "20" },
             curCold, new LauncherUi.SegmentListener()
             {
-                @Override public void onSelect(String val) { LauncherBackend.setKv(mob, "coldTextureMinutes", val); rebuild.run(); }
+                @Override public void onSelect(String val)
+                {
+                    if (guardLocked && "0".equals(val))
+                    {
+                        showDimensityGuardBlockedToast("天玑/Mali 禁止关闭冷贴图自动卸载，防止长局显存溢出");
+                        rebuild.run();
+                        return;
+                    }
+                    LauncherBackend.setKv(mob, "coldTextureMinutes", val);
+                    rebuild.run();
+                }
             }));
         memCard.addView(LauncherUi.insetDivider(this, pal));
 
@@ -4335,7 +4511,8 @@ public final class LauncherActivity extends Activity
         final String curVram = ("4096".equals(rawVram) || "6144".equals(rawVram) || "8192".equals(rawVram) || "0".equals(rawVram))
             ? rawVram : "auto";
         final boolean vramRisky = "6144".equals(curVram) || "8192".equals(curVram) || "0".equals(curVram);
-        memCard.addView(advSegRow("引擎显存预算上限 (vram.txt)",
+        memCard.addView(advSegRow(
+            guardLocked ? "引擎显存预算上限 (vram.txt · 护栏封顶 ≤4G)" : "引擎显存预算上限 (vram.txt)",
             "默认按本机内存 3/8 且最高封顶 4096 MB（限制纹理驻留水位线，非总内存限制；需重启游戏生效）",
             new String[] { "自动≤4G", "4G", "6G", "8G", "不限" },
             new String[] { "auto", "4096", "6144", "8192", "0" },
@@ -4344,6 +4521,12 @@ public final class LauncherActivity extends Activity
                 @Override public void onSelect(final String val)
                 {
                     if (val.equals(curVram)) return;
+                    if (guardLocked && ("6144".equals(val) || "8192".equals(val) || "0".equals(val)))
+                    {
+                        showDimensityGuardBlockedToast("天玑/Mali 安全护栏限制显存预算 ≤ 4G，防止系统看门狗强杀");
+                        rebuild.run();
+                        return;
+                    }
                     if ("6144".equals(val) || "8192".equals(val) || "0".equals(val))
                     {
                         String targetLabel = "0".equals(val) ? "解除上限（不限）" : ("提高至 " + (Integer.parseInt(val) / 1024) + " GB");
@@ -4417,7 +4600,9 @@ public final class LauncherActivity extends Activity
         final boolean hintAutoOn = !"0".equals(LauncherBackend.getKv(mob, "schedHintAuto", hintMsVal == 16 ? "1" : "0").trim())
             && !"false".equalsIgnoreCase(LauncherBackend.getKv(mob, "schedHintAuto", hintMsVal == 16 ? "1" : "0").trim());
         String curSchedPreset = (pinOn && (hintAutoOn || hintMsVal > 0)) ? "2" : (pinOn ? "1" : "0");
-        cpuCard.addView(advSegRow("CPU 调度策略（同步游戏内画面页）",
+        final String schedLockReason = "天玑全大核与联发科 FPSGO 需保持系统默认调度，手动绑核或 ADPF 易引发调度冲突与过热掉帧";
+        cpuCard.addView(guardRowIfLocked(advSegRow(
+            guardLocked ? "🔒 CPU 调度策略（天玑护栏已锁定系统调度）" : "CPU 调度策略（同步游戏内画面页）",
             "默认由系统均衡调度；大核+ADPF 按当前帧率目标动态汇报负载（无散热更易撞温控降频）",
             new String[] { "默认 (系统)", "大核专享", "大核+ADPF" },
             new String[] { "0", "1", "2" },
@@ -4454,34 +4639,37 @@ public final class LauncherActivity extends Activity
                     }
                     rebuild.run();
                 }
-            }));
+            }), guardLocked, schedLockReason));
         cpuCard.addView(LauncherUi.insetDivider(this, pal));
 
         String rawWorkers = LauncherBackend.getKv(mob, "schedWorkers", "sys");
         String curWorkers = ("sys".equals(rawWorkers) || "nosmall".equals(rawWorkers) || "big".equals(rawWorkers)) ? rawWorkers : "sys";
-        cpuCard.addView(advSegRow("工作线程核心亲和 (schedWorkers)",
+        cpuCard.addView(guardRowIfLocked(advSegRow(
+            guardLocked ? "🔒 工作线程核心亲和 (schedWorkers)" : "工作线程核心亲和 (schedWorkers)",
             "限制引擎并行 JobWorker 是否避开小核",
             new String[] { "系统", "禁小核", "仅大核" },
             new String[] { "sys", "nosmall", "big" },
             curWorkers, new LauncherUi.SegmentListener()
             {
                 @Override public void onSelect(String val) { LauncherBackend.setKv(mob, "schedWorkers", val); rebuild.run(); }
-            }));
+            }), guardLocked, schedLockReason));
         cpuCard.addView(LauncherUi.insetDivider(this, pal));
 
         String rawRender = LauncherBackend.getKv(mob, "schedRender", "sys");
         String curRender = ("sys".equals(rawRender) || "nosmall".equals(rawRender) || "big".equals(rawRender)) ? rawRender : "sys";
-        cpuCard.addView(advSegRow("渲染线程核心亲和 (schedRender)",
+        cpuCard.addView(guardRowIfLocked(advSegRow(
+            guardLocked ? "🔒 渲染线程核心亲和 (schedRender)" : "渲染线程核心亲和 (schedRender)",
             "指定图形渲染线程运行的 CPU 核心范围",
             new String[] { "系统", "禁小核", "仅大核" },
             new String[] { "sys", "nosmall", "big" },
             curRender, new LauncherUi.SegmentListener()
             {
                 @Override public void onSelect(String val) { LauncherBackend.setKv(mob, "schedRender", val); rebuild.run(); }
-            }));
+            }), guardLocked, schedLockReason));
         cpuCard.addView(LauncherUi.insetDivider(this, pal));
 
-        cpuCard.addView(LauncherUi.settingRow(this, pal, "主线程绑定超大核 (schedPin)",
+        cpuCard.addView(guardRowIfLocked(LauncherUi.settingRow(this, pal,
+            guardLocked ? "🔒 主线程绑定超大核 (schedPin)" : "主线程绑定超大核 (schedPin)",
             "尝试锁定单核最高主频跑主循环，同时隔离其余线程避让超大核（可能明显增大发热）",
             LauncherUi.appleSwitch(this, pal, pinOn, new Runnable()
             {
@@ -4491,10 +4679,11 @@ public final class LauncherActivity extends Activity
                     LauncherBackend.setKv(mob, "schedClear", pinOn ? "0" : "1");
                     rebuild.run();
                 }
-            })));
+            })), guardLocked, schedLockReason));
         cpuCard.addView(LauncherUi.insetDivider(this, pal));
 
-        cpuCard.addView(LauncherUi.settingRow(this, pal, "Android ADPF 性能提示会话 (schedHintAuto)",
+        cpuCard.addView(guardRowIfLocked(LauncherUi.settingRow(this, pal,
+            guardLocked ? "🔒 Android ADPF 性能提示会话 (schedHintAuto)" : "Android ADPF 性能提示会话 (schedHintAuto)",
             "向手机系统反馈每帧负载以稳住频率（部分芯片可减少波动掉帧）",
             LauncherUi.appleSwitch(this, pal, hintAutoOn, new Runnable()
             {
@@ -4504,7 +4693,7 @@ public final class LauncherActivity extends Activity
                     LauncherBackend.setKv(mob, "schedHintMs", hintAutoOn ? "0" : "-1");
                     rebuild.run();
                 }
-            })));
+            })), guardLocked, schedLockReason));
         cpuCard.addView(LauncherUi.insetDivider(this, pal));
 
         String rawBatch = LauncherBackend.getKv(mob, "jobBatches", "8");
@@ -11360,26 +11549,23 @@ public final class LauncherActivity extends Activity
     {
         try
         {
-            String audit = LauncherBackend.readUtf8(LauncherBackend.engineAuditFile(this));
-            if (audit != null && !audit.isEmpty())
+            LauncherBackend.DeviceHardwareProfile hw = LauncherBackend.detectHardwareProfile(this);
+            String gpu = hw.gpuName != null ? hw.gpuName.trim() : "";
+            if (!gpu.isEmpty() && !"?".equals(gpu))
             {
-                String[] lines = audit.split("\r?\n");
-                for (int i = 0; i < lines.length; i++)
+                if (gpu.toLowerCase(Locale.US).contains("adreno"))
                 {
-                    String ln = lines[i];
-                    if (ln.contains("GPU 设备") && ln.indexOf('=') >= 0)
-                    {
-                        String gpu = ln.substring(ln.indexOf('=') + 1).trim();
-                        if (gpu.toLowerCase(Locale.US).contains("adreno"))
-                        {
-                            return gpu + " · 原生 BC7（无需 ASTC 转码）";
-                        }
-                        if (!gpu.isEmpty() && !"?".equals(gpu))
-                        {
-                            return gpu + " · 支持 ASTC 4×4";
-                        }
-                    }
+                    return gpu + " · 原生 BC7（无需 ASTC 转码）";
                 }
+                if (hw.isDimensityOrMali)
+                {
+                    return gpu + " · 天玑/Mali（安全护栏已启用 ASTC 4×4）";
+                }
+                return gpu + " · 支持 ASTC 4×4";
+            }
+            if (hw.isDimensityOrMali)
+            {
+                return hw.socName + " · 天玑/Mali（安全护栏已启用 ASTC 4×4）";
             }
         }
         catch (Throwable ignored) {}
@@ -11487,8 +11673,10 @@ public final class LauncherActivity extends Activity
             })));
         gpuCard.addView(LauncherUi.insetDivider(this, pal));
 
+        final boolean texGuardLocked = isDimensityGuardLocked();
         boolean astcOn = !"0".equals(mob.get("astc"));
-        gpuCard.addView(LauncherUi.settingRow(this, pal, "硬件贴图压缩 (ASTC · 仅 Mali/天玑)",
+        gpuCard.addView(guardRowIfLocked(LauncherUi.settingRow(this, pal,
+            texGuardLocked ? "🔒 硬件贴图压缩 (ASTC · 天玑护栏已锁定)" : "硬件贴图压缩 (ASTC · 仅 Mali/天玑)",
             "Adreno 原生支持 BC 纹理，此组设置仅对无原生 BC 的 Mali/天玑生效",
             LauncherUi.appleSwitch(this, pal, astcOn, new Runnable()
             {
@@ -11498,7 +11686,7 @@ public final class LauncherActivity extends Activity
                     LauncherBackend.setKv(mobileFile, "astc", cur ? "0" : "1");
                     renderActiveTab();
                 }
-            })));
+            })), texGuardLocked, "Mali 无原生 BC 纹理，关闭 ASTC 会导致显存暴涨 4 倍闪退"));
         gpuCard.addView(LauncherUi.insetDivider(this, pal));
 
         String rawFileAq = mob.containsKey("astcQuality") ? mob.get("astcQuality") : "10";

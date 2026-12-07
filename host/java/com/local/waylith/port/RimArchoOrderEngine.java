@@ -838,6 +838,12 @@ final class RimArchoOrderEngine
                     addIssue(diag, 2, norm, nm, "与已启用模组「" + displayNameFromMap(map, incNorm) + "」(第 " + incPos + " 位) 冲突", curPos, incPos, -1);
                 }
             }
+            if ("zetrith.prepatcher".equals(norm) || "prepatcher".equals(norm))
+            {
+                addIssue(diag, 2, norm, nm,
+                    "1.6 Mono 专用底层补丁，不兼容 1.7 .NET 10 CoreCLR（会触发 Thread.Abort 并导致 VEF 等大量模组红字崩溃；请取消勾选，改用 1.7 兼容的 PurePatcher）",
+                    curPos, -1, -1);
+            }
             if (!m.isOfficial && m.dllCount > 0 && !m.preppedV16)
             {
                 addIssue(diag, 0, norm, nm, "含未预编译程序集（建议先离线预编译）", curPos, -1, -1);

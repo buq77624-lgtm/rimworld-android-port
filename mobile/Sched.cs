@@ -610,6 +610,61 @@ namespace PortMobile
 
 		// ---- Options -> Video ----
 
+		private static int isMaliCached = -1;
+
+		private static bool IsArmMaliDevice()
+		{
+			if (isMaliCached >= 0) return isMaliCached == 1;
+			try
+			{
+				if (SystemInfo.graphicsDeviceVendorID == 0x13B5) { isMaliCached = 1; return true; }
+				string gpu = SystemInfo.graphicsDeviceName ?? "";
+				if (gpu.IndexOf("Mali", StringComparison.OrdinalIgnoreCase) >= 0
+					|| gpu.IndexOf("Immortalis", StringComparison.OrdinalIgnoreCase) >= 0)
+				{
+					isMaliCached = 1;
+					return true;
+				}
+				if (File.Exists("/vendor/lib64/egl/libGLES_mali.so")
+					|| File.Exists("/system/vendor/lib64/egl/libGLES_mali.so")
+					|| File.Exists("/vendor/lib64/hw/vulkan.mali.so")
+					|| File.Exists("/vendor/lib64/hw/vulkan.mtk.so"))
+				{
+					isMaliCached = 1;
+					return true;
+				}
+			}
+			catch { }
+			isMaliCached = 0;
+			return false;
+		}
+
+		private static bool IsDimensityGuardLocked()
+		{
+			if (!IsArmMaliDevice()) return false;
+			try
+			{
+				DirectoryInfo parent = Directory.GetParent(AppContext.BaseDirectory.TrimEnd('/', '\\'));
+				if (parent != null)
+				{
+					string uiCfg = Path.Combine(parent.FullName, "port17_ui.txt");
+					if (File.Exists(uiCfg))
+					{
+						foreach (string line in File.ReadAllLines(uiCfg))
+						{
+							string t = line.Trim();
+							if (t.StartsWith("dimensity_guard_unlocked=", StringComparison.Ordinal))
+							{
+								return !t.EndsWith("=1", StringComparison.Ordinal);
+							}
+						}
+					}
+				}
+			}
+			catch { }
+			return true;
+		}
+
 		private static int CurrentPreset()
 		{
 			if (pin != 0 && (hintAuto || hintMs > 0)) return 2;
@@ -653,19 +708,33 @@ namespace PortMobile
 		public static void OptionRow(Listing_Standard listing)
 		{
 			bool cn = Texts.Chinese;
-			int current = CurrentPreset();
+			bool guardLocked = IsDimensityGuardLocked();
+			int current = guardLocked ? 0 : CurrentPreset();
 			string tip = cn
 				? "针对大小核手机/平板：默认交由系统调度，温控与续航最均衡；「大核专享」仅将模拟主线程钉在单颗超大核，其余线程隔离（无 ADPF 时系统调频器可能升频不及时或与温控/游戏助手对抗）；「大核专享 + ADPF」会自动按你设定的帧率上限（30/60/90/120+）动态匹配帧耗时目标，仅汇报纯 CPU 活跃工作时间并平滑过滤，同时在双超大核设备上将渲染线程错开到副超大核，大幅平抑频率上下拉锯。\n\n【绑大核的代价】\n1. 功耗和发热显著上升，续航缩短；\n2. 没有散热背夹时，长时高倍速游玩（尤其后期大基地）更快撞上温控墙被强行降频，降频后帧率反而不如「默认」稳；\n3. 少量机型系统自带的游戏调度服务仍可能强制接管线程亲和性。"
 				: "Default lets Android balance thermals and battery. Pin Fastest Core keeps the simulation main thread on a single prime core without frame-duration hints (so DVFS/thermals may fight it); +ADPF automatically scales its target budget to your FPS limit, reports smoothed active CPU work duration (excluding frame-wait sleep), and places RenderThread on the sibling prime core on dual-prime chips.\n\nCosts of pinning big cores:\n1. Higher battery drain and heat.\n2. Without external cooling, long sessions hit thermal throttling earlier (which can drop performance below Default).\n3. Vendor game-mode services may still override thread affinity.";
-			if (listing.ButtonTextLabeledPct(cn ? "CPU 调度策略" : "CPU Scheduling", PresetName(current, cn), 0.6f, TextAnchor.MiddleLeft, null, tip))
+			string btnLabel = guardLocked
+				? (cn ? "默认 (天玑护栏锁定)" : "Default (Dimensity Guard)")
+				: PresetName(current, cn);
+			if (listing.ButtonTextLabeledPct(cn ? "CPU 调度策略" : "CPU Scheduling", btnLabel, 0.6f, TextAnchor.MiddleLeft, null, tip))
 			{
-				var choices = new List<FloatMenuOption>();
-				for (int p = 0; p <= 2; p++)
+				if (guardLocked)
 				{
-					int chosen = p;
-					choices.Add(new FloatMenuOption(PresetName(chosen, cn), () => ApplyPreset(chosen)));
+					Messages.Message(cn
+						? "天玑安全护栏已锁定系统调度（避免与天玑全大核/FPSGO 冲突）；如需微调请在启动器「引擎调优 → 天玑安全护栏」解锁。"
+						: "Dimensity safety guard keeps CPU scheduling at System Default. Unlock in Launcher -> Engine Tuning if needed.",
+						MessageTypeDefOf.RejectInput, false);
 				}
-				Find.WindowStack.Add(new FloatMenu(choices));
+				else
+				{
+					var choices = new List<FloatMenuOption>();
+					for (int p = 0; p <= 2; p++)
+					{
+						int chosen = p;
+						choices.Add(new FloatMenuOption(PresetName(chosen, cn), () => ApplyPreset(chosen)));
+					}
+					Find.WindowStack.Add(new FloatMenu(choices));
+				}
 			}
 			GameFont oldFont = Text.Font;
 			Color oldCol = GUI.color;

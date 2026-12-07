@@ -418,10 +418,12 @@ static VKAPI_ATTR VkResult VKAPI_CALL hook_ResetDescriptorPool(VkDevice device, 
 
 static VKAPI_ATTR void VKAPI_CALL hook_DestroyDescriptorPool(VkDevice device, VkDescriptorPool pool, const VkAllocationCallbacks* alloc)
 {
+    descriptor_lock(pool);
     PoolChain* chain = (opt_pools && pool) ? find_chain(pool) : NULL;
     if (!chain)
     {
         real_DestroyDescriptorPool(device, pool, alloc);
+        descriptor_unlock();
         return;
     }
     pthread_mutex_lock(&g_poolLock);
@@ -434,6 +436,7 @@ static VKAPI_ATTR void VKAPI_CALL hook_DestroyDescriptorPool(VkDevice device, Vk
     real_DestroyDescriptorPool(device, chain->key, alloc);
     free(chain->parts);
     free(chain);
+    descriptor_unlock();
 }
 
 // For "memlog": what the engine has allocated through vkAllocateMemory, by handle (open addressing, never shrinks).
@@ -895,6 +898,7 @@ static VKAPI_ATTR VkResult VKAPI_CALL hook_GetSurfaceCaps2(VkPhysicalDevice pd, 
 // (and swapchain) belong to the dead window and presenting to them shows nothing. The GLFW shim reports the new
 // window here; from then on acquires and presents on the swapchain of the old surface answer SURFACE_LOST, which
 // the engine handles by destroying the surface, asking GLFW for a new one and rebuilding the swapchain.
+static pthread_mutex_t g_swapchainLock = PTHREAD_MUTEX_INITIALIZER;
 static VkSurfaceKHR g_lastSwapchainSurface, g_staleSurface;
 static struct { VkSwapchainKHR swapchain; VkSurfaceKHR surface; } g_swapchainSurfaces[8];
 static PFN_vkDestroySurfaceKHR real_DestroySurface;
@@ -906,35 +910,50 @@ static PFN_vkDestroySurfaceKHR real_DestroySurface;
 // (now and then: when a handle came back; seen on a OnePlus, Adreno 825, and reported on an Adreno 830).
 static void remember_swapchain(VkSwapchainKHR swapchain, VkSurfaceKHR surface)
 {
-    for (int i = 0; i < 8; i++) if (g_swapchainSurfaces[i].swapchain == swapchain) { g_swapchainSurfaces[i].surface = surface; return; }
-    for (int i = 0; i < 8; i++) if (!g_swapchainSurfaces[i].swapchain) { g_swapchainSurfaces[i].swapchain = swapchain; g_swapchainSurfaces[i].surface = surface; return; }
+    pthread_mutex_lock(&g_swapchainLock);
+    for (int i = 0; i < 8; i++) if (g_swapchainSurfaces[i].swapchain == swapchain) { g_swapchainSurfaces[i].surface = surface; pthread_mutex_unlock(&g_swapchainLock); return; }
+    for (int i = 0; i < 8; i++) if (!g_swapchainSurfaces[i].swapchain) { g_swapchainSurfaces[i].swapchain = swapchain; g_swapchainSurfaces[i].surface = surface; pthread_mutex_unlock(&g_swapchainLock); return; }
     static int next;
     g_swapchainSurfaces[next].swapchain = swapchain;
     g_swapchainSurfaces[next].surface = surface;
     next = (next + 1) % 8;
+    pthread_mutex_unlock(&g_swapchainLock);
 }
 
 static PFN_vkDestroySwapchainKHR real_DestroySwapchain;
 
 static VKAPI_ATTR void VKAPI_CALL hook_DestroySwapchain(VkDevice device, VkSwapchainKHR swapchain, const VkAllocationCallbacks* alloc)
 {
+    pthread_mutex_lock(&g_swapchainLock);
     for (int i = 0; i < 8; i++) if (swapchain && g_swapchainSurfaces[i].swapchain == swapchain) { g_swapchainSurfaces[i].swapchain = VK_NULL_HANDLE; g_swapchainSurfaces[i].surface = VK_NULL_HANDLE; }
+    pthread_mutex_unlock(&g_swapchainLock);
     real_DestroySwapchain(device, swapchain, alloc);
 }
 
 static int swapchain_is_stale(VkSwapchainKHR swapchain)
 {
-    if (!g_staleSurface) return 0;
-    for (int i = 0; i < 8; i++) if (g_swapchainSurfaces[i].swapchain == swapchain) return g_swapchainSurfaces[i].surface == g_staleSurface;
-    return 0;
+    pthread_mutex_lock(&g_swapchainLock);
+    int stale = 0;
+    if (g_staleSurface)
+    {
+        for (int i = 0; i < 8; i++)
+        {
+            if (g_swapchainSurfaces[i].swapchain == swapchain) { stale = (g_swapchainSurfaces[i].surface == g_staleSurface); break; }
+        }
+    }
+    pthread_mutex_unlock(&g_swapchainLock);
+    return stale;
 }
 
 API void port17_vulkan_window_changed(void)
 {
-    if (g_lastSwapchainSurface)
+    pthread_mutex_lock(&g_swapchainLock);
+    VkSurfaceKHR s = g_lastSwapchainSurface;
+    if (s) g_staleSurface = s;
+    pthread_mutex_unlock(&g_swapchainLock);
+    if (s)
     {
-        g_staleSurface = g_lastSwapchainSurface;
-        LOGI("vulkan: the window changed; surface %p is stale, the engine will be told SURFACE_LOST", (void*)g_staleSurface);
+        LOGI("vulkan: the window changed; surface %p is stale, the engine will be told SURFACE_LOST", (void*)s);
     }
 }
 
@@ -948,36 +967,71 @@ static VkSurfaceKHR g_releasedSurfaces[4];
 API void port17_vulkan_release_surface(VkInstance instance, VkSurfaceKHR surface, const VkAllocationCallbacks* alloc)
 {
     if (!surface || !real_DestroySurface) return;
+    pthread_mutex_lock(&g_swapchainLock);
     if (surface == g_staleSurface) g_staleSurface = VK_NULL_HANDLE;
     if (surface == g_lastSwapchainSurface) g_lastSwapchainSurface = VK_NULL_HANDLE;
     for (int i = 0; i < 4; i++) if (!g_releasedSurfaces[i]) { g_releasedSurfaces[i] = surface; break; }
+    pthread_mutex_unlock(&g_swapchainLock);
     LOGI("vulkan: surface %p released early: its window is wanted for a new surface", (void*)surface);
     real_DestroySurface(instance, surface, alloc);
 }
 
 static VKAPI_ATTR void VKAPI_CALL hook_DestroySurface(VkInstance instance, VkSurfaceKHR surface, const VkAllocationCallbacks* alloc)
 {
+    int skip = 0, wasStale = 0;
+    pthread_mutex_lock(&g_swapchainLock);
     for (int i = 0; i < 4; i++)
     {
         if (surface && g_releasedSurfaces[i] == surface)
         {
             g_releasedSurfaces[i] = VK_NULL_HANDLE;
-            LOGI("vulkan: destroy of the early released surface %p skipped", (void*)surface);
-            return;
+            skip = 1;
+            break;
         }
     }
-    if (surface && surface == g_staleSurface) { LOGI("vulkan: stale surface %p destroyed", (void*)surface); g_staleSurface = VK_NULL_HANDLE; }
-    if (surface == g_lastSwapchainSurface) g_lastSwapchainSurface = VK_NULL_HANDLE;
+    if (!skip)
+    {
+        if (surface && surface == g_staleSurface) { wasStale = 1; g_staleSurface = VK_NULL_HANDLE; }
+        if (surface == g_lastSwapchainSurface) g_lastSwapchainSurface = VK_NULL_HANDLE;
+    }
+    pthread_mutex_unlock(&g_swapchainLock);
+    if (skip)
+    {
+        LOGI("vulkan: destroy of the early released surface %p skipped", (void*)surface);
+        return;
+    }
+    if (wasStale) LOGI("vulkan: stale surface %p destroyed", (void*)surface);
     real_DestroySurface(instance, surface, alloc);
 }
 
 static VKAPI_ATTR VkResult VKAPI_CALL hook_CreateSwapchain(VkDevice device, const VkSwapchainCreateInfoKHR* info, const VkAllocationCallbacks* alloc, VkSwapchainKHR* out)
 {
-    VkResult r = real_CreateSwapchain(device, info, alloc, out);
-    if (r == VK_SUCCESS) { remember_swapchain(*out, info->surface); g_lastSwapchainSurface = info->surface; }
+    VkSwapchainCreateInfoKHR used = *info;
+    VkResult r = real_CreateSwapchain(device, &used, alloc, out);
+    // Fallback for stricter Mali/MediaTek WSI drivers that reject non-FIFO present modes or OPAQUE compositeAlpha.
+    if (r != VK_SUCCESS && (used.presentMode != VK_PRESENT_MODE_FIFO_KHR || used.compositeAlpha != VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR))
+    {
+        VkSwapchainCreateInfoKHR safeInfo = used;
+        safeInfo.presentMode = VK_PRESENT_MODE_FIFO_KHR;
+        safeInfo.compositeAlpha = VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR;
+        VkResult r2 = real_CreateSwapchain(device, &safeInfo, alloc, out);
+        if (r2 == VK_SUCCESS)
+        {
+            LOGK("vulkan: swapchain fallback succeeded (presentMode FIFO + compositeAlpha INHERIT; original returned %s)", result_name(r));
+            used = safeInfo;
+            r = r2;
+        }
+    }
+    if (r == VK_SUCCESS)
+    {
+        remember_swapchain(*out, used.surface);
+        pthread_mutex_lock(&g_swapchainLock);
+        g_lastSwapchainSurface = used.surface;
+        pthread_mutex_unlock(&g_swapchainLock);
+    }
     LOGI("vulkan: swapchain %ux%u, format %d, %u images, transform 0x%x, alpha 0x%x, present mode %d, usage 0x%x, old %s: %s",
-         info->imageExtent.width, info->imageExtent.height, (int)info->imageFormat, info->minImageCount, info->preTransform,
-         info->compositeAlpha, (int)info->presentMode, info->imageUsage, info->oldSwapchain ? "yes" : "no", result_name(r));
+         used.imageExtent.width, used.imageExtent.height, (int)used.imageFormat, used.minImageCount, used.preTransform,
+         used.compositeAlpha, (int)used.presentMode, used.imageUsage, used.oldSwapchain ? "yes" : "no", result_name(r));
     return r;
 }
 
@@ -1513,7 +1567,10 @@ static void choose_depth_format(VkPhysicalDevice pd)
     getFormat(pd, VK_FORMAT_D24_UNORM_S8_UINT, &d24);
     const VkFormatFeatureFlags need = VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT;
     int can32 = (d32.optimalTilingFeatures & need) == need, can24 = (d24.optimalTilingFeatures & need) == need;
-    int swap = can24 && (opt_depth24 == 1 || (opt_depth24 < 0 && !can32));
+    int can32Att = (d32.optimalTilingFeatures & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT) != 0;
+    int can24Att = (d24.optimalTilingFeatures & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT) != 0;
+    int swap = (can24 && (opt_depth24 == 1 || (opt_depth24 < 0 && !can32)))
+        || (opt_depth24 < 0 && !can32Att && can24Att);
     if (swap)
     {
         g_depthFrom = VK_FORMAT_D32_SFLOAT_S8_UINT;

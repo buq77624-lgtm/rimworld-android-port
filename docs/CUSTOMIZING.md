@@ -51,8 +51,8 @@
 
 | 文件 | 产物 | 职责 |
 |---|---|---|
-| `host/host.c` | `libporthost.so` | 启动 .NET 10 CoreCLR，在初始化前加载 `game/runtime.env`（如 `DOTNET_TieredPGO`、`DOTNET_GCConserveMemory` 等） |
-| `host/vulkan/vulkan_interpose.c` | `libvulkan.so` | Vulkan 拦截层：表面变换、Swapchain 日志，以及根据 `game/vram.txt` 控制上报给引擎的设备显存堆/预算上限 |
+| `host/host.c` | `libporthost.so` | 启动 .NET 10 CoreCLR，自动探测天玑/Mali（免 W^X、15 GB 以下保留 GC 内存保守、Setup/ModPrep/Workshop 首启安全模式），并加载 `game/runtime.env` |
+| `host/vulkan/vulkan_interpose.c` | `libvulkan.so` | Vulkan 拦截层：表面变换与 Swapchain 互斥/FIFO 回退、`VkDescriptorPool` 并发释放锁、Mali 默认禁用持久化 `VkPipelineCache`、老 Mali D24 降级，以及根据 `game/vram.txt` 控制设备显存预算上限 |
 
 ---
 

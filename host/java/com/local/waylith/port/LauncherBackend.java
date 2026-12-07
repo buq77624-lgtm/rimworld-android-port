@@ -10,6 +10,12 @@ import android.graphics.BitmapFactory;
 import android.net.ConnectivityManager;
 import android.net.ProxyInfo;
 import android.net.Uri;
+import android.opengl.EGL14;
+import android.opengl.EGLConfig;
+import android.opengl.EGLContext;
+import android.opengl.EGLDisplay;
+import android.opengl.EGLSurface;
+import android.opengl.GLES20;
 import android.os.Build;
 import android.os.Debug;
 import android.os.Environment;
@@ -289,65 +295,482 @@ final class LauncherBackend
         }
     }
 
-    static boolean isMediaTekOrMaliDevice(Context c)
+    static final class DeviceHardwareProfile
     {
-        StringBuilder probe = new StringBuilder();
-        probe.append(readBuildPropReflect("SOC_MANUFACTURER")).append(' ');
-        probe.append(readBuildPropReflect("SOC_MODEL")).append(' ');
-        probe.append(Build.HARDWARE != null ? Build.HARDWARE : "").append(' ');
-        probe.append(Build.BOARD != null ? Build.BOARD : "").append(' ');
-        probe.append(readSystemProperty("ro.board.platform")).append(' ');
-        probe.append(readSystemProperty("ro.hardware.chipname")).append(' ');
-        probe.append(readSystemProperty("ro.hardware.egl"));
-        String low = probe.toString().toLowerCase(Locale.US);
-        if (low.contains("mediatek") || low.contains("dimensity") || low.contains("mali")
-            || low.contains("immortalis") || low.matches(".*\\bmt6[0-9]{3}.*"))
+        boolean isMediaTek;
+        boolean isArmMali;
+        boolean isDimensityOrMali;
+        boolean isLegacyMali;
+        boolean isAllBigCoreDimensity;
+        String socName = "Unknown SoC";
+        String gpuName = "";
+        String detectSignals = "";
+        String tierLabel = "标准机型";
+    }
+
+    private static volatile DeviceHardwareProfile cachedHwProfile;
+    private static volatile String cachedEglRenderer;
+    private static volatile boolean eglProbed;
+
+    static void clearHardwareProfileCache()
+    {
+        cachedHwProfile = null;
+        cachedEglRenderer = null;
+        eglProbed = false;
+    }
+
+    private static String probeEglGpuInfo()
+    {
+        if (eglProbed) return cachedEglRenderer != null ? cachedEglRenderer : "";
+        eglProbed = true;
+        String result = "";
+        EGLDisplay display = null;
+        EGLSurface surface = null;
+        EGLContext ctx = null;
+        try
         {
-            return true;
-        }
-        if (c != null)
-        {
-            String audit = readUtf8(new File(new File(extDir(c), "logs"), "engine_audit.txt")).toLowerCase(Locale.US);
-            if (audit.contains("mali") || audit.contains("immortalis") || audit.contains("0x13b5"))
+            display = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY);
+            if (display != null && display != EGL14.EGL_NO_DISPLAY)
             {
-                return true;
+                int[] vers = new int[2];
+                if (EGL14.eglInitialize(display, vers, 0, vers, 1))
+                {
+                    int[] cfgAttr = new int[] {
+                        EGL14.EGL_SURFACE_TYPE, EGL14.EGL_PBUFFER_BIT,
+                        EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT,
+                        EGL14.EGL_RED_SIZE, 8,
+                        EGL14.EGL_GREEN_SIZE, 8,
+                        EGL14.EGL_BLUE_SIZE, 8,
+                        EGL14.EGL_NONE
+                    };
+                    EGLConfig[] cfgs = new EGLConfig[1];
+                    int[] numCfg = new int[1];
+                    if (EGL14.eglChooseConfig(display, cfgAttr, 0, cfgs, 0, 1, numCfg, 0) && numCfg[0] > 0)
+                    {
+                        int[] pbAttr = new int[] { EGL14.EGL_WIDTH, 1, EGL14.EGL_HEIGHT, 1, EGL14.EGL_NONE };
+                        surface = EGL14.eglCreatePbufferSurface(display, cfgs[0], pbAttr, 0);
+                        int[] ctxAttr = new int[] { EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE };
+                        ctx = EGL14.eglCreateContext(display, cfgs[0], EGL14.EGL_NO_CONTEXT, ctxAttr, 0);
+                        if (surface != null && surface != EGL14.EGL_NO_SURFACE
+                            && ctx != null && ctx != EGL14.EGL_NO_CONTEXT
+                            && EGL14.eglMakeCurrent(display, surface, surface, ctx))
+                        {
+                            String renderer = GLES20.glGetString(GLES20.GL_RENDERER);
+                            String vendor = GLES20.glGetString(GLES20.GL_VENDOR);
+                            String r = renderer != null ? renderer.trim() : "";
+                            String v = vendor != null ? vendor.trim() : "";
+                            if (!r.isEmpty())
+                            {
+                                result = (!v.isEmpty() && !r.toLowerCase(Locale.US).contains(v.toLowerCase(Locale.US)))
+                                    ? (v + " " + r) : r;
+                            }
+                            else if (!v.isEmpty())
+                            {
+                                result = v;
+                            }
+                        }
+                    }
+                }
             }
+        }
+        catch (Throwable ignored)
+        {
+            result = "";
+        }
+        finally
+        {
+            try
+            {
+                if (display != null && display != EGL14.EGL_NO_DISPLAY)
+                {
+                    EGL14.eglMakeCurrent(display, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT);
+                    if (ctx != null && ctx != EGL14.EGL_NO_CONTEXT) EGL14.eglDestroyContext(display, ctx);
+                    if (surface != null && surface != EGL14.EGL_NO_SURFACE) EGL14.eglDestroySurface(display, surface);
+                    EGL14.eglTerminate(display);
+                }
+            }
+            catch (Throwable ignored) {}
+        }
+        cachedEglRenderer = result;
+        return result;
+    }
+
+    private static String readProcCpuInfoHardware()
+    {
+        File f = new File("/proc/cpuinfo");
+        if (!f.isFile()) return "";
+        BufferedReader br = null;
+        try
+        {
+            br = new BufferedReader(new InputStreamReader(new FileInputStream(f), "UTF-8"));
+            String line;
+            int n = 0;
+            while ((line = br.readLine()) != null && n++ < 96)
+            {
+                String low = line.toLowerCase(Locale.US);
+                if (low.startsWith("hardware"))
+                {
+                    int idx = line.indexOf(':');
+                    if (idx >= 0) return line.substring(idx + 1).trim();
+                }
+            }
+        }
+        catch (Throwable ignored) {}
+        finally
+        {
+            if (br != null) { try { br.close(); } catch (Throwable ignored) {} }
+        }
+        return "";
+    }
+
+    private static boolean hasMaliDriverLibs()
+    {
+        String[] libs = new String[] {
+            "/vendor/lib64/egl/libGLES_mali.so",
+            "/system/vendor/lib64/egl/libGLES_mali.so",
+            "/vendor/lib64/hw/vulkan.mali.so",
+            "/vendor/lib64/hw/vulkan.mtk.so"
+        };
+        for (int i = 0; i < libs.length; i++)
+        {
+            try
+            {
+                if (new File(libs[i]).exists()) return true;
+            }
+            catch (Throwable ignored) {}
         }
         return false;
     }
 
-    static String describeChipAndGpu(Context c)
+    /**
+     * Pure classification helper taking raw hardware probe signals (unit-testable on desktop JVM).
+     * Distinguishes MediaTek Dimensity, ARM Mali/Immortalis, Legacy Mali (G52/G57/G68/G76/G77/G78),
+     * and All-Big-Core Dimensity (9300/9400/8400) even when Build.HARDWARE is masked.
+     */
+    static DeviceHardwareProfile analyzeHardwareSignals(
+        String displaySoc,
+        String socBlob,
+        String eglGpu,
+        String auditGpu,
+        boolean hasMaliDriver,
+        String cpuinfoHw)
     {
+        DeviceHardwareProfile p = new DeviceHardwareProfile();
+        p.socName = (displaySoc != null && !displaySoc.trim().isEmpty()) ? displaySoc.trim() : "Unknown SoC";
+        String bestGpu = (auditGpu != null && !auditGpu.trim().isEmpty() && !"?".equals(auditGpu.trim()))
+            ? auditGpu.trim()
+            : (eglGpu != null ? eglGpu.trim() : "");
+        p.gpuName = bestGpu;
+
+        String socLow = ((socBlob != null ? socBlob : "") + " " + (cpuinfoHw != null ? cpuinfoHw : "")).toLowerCase(Locale.US);
+        String gpuLow = ((eglGpu != null ? eglGpu : "") + " " + (auditGpu != null ? auditGpu : "")).toLowerCase(Locale.US);
+        String allLow = socLow + " " + gpuLow;
+
+        List<String> sigs = new ArrayList<String>();
+        boolean socMtk = socLow.contains("mediatek") || socLow.contains("dimensity") || socLow.contains("helio")
+            || Pattern.compile("(^|[^a-z0-9])(mt6[0-9]{3}|k6[89][0-9]{2})").matcher(socLow).find();
+        if (socMtk) sigs.add("SoC属性");
+
+        boolean cpuMtk = cpuinfoHw != null && (cpuinfoHw.toLowerCase(Locale.US).contains("mt6")
+            || cpuinfoHw.toLowerCase(Locale.US).contains("mediatek")
+            || cpuinfoHw.toLowerCase(Locale.US).contains("dimensity"));
+        if (cpuMtk) sigs.add("cpuinfo");
+
+        boolean eglMali = eglGpu != null && (eglGpu.toLowerCase(Locale.US).contains("mali")
+            || eglGpu.toLowerCase(Locale.US).contains("immortalis"));
+        if (eglMali) sigs.add("EGL");
+
+        boolean auditMali = auditGpu != null && (auditGpu.toLowerCase(Locale.US).contains("mali")
+            || auditGpu.toLowerCase(Locale.US).contains("immortalis")
+            || auditGpu.toLowerCase(Locale.US).contains("0x13b5"));
+        if (auditMali) sigs.add("Vulkan日志");
+
+        if (hasMaliDriver) sigs.add("Mali驱动库");
+
+        boolean propMali = socLow.contains("mali") || socLow.contains("immortalis");
+        if (propMali && !eglMali && !auditMali) sigs.add("EGL属性");
+
+        p.isMediaTek = socMtk || cpuMtk;
+        p.isArmMali = eglMali || auditMali || hasMaliDriver || propMali;
+        p.isDimensityOrMali = p.isMediaTek || p.isArmMali;
+
+        p.isLegacyMali = Pattern.compile("mali[-_\\s]*g(51|52|57|68|71|72|76|77|78)\\b").matcher(allLow).find()
+            || Pattern.compile("mt6(7[0-9]{2}|833|853|873|877|885|889|891|893)").matcher(allLow).find()
+            || allLow.contains("helio");
+
+        p.isAllBigCoreDimensity = Pattern.compile("mt69(89|91)|mt6899|dimensity\\s*(9300|9400|8400)").matcher(allLow).find()
+            || (p.isMediaTek && (allLow.contains("9300") || allLow.contains("9400") || allLow.contains("8400")));
+
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < sigs.size(); i++)
+        {
+            if (i > 0) sb.append('+');
+            sb.append(sigs.get(i));
+        }
+        p.detectSignals = sb.toString();
+
+        if (!p.isDimensityOrMali)
+        {
+            p.tierLabel = "非天玑 / 非 Mali";
+        }
+        else if (p.isLegacyMali)
+        {
+            p.tierLabel = "老款 Mali（需 D24 降级 + 全护栏）";
+        }
+        else if (p.isAllBigCoreDimensity)
+        {
+            p.tierLabel = "全大核天玑（需系统调度 + 全护栏）";
+        }
+        else
+        {
+            p.tierLabel = "天玑 / ARM Mali（全护栏）";
+        }
+        return p;
+    }
+
+    static DeviceHardwareProfile detectHardwareProfile(Context c)
+    {
+        DeviceHardwareProfile cached = cachedHwProfile;
+        if (cached != null) return cached;
+
         String mfg = readBuildPropReflect("SOC_MANUFACTURER");
         String model = readBuildPropReflect("SOC_MODEL");
-        String plat = readSystemProperty("ro.board.platform");
-        String chip = !model.isEmpty() ? ((mfg.isEmpty() ? "" : (mfg + " ")) + model)
-            : (!plat.isEmpty() ? plat : (Build.HARDWARE != null ? Build.HARDWARE : "Unknown SoC"));
-        String gpu = "";
+        String mtkPlat = readSystemProperty("ro.mediatek.platform");
+        String vendorMtkPlat = readSystemProperty("ro.vendor.mediatek.platform");
+        String boardPlat = readSystemProperty("ro.board.platform");
+        String chipName = readSystemProperty("ro.hardware.chipname");
+        String socMfgProp = readSystemProperty("ro.soc.manufacturer");
+        String socModelProp = readSystemProperty("ro.soc.model");
+        String hwEgl = readSystemProperty("ro.hardware.egl");
+        String hwVk = readSystemProperty("ro.hardware.vulkan");
+
+        StringBuilder socBlob = new StringBuilder();
+        socBlob.append(mfg).append(' ').append(model).append(' ');
+        socBlob.append(Build.HARDWARE != null ? Build.HARDWARE : "").append(' ');
+        socBlob.append(Build.BOARD != null ? Build.BOARD : "").append(' ');
+        socBlob.append(Build.PRODUCT != null ? Build.PRODUCT : "").append(' ');
+        socBlob.append(Build.DEVICE != null ? Build.DEVICE : "").append(' ');
+        socBlob.append(mtkPlat).append(' ').append(vendorMtkPlat).append(' ');
+        socBlob.append(boardPlat).append(' ').append(chipName).append(' ');
+        socBlob.append(socMfgProp).append(' ').append(socModelProp).append(' ');
+        socBlob.append(hwEgl).append(' ').append(hwVk);
+
+        String displaySoc;
+        if (!model.isEmpty()) displaySoc = (mfg.isEmpty() ? "" : (mfg + " ")) + model;
+        else if (!socModelProp.isEmpty()) displaySoc = (socMfgProp.isEmpty() ? "" : (socMfgProp + " ")) + socModelProp;
+        else if (!mtkPlat.isEmpty()) displaySoc = mtkPlat;
+        else if (!boardPlat.isEmpty()) displaySoc = boardPlat;
+        else displaySoc = (Build.HARDWARE != null && !Build.HARDWARE.isEmpty()) ? Build.HARDWARE : "Unknown SoC";
+
+        String auditGpu = "";
         if (c != null)
         {
             String audit = readUtf8(new File(new File(extDir(c), "logs"), "engine_audit.txt"));
-            for (String line : audit.split("\n"))
+            if (!audit.isEmpty())
             {
-                if (line.contains("GPU 设备") && line.contains("="))
+                for (String line : audit.split("\r?\n"))
                 {
-                    gpu = line.substring(line.indexOf('=') + 1).trim();
-                    break;
+                    if (line.contains("GPU 设备") && line.contains("="))
+                    {
+                        auditGpu = line.substring(line.indexOf('=') + 1).trim();
+                        break;
+                    }
                 }
             }
         }
-        boolean mtk = isMediaTekOrMaliDevice(c);
-        String base = gpu.isEmpty() ? chip : (chip + " · " + gpu);
-        return mtk ? (base + "（检测到天玑 / ARM Mali）") : base;
+        String eglGpu = probeEglGpuInfo();
+        boolean hasMaliLib = hasMaliDriverLibs();
+        String cpuHw = readProcCpuInfoHardware();
+
+        DeviceHardwareProfile profile = analyzeHardwareSignals(displaySoc, socBlob.toString(), eglGpu, auditGpu, hasMaliLib, cpuHw);
+        cachedHwProfile = profile;
+        return profile;
+    }
+
+    static boolean isMediaTekOrMaliDevice(Context c)
+    {
+        return detectHardwareProfile(c).isDimensityOrMali;
+    }
+
+    static String describeChipAndGpu(Context c)
+    {
+        DeviceHardwareProfile hw = detectHardwareProfile(c);
+        String base = hw.gpuName.isEmpty() ? hw.socName : (hw.socName + " · " + hw.gpuName);
+        if (hw.isDimensityOrMali)
+        {
+            String sig = hw.detectSignals.isEmpty() ? "" : (" [" + hw.detectSignals + "]");
+            return base + " · " + hw.tierLabel + sig;
+        }
+        return base;
+    }
+
+    static boolean isDimensityGuardUnlocked(Context c)
+    {
+        if (c == null) return false;
+        return "1".equals(getKv(uiConfigFile(c), "dimensity_guard_unlocked", "0"));
+    }
+
+    static void setDimensityGuardUnlocked(Context c, boolean unlocked, long totalRamMb)
+    {
+        if (c == null) return;
+        setKv(uiConfigFile(c), "dimensity_guard_unlocked", unlocked ? "1" : "0");
+        if (!unlocked)
+        {
+            enforceDimensityGuardIfActive(c, totalRamMb);
+        }
+    }
+
+    static boolean isDimensityGuardActive(Context c)
+    {
+        return detectHardwareProfile(c).isDimensityOrMali && !isDimensityGuardUnlocked(c);
+    }
+
+    /**
+     * Automatically sanitizes crash-prone settings on detected MediaTek Dimensity / ARM Mali devices
+     * whenever the safety guardrail is active (not explicitly unlocked by a developer).
+     * Returns a list of sanitized item descriptions for diagnostics/tests.
+     */
+    static List<String> enforceDimensityGuardIfActive(Context c, long totalRamMb)
+    {
+        if (c == null) return Collections.emptyList();
+        return enforceDimensityGuardIfProfile(c, detectHardwareProfile(c), totalRamMb);
+    }
+
+    static List<String> enforceDimensityGuardIfProfile(Context c, DeviceHardwareProfile hw, long totalRamMb)
+    {
+        List<String> fixed = new ArrayList<String>();
+        if (c == null || hw == null || !hw.isDimensityOrMali || isDimensityGuardUnlocked(c))
+        {
+            return fixed;
+        }
+
+        // 1. Vulkan interposer protection (game/vulkan.txt)
+        File vkf = vulkanTxtFile(c);
+        if (!"0".equals(getKv(vkf, "pipelinecache", "")))
+        {
+            setKv(vkf, "pipelinecache", "0");
+            fixed.add("pipelinecache=0");
+        }
+        File vkCache = vkPipelineCacheFile(c);
+        if (vkCache.isFile()) { vkCache.delete(); fixed.add("purge_vk_cache"); }
+        File vkLegacy = new File(gameDir(c), "vk_pipeline_cache.bin");
+        if (vkLegacy.isFile()) { vkLegacy.delete(); fixed.add("purge_vk_legacy_cache"); }
+
+        if (!"1".equals(getKv(vkf, "barriers", "")))
+        {
+            setKv(vkf, "barriers", "1");
+            fixed.add("barriers=1");
+        }
+        String rawD24 = getKv(vkf, "depth24", "");
+        if (hw.isLegacyMali)
+        {
+            if (!"1".equals(rawD24))
+            {
+                setKv(vkf, "depth24", "1");
+                fixed.add("depth24=1(legacy_mali)");
+            }
+        }
+        else if ("0".equals(rawD24))
+        {
+            removeKv(vkf, "depth24");
+            fixed.add("depth24=auto");
+        }
+
+        // 2. Engine / ASTC / Scheduler / JIT protection (game/mobile.txt)
+        File mob = mobileTxtFile(c);
+        if ("0".equals(getKv(mob, "astc", "1")))
+        {
+            setKv(mob, "astc", "1");
+            fixed.add("astc=1");
+        }
+        if ("0".equals(getKv(mob, "plainIcons", "auto")))
+        {
+            setKv(mob, "plainIcons", "auto");
+            fixed.add("plainIcons=auto");
+        }
+        if ("0".equals(getKv(mob, "trimAfterLoad", "1")))
+        {
+            setKv(mob, "trimAfterLoad", "1");
+            fixed.add("trimAfterLoad=1");
+        }
+        if ("0".equals(getKv(mob, "coldTextureMinutes", "10")))
+        {
+            setKv(mob, "coldTextureMinutes", "10");
+            fixed.add("coldTextureMinutes=10");
+        }
+        if ("1".equals(getKv(mob, "multicoreJit", "0")))
+        {
+            setKv(mob, "multicoreJit", "0");
+            fixed.add("multicoreJit=0");
+        }
+        boolean badSched = !"0".equals(getKv(mob, "schedPin", "0"))
+            || !"0".equals(getKv(mob, "schedClear", "0"))
+            || !"sys".equals(getKv(mob, "schedWorkers", "sys"))
+            || !"sys".equals(getKv(mob, "schedRender", "sys"))
+            || !"0".equals(getKv(mob, "schedHintAuto", "0"))
+            || !"0".equals(getKv(mob, "schedHintMs", "0"));
+        if (badSched)
+        {
+            setKv(mob, "schedPin", "0");
+            setKv(mob, "schedClear", "0");
+            setKv(mob, "schedWorkers", "sys");
+            setKv(mob, "schedRender", "sys");
+            setKv(mob, "schedHintAuto", "0");
+            setKv(mob, "schedHintMs", "0");
+            fixed.add("sched=sys");
+        }
+
+        // 3. VRAM budget safety cap (game/vram.txt)
+        String rawVram = readVramBudgetSetting(c);
+        if (!"auto".equals(rawVram))
+        {
+            long vramMb = 0L;
+            try { vramMb = Long.parseLong(rawVram); } catch (Throwable ignored) { vramMb = 0L; }
+            long maxSafeVram = (totalRamMb > 0L && totalRamMb <= 8500L) ? 3072L : 4096L;
+            if (vramMb <= 0L || vramMb > maxSafeVram)
+            {
+                writeVramBudgetSetting(c, "auto");
+                fixed.add("vram=auto");
+            }
+        }
+
+        // 4. CoreCLR 39-bit VA W^X & GC memory headroom (game/runtime.env)
+        File env = runtimeEnvFile(c);
+        if (!"0".equals(getKv(env, "DOTNET_EnableWriteXorExecute", "")))
+        {
+            setKv(env, "DOTNET_EnableWriteXorExecute", "0");
+            fixed.add("EnableWriteXorExecute=0");
+        }
+        if (totalRamMb <= 12800L && "0x4000000".equalsIgnoreCase(getKv(env, "DOTNET_GCgen0size", "")))
+        {
+            setKv(env, "DOTNET_GCgen0size", "0x2000000");
+            fixed.add("GCgen0size=32M");
+        }
+        String rawGc = getKv(env, "DOTNET_GCConserveMemory", "");
+        if (totalRamMb > 0L && totalRamMb <= 10500L && ("0".equals(rawGc) || "5".equals(rawGc)))
+        {
+            setKv(env, "DOTNET_GCConserveMemory", "7");
+            fixed.add("GCConserveMemory=7");
+        }
+        else if ((totalRamMb <= 0L || totalRamMb <= 14800L) && "0".equals(rawGc))
+        {
+            setKv(env, "DOTNET_GCConserveMemory", "5");
+            fixed.add("GCConserveMemory=5");
+        }
+        return fixed;
     }
 
     /** Applies the recommended MediaTek Dimensity / ARM Mali stability profile across vulkan.txt, mobile.txt, and runtime.env. */
     static void applyDimensityMaliPreset(Context c)
     {
+        DeviceHardwareProfile hw = detectHardwareProfile(c);
+        setKv(uiConfigFile(c), "dimensity_guard_unlocked", "0");
+
         File vkf = vulkanTxtFile(c);
         setKv(vkf, "pipelinecache", "0");
         setKv(vkf, "barriers", "1");
-        removeKv(vkf, "depth24");
+        if (hw.isLegacyMali) setKv(vkf, "depth24", "1");
+        else removeKv(vkf, "depth24");
 
         // Purge any previous VkPipelineCache blob that could crash Mali drivers on load
         File vkCache = vkPipelineCacheFile(c);
@@ -367,6 +790,7 @@ final class LauncherBackend
         setKv(mob, "schedHintMs", "0");
         setKv(mob, "trimAfterLoad", "1");
         setKv(mob, "coldTextureMinutes", "10");
+        setKv(mob, "multicoreJit", "0");
 
         // Restore safe VRAM budget (<=4096MB) to prevent Mali unified-RAM LMK kills
         File vf = vramBudgetFile(c);
@@ -375,6 +799,14 @@ final class LauncherBackend
         // Disable W^X double mapping to avoid CoreCLR init failures on 39-bit VA MediaTek kernels
         File env = runtimeEnvFile(c);
         setKv(env, "DOTNET_EnableWriteXorExecute", "0");
+        if ("0x4000000".equalsIgnoreCase(getKv(env, "DOTNET_GCgen0size", "")))
+        {
+            setKv(env, "DOTNET_GCgen0size", "0x2000000");
+        }
+        if ("0".equals(getKv(env, "DOTNET_GCConserveMemory", "")))
+        {
+            setKv(env, "DOTNET_GCConserveMemory", "5");
+        }
     }
 
     static File uiConfigFile(Context c)
@@ -983,6 +1415,17 @@ final class LauncherBackend
         return "fast";
     }
 
+    static String recommendedPerfProfile(Context c, long totalRamMb)
+    {
+        if (c != null && detectHardwareProfile(c).isDimensityOrMali)
+        {
+            if (totalRamMb > 0L && totalRamMb <= 10500L) return "lowmem";
+            if (totalRamMb > 0L && totalRamMb <= 14800L) return "balanced";
+            return "fast";
+        }
+        return recommendedPerfProfile(totalRamMb);
+    }
+
     static String perfProfileLabel(String profile)
     {
         if ("fast".equals(profile)) return "极速";
@@ -995,35 +1438,41 @@ final class LauncherBackend
         File env = runtimeEnvFile(c);
         if (!env.isFile())
         {
-            applyPerfProfile(c, recommendedPerfProfile(totalRamMb));
+            applyPerfProfile(c, recommendedPerfProfile(c, totalRamMb));
         }
+        enforceDimensityGuardIfActive(c, totalRamMb);
     }
 
     /** Applies one of 3 real CoreCLR startup/runtime performance profiles to game/runtime.env. */
     static void applyPerfProfile(Context c, String profile)
     {
         File env = runtimeEnvFile(c);
+        long totalMb = 0L;
+        try
+        {
+            ActivityManager am = (ActivityManager) c.getSystemService(Context.ACTIVITY_SERVICE);
+            if (am != null)
+            {
+                ActivityManager.MemoryInfo mi = new ActivityManager.MemoryInfo();
+                am.getMemoryInfo(mi);
+                totalMb = mi.totalMem >> 20;
+            }
+        }
+        catch (Throwable ignored) {}
+
+        boolean mtkGuard = isDimensityGuardActive(c);
+        String safeGcNonLow = mtkGuard
+            ? ((totalMb > 0L && totalMb <= 10500L) ? "7" : ((totalMb <= 0L || totalMb <= 14800L) ? "5" : "0"))
+            : "0";
         if ("fast".equals(profile))
         {
             setKv(env, "DOTNET_TieredPGO", "0");
             setKv(env, "DOTNET_TC_QuickJitForLoops", "1");
-            setKv(env, "DOTNET_GCgen0size", "0x4000000");
-            setKv(env, "DOTNET_GCConserveMemory", "0");
+            setKv(env, "DOTNET_GCgen0size", (mtkGuard && totalMb <= 12800L) ? "0x2000000" : "0x4000000");
+            setKv(env, "DOTNET_GCConserveMemory", safeGcNonLow);
         }
         else if ("lowmem".equals(profile))
         {
-            long totalMb = 0L;
-            try
-            {
-                ActivityManager am = (ActivityManager) c.getSystemService(Context.ACTIVITY_SERVICE);
-                if (am != null)
-                {
-                    ActivityManager.MemoryInfo mi = new ActivityManager.MemoryInfo();
-                    am.getMemoryInfo(mi);
-                    totalMb = mi.totalMem >> 20;
-                }
-            }
-            catch (Throwable ignored) {}
             boolean ultraTight = totalMb > 0L && totalMb <= 6500L;
             setKv(env, "DOTNET_TieredPGO", "0");
             setKv(env, "DOTNET_TC_QuickJitForLoops", "1");
@@ -1035,8 +1484,12 @@ final class LauncherBackend
             // balanced / late-game throughput
             setKv(env, "DOTNET_TieredPGO", "1");
             setKv(env, "DOTNET_TC_QuickJitForLoops", "1");
-            setKv(env, "DOTNET_GCgen0size", "0x4000000");
-            setKv(env, "DOTNET_GCConserveMemory", "0");
+            setKv(env, "DOTNET_GCgen0size", (mtkGuard && totalMb <= 12800L) ? "0x2000000" : "0x4000000");
+            setKv(env, "DOTNET_GCConserveMemory", safeGcNonLow);
+        }
+        if (mtkGuard)
+        {
+            setKv(env, "DOTNET_EnableWriteXorExecute", "0");
         }
     }
 
@@ -1123,7 +1576,7 @@ final class LauncherBackend
         if (vkf.isFile()) vkf.delete();
         File nowx = new File(gameDir(c), ".coreclr-nowx");
         if (nowx.isFile()) nowx.delete();
-        applyPerfProfile(c, recommendedPerfProfile(totalRamMb));
+        applyPerfProfile(c, recommendedPerfProfile(c, totalRamMb));
 
         File mob = mobileTxtFile(c);
         if (mob.isFile())
@@ -1142,6 +1595,7 @@ final class LauncherBackend
             };
             for (String k : keys) removeKv(mob, k);
         }
+        setDimensityGuardUnlocked(c, false, totalRamMb);
     }
 
     // ---- Duplicate Mod Detector & Safe Cleaner ----

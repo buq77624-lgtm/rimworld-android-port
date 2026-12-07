@@ -22,6 +22,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/system_properties.h>
 #include <unistd.h>
 #include "android_native_app_glue.h"
 
@@ -183,6 +184,63 @@ static int file_exists(const char* path)
 {
     struct stat st;
     return stat(path, &st) == 0;
+}
+
+// Multi-signal native probe for MediaTek Dimensity / ARM Mali devices so runtime GC headroom,
+// 39-bit VA W^X safety, and setup/modprep/workshop safe-mode activate cleanly on first launch.
+static int str_icontains(const char* hay, const char* needle)
+{
+    if (!hay || !needle || !needle[0]) return 0;
+    size_t nlen = strlen(needle);
+    for (const char* p = hay; *p; p++)
+    {
+        size_t i = 0;
+        while (i < nlen && p[i])
+        {
+            char a = p[i]; if (a >= 'A' && a <= 'Z') a = (char)(a + 32);
+            char b = needle[i]; if (b >= 'A' && b <= 'Z') b = (char)(b + 32);
+            if (a != b) break;
+            i++;
+        }
+        if (i == nlen) return 1;
+    }
+    return 0;
+}
+
+static int is_mediatek_or_mali_host(void)
+{
+    static int cached = -1;
+    if (cached >= 0) return cached;
+    if (file_exists("/vendor/lib64/egl/libGLES_mali.so")
+        || file_exists("/system/vendor/lib64/egl/libGLES_mali.so")
+        || file_exists("/vendor/lib64/hw/vulkan.mali.so")
+        || file_exists("/vendor/lib64/hw/vulkan.mtk.so"))
+    {
+        cached = 1;
+        return 1;
+    }
+    const char* propKeys[] = {
+        "ro.mediatek.platform", "ro.vendor.mediatek.platform", "ro.board.platform",
+        "ro.hardware.chipname", "ro.soc.manufacturer", "ro.soc.model",
+        "ro.hardware.egl", "ro.hardware.vulkan"
+    };
+    for (size_t i = 0; i < sizeof(propKeys) / sizeof(propKeys[0]); i++)
+    {
+        char val[PROP_VALUE_MAX] = "";
+        if (__system_property_get(propKeys[i], val) > 0)
+        {
+            if (str_icontains(val, "mediatek") || str_icontains(val, "dimensity")
+                || str_icontains(val, "helio") || str_icontains(val, "mali")
+                || str_icontains(val, "immortalis") || str_icontains(val, "mt6")
+                || str_icontains(val, "k68") || str_icontains(val, "k69"))
+            {
+                cached = 1;
+                return 1;
+            }
+        }
+    }
+    cached = 0;
+    return 0;
 }
 
 // The engine keeps the SPIR-V it compiles from sources in <persistent data>/ShaderCache, keyed by the source and by
@@ -535,12 +593,13 @@ JNIEXPORT jint JNICALL Java_com_local_waylith_port_SetupService_runSetup(JNIEnv*
     mkdir(tmp, 0775);
     setenv("HOME", home, 1);
     setenv("TMPDIR", tmp, 1);
-    if (safe)
+    int safeMode = (safe || is_mediatek_or_mali_host()) ? 1 : 0;
+    if (safeMode)
     {
         setenv("DOTNET_GCHeapHardLimit", "0x60000000", 1);
         setenv("DOTNET_EnableWriteXorExecute", "0", 1);
     }
-    fprintf(stderr, "setup: starting the runtime%s\n", safe ? " (second try: GCHeapHardLimit 1.5 GB, no W^X)" : "");
+    fprintf(stderr, "setup: starting the runtime%s\n", safeMode ? " (safe mode: GCHeapHardLimit 1.5 GB, no W^X)" : "");
     snprintf(path, sizeof path, "%s/setup/init-error.txt", ext);
     unlink(path);
     static char tpa[1 << 18];
@@ -632,12 +691,13 @@ JNIEXPORT jint JNICALL Java_com_local_waylith_port_ModPrepService_runModPrep(JNI
     setenv("DOTNET_GCgen0size", "0x2000000", 1);
     setenv("DOTNET_TieredPGO", "0", 1);
     setenv("DOTNET_Thread_DefaultStackSize", "0x1000000", 1);
-    if (jsafe)
+    int safeMode = (jsafe || is_mediatek_or_mali_host()) ? 1 : 0;
+    if (safeMode)
     {
         setenv("DOTNET_GCHeapHardLimit", "0x60000000", 1);
         setenv("DOTNET_EnableWriteXorExecute", "0", 1);
     }
-    fprintf(stderr, "modprep: starting runtime%s\n", jsafe ? " (safe mode: GCHeapHardLimit 1.5 GB, no W^X)" : "");
+    fprintf(stderr, "modprep: starting runtime%s\n", safeMode ? " (safe mode: GCHeapHardLimit 1.5 GB, no W^X)" : "");
     snprintf(initErrPath, sizeof initErrPath, "%s/setup/modprep-init-error.txt", ext);
     unlink(initErrPath);
 
@@ -737,12 +797,13 @@ JNIEXPORT jint JNICALL Java_com_local_waylith_port_WorkshopService_runWorkshop(J
     setenv("DOTNET_GCgen0size", "0x2000000", 1);
     setenv("DOTNET_TieredPGO", "0", 1);
     setenv("DOTNET_Thread_DefaultStackSize", "0x1000000", 1);
-    if (jsafe)
+    int safeMode = (jsafe || is_mediatek_or_mali_host()) ? 1 : 0;
+    if (safeMode)
     {
         setenv("DOTNET_GCHeapHardLimit", "0x60000000", 1);
         setenv("DOTNET_EnableWriteXorExecute", "0", 1);
     }
-    fprintf(stderr, "workshop: starting runtime%s\n", jsafe ? " (safe mode: GCHeapHardLimit 1.5 GB, no W^X)" : "");
+    fprintf(stderr, "workshop: starting runtime%s\n", safeMode ? " (safe mode: GCHeapHardLimit 1.5 GB, no W^X)" : "");
 
     static char tpa[1 << 20];
     tpa[0] = 0;
@@ -878,16 +939,31 @@ static void* run_runtime(void* arg)
     setenv("DOTNET_GCgen0size", "0x2000000", 1);
     // On high-RAM devices (12 GB / 16 GB tablets running 300-500 mods), disable memory conservation so Gen2/LOH
     // headroom reduces stop-the-world GC frequency without enabling multi-core Server GC. Overridable via runtime.env.
+    // On MediaTek/Mali GPUs (BC->RGBA->ASTC decode peak consumes +2 GB extra RAM), require >= 15 GB before disabling
+    // GC conservation, and default W^X double-mapping off (39-bit VA safety; still overridable via runtime.env).
     {
+        int mtkMali = is_mediatek_or_mali_host();
+        if (mtkMali)
+        {
+            setenv("DOTNET_EnableWriteXorExecute", "0", 1);
+            LOGI("MediaTek/Mali host detected: defaulting DOTNET_EnableWriteXorExecute=0 (overridable via runtime.env)");
+        }
         long pages = sysconf(_SC_PHYS_PAGES);
         long pageSize = sysconf(_SC_PAGE_SIZE);
         if (pages > 0 && pageSize > 0)
         {
             unsigned long long totalBytes = (unsigned long long)pages * (unsigned long long)pageSize;
-            if (totalBytes >= 10ULL * 1024ULL * 1024ULL * 1024ULL)
+            unsigned long long threshold = mtkMali
+                ? (15ULL * 1024ULL * 1024ULL * 1024ULL)
+                : (10ULL * 1024ULL * 1024ULL * 1024ULL);
+            if (totalBytes >= threshold)
             {
                 setenv("DOTNET_GCConserveMemory", "0", 1);
-                LOGI("high-RAM device (%llu MB): DOTNET_GCConserveMemory=0", (unsigned long long)(totalBytes >> 20));
+                LOGI("high-RAM device (%llu MB, mtkMali=%d): DOTNET_GCConserveMemory=0", (unsigned long long)(totalBytes >> 20), mtkMali);
+            }
+            else if (mtkMali)
+            {
+                LOGI("MediaTek/Mali device (%llu MB): keeping default GC conservation for ASTC peak headroom", (unsigned long long)(totalBytes >> 20));
             }
         }
     }
