@@ -4,7 +4,7 @@
 
 > 非官方玩家项目，基于上游开源项目 [samilry/rimworld-android-port](https://github.com/samilry/rimworld-android-port)（MIT）Fork 并二次开发，与 Ludeon Studios 无关，也未经其认可。本仓库不含 RimWorld 的任何代码、素材或二进制文件，给玩家用的安卓安装包里也没有；运行需要玩家自己拥有的正版游戏。见文末[免责声明](#免责声明)。
 
-## 本定制分支新增特性（当前版本 v0.7.7）
+## 本定制分支新增特性（当前版本 v0.7.7.8）
 
 在上游 Port17 核心移植的基础上，本分支重点扩展了**桌面级启动器工作台、模组生态管理、视觉与布局调控、显存/引擎调优**：
 
@@ -19,7 +19,7 @@
   - `:aitranslate` 模组 AI 汉化辅助服务（`AiTranslateService`）。
 - **高级引擎调优与实时监控（实装到引擎层）**：
   - CoreCLR JIT/GC/TieredPGO、多核 JIT（`startup.mcj`）、CPU 亲和与 ADPF 调度提示、帧率策略、ASTC 压缩、冷贴图卸载、内存裁剪等全部参数均直通 `runtime.env` / `mobile.txt` / `vram.txt`，并输出启动后实效自检报告（`logs/engine_audit.txt`）。
-  - **Vulkan 显存预算调控（`mobile/VramBudget.cs` + `host/vulkan/vulkan_interpose.c`）**：支持自定义显存预算档位或解除 4096 MB 限制（附风险提示），并修正在缺少 `VK_EXT_memory_budget` 的安卓驱动上的 VMA 水位统计。
+  - **Vulkan 显存预算调控与天玑 / ARM Mali 专项适配（`mobile/VramBudget.cs` + `host/vulkan/vulkan_interpose.c` + `mobile/Sched.cs`）**：支持自定义显存预算档位或解除 4096 MB 限制（附风险提示）；对 ARM Mali（天玑）默认关闭持久化 `VkPipelineCache` 并加上读写锁消除并发竞争、支持全大核 CPU 拓扑识别、`:modprep` / `:workshop` CoreCLR 39 位虚拟地址安全模式自动回退，并提供一键「天玑 / Mali 稳定预设」。
   - **独立内存悬浮窗 & 界面 TPS/FPS 开关（`mobile/Counters.cs`）**：游戏内「设置 → 界面」与启动器高级设置独立控制右下角 TPS/FPS 与顶部居中内存悬浮窗（`RSS | VRAM`，自适应 `Prefs.UIScale` 缩放、不挡触控）。
 - **游戏内 HUD 布局与虚拟按键调控中心（`mobile/HudEditor.cs` / `HudScale.cs` / `KeyWheel.cs`）**：支持分区独立 HUD 缩放与可视化拖拽编辑虚拟按键栏。
 
@@ -162,7 +162,7 @@ flowchart TB
 
 > An unofficial fan fork of [samilry/rimworld-android-port](https://github.com/samilry/rimworld-android-port) (MIT), not affiliated with or endorsed by Ludeon Studios. This repository contains no RimWorld code, assets or binaries, and neither does the APK made for players; you need your own copy of the game. See the [disclaimer](#disclaimer).
 
-### Custom Fork Additions & Inspirations (v0.7.7)
+### Custom Fork Additions & Inspirations (v0.7.7.8)
 
 Built on top of upstream Port17, this fork adds a desktop-style Android Launcher, dual-pane Mod Manager (multi-select, Shift-style range select, swipe-to-select, DLC auto-detection, directory-fingerprinted index cache), offline `:modprep`, headless `:workshop`, background `:aitranslate`, Vulkan VRAM budget control, HUD Studio, and an independent UIScale-aware memory overlay (`RSS | VRAM`).
 

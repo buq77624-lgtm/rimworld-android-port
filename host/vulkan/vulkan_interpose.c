@@ -94,7 +94,7 @@ static int opt_identity = 1;
 static int opt_coherentOnly = 1;
 static int opt_flush = 0;
 static int opt_logFrames = 5;
-static int opt_pipelineCache = 1; // "pipelinecache=0" disables persistent VkPipelineCache on disk
+static int opt_pipelineCache = -1; // -1=auto (OFF on ARM Mali 0x13B5 for driver stability, ON elsewhere); "pipelinecache=0/1" overrides
 static int opt_barriers = -1; // "barriers=1": a full barrier opens every command buffer; "barriers=0": never; default: on ARM Mali
 static int opt_depth24 = -1; // "depth24=1": the engine's D32_SFLOAT_S8_UINT is always D24_UNORM_S8_UINT; "depth24=0": never; default: where the driver cannot use it
 static VkFormat g_depthFrom, g_depthTo; // the depth format below (choose_depth_format)
@@ -560,6 +560,8 @@ typedef struct
 } PipelineCacheFileHeader;
 
 static pthread_mutex_t g_pipelineCacheLock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_rwlock_t g_pipelineCacheRwLock = PTHREAD_RWLOCK_INITIALIZER;
+static int g_pipelineCacheEnabled = 0;
 static VkPipelineCache g_pipelineCache = VK_NULL_HANDLE;
 static PFN_vkCreatePipelineCache real_CreatePipelineCache;
 static PFN_vkDestroyPipelineCache real_DestroyPipelineCache;
@@ -579,7 +581,22 @@ static uint64_t pc_monotonic_ms(void)
 
 static void pipeline_cache_init(VkDevice device, const VkPhysicalDeviceProperties* props)
 {
-    if (!opt_pipelineCache || !g_gdpa || !device || !props) return;
+    g_pipelineCacheEnabled = 0;
+    if (!g_gdpa || !device || !props) return;
+    int isArmMali = (props->vendorID == 0x13B5);
+    int want = (opt_pipelineCache >= 0) ? opt_pipelineCache : (!isArmMali);
+    if (!want)
+    {
+        if (isArmMali && opt_pipelineCache < 0)
+        {
+            LOGK("vulkan: ARM Mali GPU \"%s\" (0x13b5): persistent VkPipelineCache disabled by default for Dimensity/Mali driver stability (override via vulkan.txt pipelinecache=1)", props->deviceName);
+        }
+        else
+        {
+            LOGK("vulkan: persistent VkPipelineCache disabled (pipelinecache=0)");
+        }
+        return;
+    }
 
     PFN_vkCreatePipelineCache pCreate = (PFN_vkCreatePipelineCache)g_gdpa(device, "vkCreatePipelineCache");
     PFN_vkDestroyPipelineCache pDestroy = (PFN_vkDestroyPipelineCache)g_gdpa(device, "vkDestroyPipelineCache");
@@ -654,12 +671,14 @@ static void pipeline_cache_init(VkDevice device, const VkPhysicalDevicePropertie
         return;
     }
 
+    pthread_rwlock_wrlock(&g_pipelineCacheRwLock);
     pthread_mutex_lock(&g_pipelineCacheLock);
     real_CreatePipelineCache = pCreate;
     real_DestroyPipelineCache = pDestroy;
     real_GetPipelineCacheData = pGetData;
     real_MergePipelineCaches = pMerge;
     g_pipelineCache = cache;
+    g_pipelineCacheEnabled = 1;
     snprintf(g_pipelineCachePath, sizeof g_pipelineCachePath, "%s", path);
     memset(&g_pipelineCacheHeader, 0, sizeof g_pipelineCacheHeader);
     memcpy(g_pipelineCacheHeader.magic, "P17VKPC1", 8);
@@ -669,30 +688,34 @@ static void pipeline_cache_init(VkDevice device, const VkPhysicalDevicePropertie
     memcpy(g_pipelineCacheHeader.uuid, props->pipelineCacheUUID, VK_UUID_SIZE);
     g_pipelineCacheDirty = 0;
     pthread_mutex_unlock(&g_pipelineCacheLock);
+    pthread_rwlock_unlock(&g_pipelineCacheRwLock);
 
-    LOGI("vulkan: persistent VkPipelineCache %s (%zu bytes loaded)",
+    LOGK("vulkan: persistent VkPipelineCache %s (%zu bytes loaded)",
          initialSize > 0 ? "restored" : "initialized empty", initialSize);
 }
 
 static void pipeline_cache_flush(int force)
 {
-    if (!opt_pipelineCache) return;
+    if (!g_pipelineCacheEnabled) return;
 
     void* data = NULL;
     size_t size = 0;
     PipelineCacheFileHeader hdr;
     char path[1100] = "";
 
+    pthread_rwlock_wrlock(&g_pipelineCacheRwLock);
     pthread_mutex_lock(&g_pipelineCacheLock);
     if (!g_pipelineCacheDirty || !g_device || g_pipelineCache == VK_NULL_HANDLE || !real_GetPipelineCacheData || !g_pipelineCachePath[0])
     {
         pthread_mutex_unlock(&g_pipelineCacheLock);
+        pthread_rwlock_unlock(&g_pipelineCacheRwLock);
         return;
     }
     uint64_t nowMs = pc_monotonic_ms();
     if (!force && nowMs > 0 && g_pipelineCacheDirtySinceMs > 0 && (nowMs - g_pipelineCacheDirtySinceMs) < 3000ULL)
     {
         pthread_mutex_unlock(&g_pipelineCacheLock);
+        pthread_rwlock_unlock(&g_pipelineCacheRwLock);
         return;
     }
     if (real_GetPipelineCacheData(g_device, g_pipelineCache, &size, NULL) == VK_SUCCESS && size > 0 && size <= (64ULL << 20))
@@ -713,6 +736,7 @@ static void pipeline_cache_flush(int force)
     hdr = g_pipelineCacheHeader;
     snprintf(path, sizeof path, "%s", g_pipelineCachePath);
     pthread_mutex_unlock(&g_pipelineCacheLock);
+    pthread_rwlock_unlock(&g_pipelineCacheRwLock);
 
     if (!data || size == 0)
     {
@@ -747,14 +771,20 @@ static void pipeline_cache_flush(int force)
 static VKAPI_ATTR void VKAPI_CALL hook_DestroyDevice(VkDevice device, const VkAllocationCallbacks* alloc)
 {
     pipeline_cache_flush(1);
+    pthread_rwlock_wrlock(&g_pipelineCacheRwLock);
     pthread_mutex_lock(&g_pipelineCacheLock);
     if (device == g_device && g_pipelineCache != VK_NULL_HANDLE && real_DestroyPipelineCache)
     {
         real_DestroyPipelineCache(device, g_pipelineCache, NULL);
         g_pipelineCache = VK_NULL_HANDLE;
     }
-    if (device == g_device) g_device = VK_NULL_HANDLE;
+    if (device == g_device)
+    {
+        g_device = VK_NULL_HANDLE;
+        g_pipelineCacheEnabled = 0;
+    }
     pthread_mutex_unlock(&g_pipelineCacheLock);
+    pthread_rwlock_unlock(&g_pipelineCacheRwLock);
     if (real_DestroyDevice) real_DestroyDevice(device, alloc);
 }
 
@@ -1094,27 +1124,56 @@ static VKAPI_ATTR VkResult VKAPI_CALL hook_CreateGraphicsPipelines(VkDevice devi
             changes++;
         }
     }
-    VkPipelineCache useCache = cache;
-    if (opt_pipelineCache && useCache == VK_NULL_HANDLE && g_pipelineCache != VK_NULL_HANDLE)
+    VkResult r;
+    int usedGlobalCache = 0;
+    if (g_pipelineCacheEnabled && cache == VK_NULL_HANDLE)
     {
-        useCache = g_pipelineCache;
+        pthread_rwlock_rdlock(&g_pipelineCacheRwLock);
+        VkPipelineCache pc = g_pipelineCache;
+        if (pc != VK_NULL_HANDLE)
+        {
+            usedGlobalCache = 1;
+            r = real_CreateGraphicsPipelines(device, pc, count, infos, alloc, out);
+        }
+        else
+        {
+            r = real_CreateGraphicsPipelines(device, cache, count, infos, alloc, out);
+        }
+        pthread_rwlock_unlock(&g_pipelineCacheRwLock);
+        if (usedGlobalCache && r != VK_SUCCESS)
+        {
+            LOGW("vulkan: vkCreateGraphicsPipelines with shared cache returned %s; retrying uncached", result_name(r));
+            r = real_CreateGraphicsPipelines(device, VK_NULL_HANDLE, count, infos, alloc, out);
+            usedGlobalCache = 0;
+        }
     }
-    VkResult r = real_CreateGraphicsPipelines(device, useCache, count, infos, alloc, out);
+    else
+    {
+        r = real_CreateGraphicsPipelines(device, cache, count, infos, alloc, out);
+    }
     for (int i = 0; i < changes; i++)
     {
         changed[i]->depthAttachmentFormat = was[i][0];
         changed[i]->stencilAttachmentFormat = was[i][1];
     }
-    if (r == VK_SUCCESS && opt_pipelineCache && g_pipelineCache != VK_NULL_HANDLE)
+    if (r == VK_SUCCESS && g_pipelineCacheEnabled)
     {
-        if (cache != VK_NULL_HANDLE && cache != g_pipelineCache && real_MergePipelineCaches)
+        if (cache != VK_NULL_HANDLE && real_MergePipelineCaches)
         {
-            real_MergePipelineCaches(device, g_pipelineCache, 1, &cache);
+            pthread_rwlock_wrlock(&g_pipelineCacheRwLock);
+            if (g_pipelineCache != VK_NULL_HANDLE && cache != g_pipelineCache)
+            {
+                real_MergePipelineCaches(device, g_pipelineCache, 1, &cache);
+            }
+            pthread_rwlock_unlock(&g_pipelineCacheRwLock);
         }
-        pthread_mutex_lock(&g_pipelineCacheLock);
-        g_pipelineCacheDirty = 1;
-        g_pipelineCacheDirtySinceMs = pc_monotonic_ms();
-        pthread_mutex_unlock(&g_pipelineCacheLock);
+        if (usedGlobalCache || cache != VK_NULL_HANDLE)
+        {
+            pthread_mutex_lock(&g_pipelineCacheLock);
+            g_pipelineCacheDirty = 1;
+            g_pipelineCacheDirtySinceMs = pc_monotonic_ms();
+            pthread_mutex_unlock(&g_pipelineCacheLock);
+        }
     }
     g_pipelinesCreated += count;
     if (r != VK_SUCCESS) { g_pipelineFailures++; LOGW("vulkan: vkCreateGraphicsPipelines (%u): %s", count, result_name(r)); }
@@ -1123,22 +1182,51 @@ static VKAPI_ATTR VkResult VKAPI_CALL hook_CreateGraphicsPipelines(VkDevice devi
 
 static VKAPI_ATTR VkResult VKAPI_CALL hook_CreateComputePipelines(VkDevice device, VkPipelineCache cache, uint32_t count, const VkComputePipelineCreateInfo* infos, const VkAllocationCallbacks* alloc, VkPipeline* out)
 {
-    VkPipelineCache useCache = cache;
-    if (opt_pipelineCache && useCache == VK_NULL_HANDLE && g_pipelineCache != VK_NULL_HANDLE)
+    VkResult r;
+    int usedGlobalCache = 0;
+    if (g_pipelineCacheEnabled && cache == VK_NULL_HANDLE)
     {
-        useCache = g_pipelineCache;
-    }
-    VkResult r = real_CreateComputePipelines(device, useCache, count, infos, alloc, out);
-    if (r == VK_SUCCESS && opt_pipelineCache && g_pipelineCache != VK_NULL_HANDLE)
-    {
-        if (cache != VK_NULL_HANDLE && cache != g_pipelineCache && real_MergePipelineCaches)
+        pthread_rwlock_rdlock(&g_pipelineCacheRwLock);
+        VkPipelineCache pc = g_pipelineCache;
+        if (pc != VK_NULL_HANDLE)
         {
-            real_MergePipelineCaches(device, g_pipelineCache, 1, &cache);
+            usedGlobalCache = 1;
+            r = real_CreateComputePipelines(device, pc, count, infos, alloc, out);
         }
-        pthread_mutex_lock(&g_pipelineCacheLock);
-        g_pipelineCacheDirty = 1;
-        g_pipelineCacheDirtySinceMs = pc_monotonic_ms();
-        pthread_mutex_unlock(&g_pipelineCacheLock);
+        else
+        {
+            r = real_CreateComputePipelines(device, cache, count, infos, alloc, out);
+        }
+        pthread_rwlock_unlock(&g_pipelineCacheRwLock);
+        if (usedGlobalCache && r != VK_SUCCESS)
+        {
+            LOGW("vulkan: vkCreateComputePipelines with shared cache returned %s; retrying uncached", result_name(r));
+            r = real_CreateComputePipelines(device, VK_NULL_HANDLE, count, infos, alloc, out);
+            usedGlobalCache = 0;
+        }
+    }
+    else
+    {
+        r = real_CreateComputePipelines(device, cache, count, infos, alloc, out);
+    }
+    if (r == VK_SUCCESS && g_pipelineCacheEnabled)
+    {
+        if (cache != VK_NULL_HANDLE && real_MergePipelineCaches)
+        {
+            pthread_rwlock_wrlock(&g_pipelineCacheRwLock);
+            if (g_pipelineCache != VK_NULL_HANDLE && cache != g_pipelineCache)
+            {
+                real_MergePipelineCaches(device, g_pipelineCache, 1, &cache);
+            }
+            pthread_rwlock_unlock(&g_pipelineCacheRwLock);
+        }
+        if (usedGlobalCache || cache != VK_NULL_HANDLE)
+        {
+            pthread_mutex_lock(&g_pipelineCacheLock);
+            g_pipelineCacheDirty = 1;
+            g_pipelineCacheDirtySinceMs = pc_monotonic_ms();
+            pthread_mutex_unlock(&g_pipelineCacheLock);
+        }
     }
     g_computePipelinesCreated += count;
     if (r != VK_SUCCESS) { g_pipelineFailures++; LOGW("vulkan: vkCreateComputePipelines (%u): %s", count, result_name(r)); }

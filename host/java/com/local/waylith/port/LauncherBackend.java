@@ -255,6 +255,128 @@ final class LauncherBackend
         return new File(gameDir(c), "runtime.env");
     }
 
+    static File vulkanTxtFile(Context c)
+    {
+        return new File(gameDir(c), "vulkan.txt");
+    }
+
+    private static String readBuildPropReflect(String fieldName)
+    {
+        try
+        {
+            java.lang.reflect.Field f = Build.class.getField(fieldName);
+            Object v = f.get(null);
+            return v != null ? String.valueOf(v).trim() : "";
+        }
+        catch (Throwable ignored)
+        {
+            return "";
+        }
+    }
+
+    private static String readSystemProperty(String key)
+    {
+        try
+        {
+            Class<?> sp = Class.forName("android.os.SystemProperties");
+            java.lang.reflect.Method m = sp.getMethod("get", String.class, String.class);
+            Object v = m.invoke(null, key, "");
+            return v != null ? String.valueOf(v).trim() : "";
+        }
+        catch (Throwable ignored)
+        {
+            return "";
+        }
+    }
+
+    static boolean isMediaTekOrMaliDevice(Context c)
+    {
+        StringBuilder probe = new StringBuilder();
+        probe.append(readBuildPropReflect("SOC_MANUFACTURER")).append(' ');
+        probe.append(readBuildPropReflect("SOC_MODEL")).append(' ');
+        probe.append(Build.HARDWARE != null ? Build.HARDWARE : "").append(' ');
+        probe.append(Build.BOARD != null ? Build.BOARD : "").append(' ');
+        probe.append(readSystemProperty("ro.board.platform")).append(' ');
+        probe.append(readSystemProperty("ro.hardware.chipname")).append(' ');
+        probe.append(readSystemProperty("ro.hardware.egl"));
+        String low = probe.toString().toLowerCase(Locale.US);
+        if (low.contains("mediatek") || low.contains("dimensity") || low.contains("mali")
+            || low.contains("immortalis") || low.matches(".*\\bmt6[0-9]{3}.*"))
+        {
+            return true;
+        }
+        if (c != null)
+        {
+            String audit = readUtf8(new File(new File(extDir(c), "logs"), "engine_audit.txt")).toLowerCase(Locale.US);
+            if (audit.contains("mali") || audit.contains("immortalis") || audit.contains("0x13b5"))
+            {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    static String describeChipAndGpu(Context c)
+    {
+        String mfg = readBuildPropReflect("SOC_MANUFACTURER");
+        String model = readBuildPropReflect("SOC_MODEL");
+        String plat = readSystemProperty("ro.board.platform");
+        String chip = !model.isEmpty() ? ((mfg.isEmpty() ? "" : (mfg + " ")) + model)
+            : (!plat.isEmpty() ? plat : (Build.HARDWARE != null ? Build.HARDWARE : "Unknown SoC"));
+        String gpu = "";
+        if (c != null)
+        {
+            String audit = readUtf8(new File(new File(extDir(c), "logs"), "engine_audit.txt"));
+            for (String line : audit.split("\n"))
+            {
+                if (line.contains("GPU 设备") && line.contains("="))
+                {
+                    gpu = line.substring(line.indexOf('=') + 1).trim();
+                    break;
+                }
+            }
+        }
+        boolean mtk = isMediaTekOrMaliDevice(c);
+        String base = gpu.isEmpty() ? chip : (chip + " · " + gpu);
+        return mtk ? (base + "（检测到天玑 / ARM Mali）") : base;
+    }
+
+    /** Applies the recommended MediaTek Dimensity / ARM Mali stability profile across vulkan.txt, mobile.txt, and runtime.env. */
+    static void applyDimensityMaliPreset(Context c)
+    {
+        File vkf = vulkanTxtFile(c);
+        setKv(vkf, "pipelinecache", "0");
+        setKv(vkf, "barriers", "1");
+        removeKv(vkf, "depth24");
+
+        // Purge any previous VkPipelineCache blob that could crash Mali drivers on load
+        File vkCache = vkPipelineCacheFile(c);
+        if (vkCache.isFile()) vkCache.delete();
+        File vkLegacy = new File(gameDir(c), "vk_pipeline_cache.bin");
+        if (vkLegacy.isFile()) vkLegacy.delete();
+
+        // Keep ASTC 4x4 + plainIcons auto + system CPU scheduler (friendly to Dimensity all-big-core & FPSGO)
+        File mob = mobileTxtFile(c);
+        setKv(mob, "astc", "1");
+        setKv(mob, "plainIcons", "auto");
+        setKv(mob, "schedPin", "0");
+        setKv(mob, "schedClear", "0");
+        setKv(mob, "schedWorkers", "sys");
+        setKv(mob, "schedRender", "sys");
+        setKv(mob, "schedHintAuto", "0");
+        setKv(mob, "schedHintMs", "0");
+        setKv(mob, "trimAfterLoad", "1");
+        setKv(mob, "coldTextureMinutes", "10");
+
+        // Restore safe VRAM budget (<=4096MB) to prevent Mali unified-RAM LMK kills
+        File vf = vramBudgetFile(c);
+        if (vf.isFile()) vf.delete();
+
+        // Disable W^X double mapping to avoid CoreCLR init failures on 39-bit VA MediaTek kernels
+        File env = runtimeEnvFile(c);
+        setKv(env, "DOTNET_EnableWriteXorExecute", "0");
+    }
+
     static File uiConfigFile(Context c)
     {
         return new File(extDir(c), "port17_ui.txt");
@@ -997,6 +1119,10 @@ final class LauncherBackend
         if (env.isFile()) env.delete();
         File vf = vramBudgetFile(c);
         if (vf.isFile()) vf.delete();
+        File vkf = vulkanTxtFile(c);
+        if (vkf.isFile()) vkf.delete();
+        File nowx = new File(gameDir(c), ".coreclr-nowx");
+        if (nowx.isFile()) nowx.delete();
         applyPerfProfile(c, recommendedPerfProfile(totalRamMb));
 
         File mob = mobileTxtFile(c);

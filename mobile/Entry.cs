@@ -529,12 +529,15 @@ namespace PortMobile
 				sb.AppendLine("  DOTNET_TC_QuickJitForLoops = " + EnvVal("DOTNET_TC_QuickJitForLoops", "CoreCLR 默认开启 (1)"));
 				sb.AppendLine("  DOTNET_GCConserveMemory    = " + EnvVal("DOTNET_GCConserveMemory", "host.c 自动(<10G默认/≥10G设0)"));
 				sb.AppendLine("  DOTNET_GCgen0size          = " + EnvVal("DOTNET_GCgen0size", "0x2000000 (32M)"));
+				sb.AppendLine("  DOTNET_EnableWriteXorExec  = " + EnvVal("DOTNET_EnableWriteXorExecute", "1 (默认 W^X; 天玑/39位内核可设0)"));
 				sb.AppendLine("  DOTNET_PerfMapEnabled      = " + EnvVal("DOTNET_PerfMapEnabled", "0 (关闭)"));
 				sb.AppendLine("  multicoreJit (startup.mcj) = " + mcjState);
 				sb.AppendLine("  inlineWatch (Harmony监测)  = " + (Settings.Get("inlineWatch", "0") == "1" ? "ON (已写启动日志)" : "OFF"));
 				sb.AppendLine();
 				sb.AppendLine("[2] GPU 与贴图引擎");
-				sb.AppendLine("  GPU 设备                   = " + gpuName + " (0x" + vendorId.ToString("X4") + ")");
+				bool isArmMali = vendorId == 0x13B5 || gpuName.IndexOf("Mali", StringComparison.OrdinalIgnoreCase) >= 0 || gpuName.IndexOf("Immortalis", StringComparison.OrdinalIgnoreCase) >= 0;
+				sb.AppendLine("  GPU 设备                   = " + gpuName + " (0x" + vendorId.ToString("X4") + ")" + (isArmMali ? " [ARM Mali / 天玑护航已激活]" : ""));
+				sb.AppendLine("  Vulkan 选项 (vulkan.txt)   = " + EnvVal("PORT17_VULKAN", isArmMali ? "默认(Mali自动: pipelinecache=0, barriers=1)" : "默认(pipelinecache=1, barriers=0)"));
 				sb.AppendLine("  VRAM 显存预算上限          = " + vramNote);
 				sb.AppendLine("  ASTC 硬件贴图编码          = " + astcNote);
 				sb.AppendLine("  plainIcons 列表简化图标    = " + PlainIcons.AuditSummary());

@@ -2708,7 +2708,7 @@ public final class LauncherActivity extends Activity
         }
         catch (Throwable ignored)
         {
-            return "0.7.7";
+            return "0.7.7.8";
         }
     }
 
@@ -3740,6 +3740,20 @@ public final class LauncherActivity extends Activity
             }));
         gcCard.addView(LauncherUi.insetDivider(this, pal));
 
+        final boolean noWxOn = "0".equals(LauncherBackend.getKv(env, "DOTNET_EnableWriteXorExecute", "1"));
+        gcCard.addView(LauncherUi.settingRow(this, pal, "禁用 W^X 双映射（天玑/39位内核兼容）",
+            "写入 DOTNET_EnableWriteXorExecute=0：解决部分联发科天玑或老内核机型 CoreCLR 启动闪退（错误码 -2）",
+            LauncherUi.appleSwitch(this, pal, noWxOn, new Runnable()
+            {
+                @Override public void run()
+                {
+                    if (noWxOn) LauncherBackend.removeKv(env, "DOTNET_EnableWriteXorExecute");
+                    else LauncherBackend.setKv(env, "DOTNET_EnableWriteXorExecute", "0");
+                    rebuild.run();
+                }
+            })));
+        gcCard.addView(LauncherUi.insetDivider(this, pal));
+
         final boolean perfMapOn = "3".equals(LauncherBackend.getKv(env, "DOTNET_PerfMapEnabled", "0"))
             || "1".equals(LauncherBackend.getKv(env, "DOTNET_PerfMapEnabled", "0"));
         gcCard.addView(LauncherUi.settingRow(this, pal, "JIT 崩溃符号表 (PerfMapEnabled)",
@@ -4131,6 +4145,91 @@ public final class LauncherActivity extends Activity
                 @Override public void run() { LauncherBackend.setKv(mob, "compatMode", compatOn ? "0" : "1"); rebuild.run(); }
             })));
         box.addView(dispCard);
+
+        // Card B0: MediaTek Dimensity / ARM Mali GPU Compatibility (game/vulkan.txt)
+        box.addView(LauncherUi.groupLabel(this, pal, "天玑 / ARM Mali GPU 兼容与 Vulkan 保护"));
+        LinearLayout vkCard = advSectionCard();
+        final File vkf = LauncherBackend.vulkanTxtFile(this);
+        final boolean isMtkMali = LauncherBackend.isMediaTekOrMaliDevice(this);
+        String chipLine = LauncherBackend.describeChipAndGpu(this);
+        TextView tvChipBanner = LauncherUi.text(this,
+            "当前芯片/GPU：" + chipLine + "\n"
+                + (isMtkMali
+                    ? "已自动启用天玑 / Mali 护航：默认关闭 Vulkan 持久化管线缓存、开启命令全屏障与列表简化图标；如仍遇进图黑屏/闪退可点下方一键预设。"
+                    : "v0.7.7.8 起 ARM Mali（天玑）默认自动关闭持久化管线缓存并支持全大核调度；非天玑机型保持默认自动即可。"),
+            11.5f, isMtkMali ? pal.accent : pal.secondary, false);
+        tvChipBanner.setPadding(LauncherUi.dp(this, 14), LauncherUi.dp(this, 10), LauncherUi.dp(this, 14), LauncherUi.dp(this, 10));
+        vkCard.addView(tvChipBanner);
+        vkCard.addView(LauncherUi.insetDivider(this, pal));
+
+        String rawPc = LauncherBackend.getKv(vkf, "pipelinecache", "auto");
+        String curPc = ("0".equals(rawPc) || "1".equals(rawPc)) ? rawPc : "auto";
+        vkCard.addView(advSegRow("Vulkan 持久化管线缓存 (pipelinecache)",
+            "自动模式下 ARM Mali（天玑）关闭以防驱动并发崩/卡死，高通 Adreno 开启加速热启动（重启生效）",
+            new String[] { "自动", "强制关", "强制开" },
+            new String[] { "auto", "0", "1" },
+            curPc, new LauncherUi.SegmentListener()
+            {
+                @Override public void onSelect(String val)
+                {
+                    if ("auto".equals(val)) LauncherBackend.removeKv(vkf, "pipelinecache");
+                    else LauncherBackend.setKv(vkf, "pipelinecache", val);
+                    if ("0".equals(val))
+                    {
+                        File vkc = LauncherBackend.vkPipelineCacheFile(LauncherActivity.this);
+                        if (vkc.isFile()) vkc.delete();
+                    }
+                    rebuild.run();
+                }
+            }));
+        vkCard.addView(LauncherUi.insetDivider(this, pal));
+
+        String rawBar = LauncherBackend.getKv(vkf, "barriers", "auto");
+        String curBar = ("0".equals(rawBar) || "1".equals(rawBar)) ? rawBar : "auto";
+        vkCard.addView(advSegRow("Vulkan 命令全屏障防图标花屏 (barriers)",
+            "自动模式下 Mali 默认开启，消除小人/动物列表图标错乱或闪烁（重启生效）",
+            new String[] { "自动", "强制开", "强制关" },
+            new String[] { "auto", "1", "0" },
+            curBar, new LauncherUi.SegmentListener()
+            {
+                @Override public void onSelect(String val)
+                {
+                    if ("auto".equals(val)) LauncherBackend.removeKv(vkf, "barriers");
+                    else LauncherBackend.setKv(vkf, "barriers", val);
+                    rebuild.run();
+                }
+            }));
+        vkCard.addView(LauncherUi.insetDivider(this, pal));
+
+        String rawD24 = LauncherBackend.getKv(vkf, "depth24", "auto");
+        String curD24 = ("0".equals(rawD24) || "1".equals(rawD24)) ? rawD24 : "auto";
+        vkCard.addView(advSegRow("深度缓冲降级 D24 (depth24)",
+            "自动模式下驱动不支持 D32 时自动降级 D24（修复天玑 720 等老 Mali-G57 一进游戏闪退）",
+            new String[] { "自动", "强制 D24", "强制 D32" },
+            new String[] { "auto", "1", "0" },
+            curD24, new LauncherUi.SegmentListener()
+            {
+                @Override public void onSelect(String val)
+                {
+                    if ("auto".equals(val)) LauncherBackend.removeKv(vkf, "depth24");
+                    else LauncherBackend.setKv(vkf, "depth24", val);
+                    rebuild.run();
+                }
+            }));
+        vkCard.addView(LauncherUi.insetDivider(this, pal));
+
+        vkCard.addView(LauncherUi.settingRow(this, pal, "一键应用天玑 / Mali 稳定预设",
+            "关闭管线缓存并清旧缓存、开启全屏障与 ASTC 4×4、禁用 W^X 双映射、恢复系统核调度与安全显存上限",
+            LauncherUi.tintedButton(this, pal, "一键应用", new View.OnClickListener()
+            {
+                @Override public void onClick(View v)
+                {
+                    LauncherBackend.applyDimensityMaliPreset(LauncherActivity.this);
+                    toast("已应用天玑 / Mali 稳定预设（重启游戏生效）");
+                    rebuild.run();
+                }
+            })));
+        box.addView(vkCard);
 
         // Card B: ASTC Textures & Memory Trim
         box.addView(LauncherUi.groupLabel(this, pal, "ASTC 贴图编码与内存裁剪"));
@@ -8839,9 +8938,11 @@ public final class LauncherActivity extends Activity
                             @Override public void run() { LauncherBackend.writeUtf8(cancelFile, "1"); }
                         };
 
+                        boolean retriedSafe = false;
                         Intent svc = new Intent(appCtx, ModPrepService.class);
                         svc.putExtra("mode", mode);
                         svc.putExtra("force", force);
+                        svc.putExtra("safe", false);
                         if (Build.VERSION.SDK_INT >= 26) appCtx.startForegroundService(svc);
                         else appCtx.startService(svc);
 
@@ -8881,14 +8982,40 @@ public final class LauncherActivity extends Activity
                             {
                                 String rawRes = LauncherBackend.readUtf8(resultFile).trim();
                                 int nl = rawRes.indexOf('\n');
+                                String head = (nl >= 0 ? rawRes.substring(0, nl) : rawRes).trim().toLowerCase(Locale.US);
                                 final String body = nl >= 0 ? rawRes.substring(nl + 1).trim() : rawRes;
+                                if ("retry_safe".equals(head) && !retriedSafe && !item.isCancelled())
+                                {
+                                    retriedSafe = true;
+                                    resultFile.delete();
+                                    progressFile.delete();
+                                    missingProcChecks = 0;
+                                    startedMs = System.currentTimeMillis();
+                                    item.update(5, "CoreCLR 内存受限，正在自动切换天玑安全模式重试…");
+                                    Thread.sleep(600);
+                                    Intent safeSvc = new Intent(appCtx, ModPrepService.class);
+                                    safeSvc.putExtra("mode", mode);
+                                    safeSvc.putExtra("force", force);
+                                    safeSvc.putExtra("safe", true);
+                                    if (Build.VERSION.SDK_INT >= 26) appCtx.startForegroundService(safeSvc);
+                                    else appCtx.startService(safeSvc);
+                                    continue;
+                                }
                                 item.appendDetail(body);
                                 if (item.isCancelled()) item.cancelled("预编译已中止：" + body);
-                                else item.complete(body, null, null);
-                                onBackgroundTaskResult(appCtx, TAB_MODS, new Runnable()
+                                else if ("error".equals(head) || "retry_safe".equals(head))
                                 {
-                                    @Override public void run() { lastModStatusSummary = body; }
-                                }, "离线预编译完成");
+                                    item.fail(body);
+                                    onBackgroundTaskResult(appCtx, TAB_MODS, null, "离线预编译失败：" + body);
+                                }
+                                else
+                                {
+                                    item.complete(body, null, null);
+                                    onBackgroundTaskResult(appCtx, TAB_MODS, new Runnable()
+                                    {
+                                        @Override public void run() { lastModStatusSummary = body; }
+                                    }, "离线预编译完成");
+                                }
                                 break;
                             }
                             if (System.currentTimeMillis() - startedMs > 6000L)

@@ -100,6 +100,14 @@ namespace PortModPrep
 							Action<string> logger = line => Console.WriteLine("[modprep] " + line);
 							prepareFn.Invoke(null, new object[] { dir, logger });
 							prepped++;
+							if (prepped % 12 == 0)
+							{
+								if (releaseFn != null)
+								{
+									try { releaseFn.Invoke(null, null); } catch { }
+								}
+								GC.Collect();
+							}
 						}
 					}
 					catch (Exception ex)
@@ -154,13 +162,21 @@ namespace PortModPrep
 				if (!HasAnyDll(dir, 0)) continue;
 				if (activeIds != null && activeIds.Count > 0)
 				{
-					string pid = ReadPackageId(dir);
+					string pid = NormalizePkgId(ReadPackageId(dir));
 					if (string.IsNullOrEmpty(pid) || !activeIds.Contains(pid)) continue;
 				}
 				result.Add(dir);
 			}
 			result.Sort(StringComparer.OrdinalIgnoreCase);
 			return result;
+		}
+
+		private static string NormalizePkgId(string id)
+		{
+			if (string.IsNullOrWhiteSpace(id)) return "";
+			string s = id.Trim().ToLowerInvariant();
+			if (s.EndsWith("_steam", StringComparison.Ordinal)) s = s.Substring(0, s.Length - 6);
+			return s;
 		}
 
 		private static HashSet<string> ReadActiveIds(string xmlPath)
@@ -174,7 +190,7 @@ namespace PortModPrep
 				{
 					foreach (var li in active.Elements("li"))
 					{
-						string v = (li.Value ?? "").Trim();
+						string v = NormalizePkgId(li.Value);
 						if (v.Length > 0) set.Add(v);
 					}
 				}

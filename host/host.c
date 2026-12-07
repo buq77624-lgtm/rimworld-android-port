@@ -598,17 +598,18 @@ JNIEXPORT jint JNICALL Java_com_local_waylith_port_SetupService_runSetup(JNIEnv*
     return result;
 }
 
-// ModPrepService.runModPrep(ext, mode, force, libdir, tmp), in the isolated ":modprep" process:
+// ModPrepService.runModPrep(ext, mode, force, safe, libdir, tmp), in the isolated ":modprep" process:
 // runs setup/PortModPrep.dll against game/PortHooks.dll (ModPrep v16) so PC modpacks imported via the
 // Launcher are precompiled and stamped before launching RimWorld.
-JNIEXPORT jint JNICALL Java_com_local_waylith_port_ModPrepService_runModPrep(JNIEnv* env, jclass cls, jstring jext, jstring jmode, jboolean jforce, jstring jlibdir, jstring jtmp)
+// safe: fallback mode for 39-bit VA / strict W^X kernels (e.g. MediaTek Dimensity), matching SetupService.
+JNIEXPORT jint JNICALL Java_com_local_waylith_port_ModPrepService_runModPrep(JNIEnv* env, jclass cls, jstring jext, jstring jmode, jboolean jforce, jboolean jsafe, jstring jlibdir, jstring jtmp)
 {
     (void)cls;
     const char* ext = (*env)->GetStringUTFChars(env, jext, NULL);
     const char* mode = (*env)->GetStringUTFChars(env, jmode, NULL);
     const char* libdir = (*env)->GetStringUTFChars(env, jlibdir, NULL);
     const char* tmp = (*env)->GetStringUTFChars(env, jtmp, NULL);
-    char runtime[1100], setup[1100], game[1100], gameSlash[1100], entry[1200], home[1100], path[1200];
+    char runtime[1100], setup[1100], game[1100], gameSlash[1100], entry[1200], home[1100], path[1200], initErrPath[1200];
     snprintf(runtime, sizeof runtime, "%s/runtime", ext);
     snprintf(setup, sizeof setup, "%s/setup", ext);
     snprintf(game, sizeof game, "%s/game", ext);
@@ -618,7 +619,7 @@ JNIEXPORT jint JNICALL Java_com_local_waylith_port_ModPrepService_runModPrep(JNI
     snprintf(path, sizeof path, "%s/logs", ext);
     mkdir(path, 0775);
     snprintf(path, sizeof path, "%s/logs/modprep-stderr.txt", ext);
-    FILE* err = fopen(path, "w");
+    FILE* err = fopen(path, jsafe ? "a" : "w");
     if (err)
     {
         dup2(fileno(err), 2);
@@ -628,8 +629,17 @@ JNIEXPORT jint JNICALL Java_com_local_waylith_port_ModPrepService_runModPrep(JNI
     mkdir(tmp, 0775);
     setenv("HOME", home, 1);
     setenv("TMPDIR", tmp, 1);
-    setenv("DOTNET_GCgen0size", "0x4000000", 1);
+    setenv("DOTNET_GCgen0size", "0x2000000", 1);
     setenv("DOTNET_TieredPGO", "0", 1);
+    setenv("DOTNET_Thread_DefaultStackSize", "0x1000000", 1);
+    if (jsafe)
+    {
+        setenv("DOTNET_GCHeapHardLimit", "0x60000000", 1);
+        setenv("DOTNET_EnableWriteXorExecute", "0", 1);
+    }
+    fprintf(stderr, "modprep: starting runtime%s\n", jsafe ? " (safe mode: GCHeapHardLimit 1.5 GB, no W^X)" : "");
+    snprintf(initErrPath, sizeof initErrPath, "%s/setup/modprep-init-error.txt", ext);
+    unlink(initErrPath);
 
     static char tpa[1 << 20];
     tpa[0] = 0;
@@ -656,10 +666,14 @@ JNIEXPORT jint JNICALL Java_com_local_waylith_port_ModPrepService_runModPrep(JNI
     {
         void* host = NULL;
         unsigned int domain = 0;
+        probe_affinity("modprep");
         int rc = init(entry, "port17-modprep", (int)(sizeof keys / sizeof keys[0]), keys, values, &host, &domain);
         if (rc < 0)
         {
             LOGE("modprep: coreclr_initialize failed: 0x%08x", rc);
+            fprintf(stderr, "modprep: coreclr_initialize failed: 0x%08x\n", rc);
+            FILE* f = fopen(initErrPath, "w");
+            if (f) { fprintf(f, "0x%08x", rc); fclose(f); }
             result = -2;
         }
         else
@@ -678,10 +692,10 @@ JNIEXPORT jint JNICALL Java_com_local_waylith_port_ModPrepService_runModPrep(JNI
     return result;
 }
 
-// WorkshopService.runWorkshop(ext, libdir, tmp), in the isolated ":workshop" process:
+// WorkshopService.runWorkshop(ext, safe, libdir, tmp), in the isolated ":workshop" process:
 // runs game/workshop/PortWorkshopHost.dll against SteamKit2 + PortHooks (ModPrep v16) so
 // Steam Workshop login, dependency resolution, CDN downloads, and mod precompilation run cleanly outside the game.
-JNIEXPORT jint JNICALL Java_com_local_waylith_port_WorkshopService_runWorkshop(JNIEnv* env, jclass cls, jstring jext, jstring jlibdir, jstring jtmp)
+JNIEXPORT jint JNICALL Java_com_local_waylith_port_WorkshopService_runWorkshop(JNIEnv* env, jclass cls, jstring jext, jboolean jsafe, jstring jlibdir, jstring jtmp)
 {
     (void)cls;
     const char* ext = (*env)->GetStringUTFChars(env, jext, NULL);
@@ -710,7 +724,7 @@ JNIEXPORT jint JNICALL Java_com_local_waylith_port_WorkshopService_runWorkshop(J
         pthread_detach(t);
     }
     snprintf(path, sizeof path, "%s/logs/workshop-stderr.txt", ext);
-    FILE* err = fopen(path, "w");
+    FILE* err = fopen(path, jsafe ? "a" : "w");
     if (err)
     {
         dup2(fileno(err), 2);
@@ -720,8 +734,15 @@ JNIEXPORT jint JNICALL Java_com_local_waylith_port_WorkshopService_runWorkshop(J
     mkdir(tmp, 0775);
     setenv("HOME", home, 1);
     setenv("TMPDIR", tmp, 1);
-    setenv("DOTNET_GCgen0size", "0x4000000", 1);
+    setenv("DOTNET_GCgen0size", "0x2000000", 1);
     setenv("DOTNET_TieredPGO", "0", 1);
+    setenv("DOTNET_Thread_DefaultStackSize", "0x1000000", 1);
+    if (jsafe)
+    {
+        setenv("DOTNET_GCHeapHardLimit", "0x60000000", 1);
+        setenv("DOTNET_EnableWriteXorExecute", "0", 1);
+    }
+    fprintf(stderr, "workshop: starting runtime%s\n", jsafe ? " (safe mode: GCHeapHardLimit 1.5 GB, no W^X)" : "");
 
     static char tpa[1 << 20];
     tpa[0] = 0;
@@ -1028,6 +1049,17 @@ static void* run_runtime(void* arg)
         return NULL;
     }
 
+    // Auto-fallback for 39-bit VA / strict W^X kernels (e.g. MediaTek Dimensity):
+    // if the previous game launch failed coreclr_initialize, disable W^X double mapping automatically.
+    char safeMarker[1100];
+    snprintf(safeMarker, sizeof safeMarker, "%s/.coreclr-nowx", game);
+    if (file_exists(safeMarker))
+    {
+        setenv("DOTNET_EnableWriteXorExecute", "0", 0);
+        LOGI("coreclr safe fallback active: DOTNET_EnableWriteXorExecute=0");
+        fprintf(stderr, "game: coreclr safe fallback active (DOTNET_EnableWriteXorExecute=0)\n");
+    }
+
     char exePath[1100];
     snprintf(exePath, sizeof exePath, "%s/RimWorld.dll", game);
     void* host = NULL;
@@ -1037,6 +1069,9 @@ static void* run_runtime(void* arg)
     if (rc < 0)
     {
         LOGE("coreclr_initialize failed: 0x%08x", rc);
+        fprintf(stderr, "game: coreclr_initialize failed: 0x%08x (next start will auto-try DOTNET_EnableWriteXorExecute=0)\n", rc);
+        FILE* f = fopen(safeMarker, "w");
+        if (f) { fprintf(f, "0x%08x\n", rc); fclose(f); }
         return NULL;
     }
     LOGI("coreclr initialized (domain %u)", domain);

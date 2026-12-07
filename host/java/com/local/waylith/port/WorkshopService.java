@@ -21,7 +21,7 @@ public final class WorkshopService extends Service
     static final String ACTION_STOP = "stop";
 
     private static final AtomicBoolean workerStarted = new AtomicBoolean(false);
-    private static native int runWorkshop(String ext, String libdir, String tmp);
+    private static native int runWorkshop(String ext, boolean safe, String libdir, String tmp);
 
     @Override
     public int onStartCommand(Intent intent, int flags, int startId)
@@ -33,7 +33,9 @@ public final class WorkshopService extends Service
             return START_NOT_STICKY;
         }
 
-        ImportService.goForeground(this, ImportService.SETUP_ID + 2, "Steam 创意工坊下载服务运行中");
+        final boolean safe = intent != null && intent.getBooleanExtra("safe", false);
+        ImportService.goForeground(this, ImportService.SETUP_ID + 2,
+            safe ? "Steam 创意工坊下载服务运行中（安全模式）" : "Steam 创意工坊下载服务运行中");
         if (!workerStarted.compareAndSet(false, true))
         {
             return START_NOT_STICKY;
@@ -48,9 +50,13 @@ public final class WorkshopService extends Service
             @Override public void run()
             {
                 int code = -1;
+                boolean relaunchSafe = false;
                 try
                 {
-                    writeStatusSnapshot(ext, "Connecting", "正在校验并更新工坊组件…");
+                    File safeFlag = new File(ext, "workshop_ipc/.coreclr-safe");
+                    boolean useSafe = safe || safeFlag.isFile();
+                    writeStatusSnapshot(ext, "Connecting",
+                        useSafe ? "正在校验组件（安全模式兼容天玑/39位内核）…" : "正在校验并更新工坊组件…");
                     String err = Payload.ensure(WorkshopService.this);
                     if (err != null)
                     {
@@ -61,7 +67,25 @@ public final class WorkshopService extends Service
                         writeStatusSnapshot(ext, "Connecting", "正在启动 CoreCLR 并连接 Steam 服务器…");
                         System.load(libdir + "/libSystem.Security.Cryptography.Native.Android.so");
                         System.loadLibrary("porthost");
-                        code = runWorkshop(ext.getPath(), libdir, tmp);
+                        code = runWorkshop(ext.getPath(), useSafe, libdir, tmp);
+                        if (code == -2 && !useSafe)
+                        {
+                            try
+                            {
+                                File ipcDir = new File(ext, "workshop_ipc");
+                                ipcDir.mkdirs();
+                                FileOutputStream sf = new FileOutputStream(safeFlag);
+                                sf.write("1\n".getBytes("UTF-8"));
+                                sf.close();
+                            }
+                            catch (Throwable ignored) {}
+                            writeStatusSnapshot(ext, "Connecting", "CoreCLR 初始化受限，正在自动切换安全模式重试…");
+                            relaunchSafe = true;
+                        }
+                        else if (code < 0)
+                        {
+                            writeErrorSnapshot(ext, "工坊 CoreCLR 启动失败（错误码 " + code + "）");
+                        }
                     }
                 }
                 catch (Throwable t)
@@ -71,7 +95,19 @@ public final class WorkshopService extends Service
                 }
                 finally
                 {
-                    Log.i("port17", "workshop service exiting (" + code + ")");
+                    Log.i("port17", "workshop service exiting (" + code + ", relaunchSafe=" + relaunchSafe + ")");
+                    if (relaunchSafe)
+                    {
+                        try
+                        {
+                            Intent retry = new Intent(getApplicationContext(), WorkshopService.class);
+                            retry.setAction(ACTION_START);
+                            retry.putExtra("safe", true);
+                            if (android.os.Build.VERSION.SDK_INT >= 26) getApplicationContext().startForegroundService(retry);
+                            else getApplicationContext().startService(retry);
+                        }
+                        catch (Throwable ignored) {}
+                    }
                     stopSelf();
                     android.os.Process.killProcess(android.os.Process.myPid());
                 }

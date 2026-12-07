@@ -61,7 +61,7 @@ namespace PortMobile
 		private static float rate;
 		private static double lastFrameAt;
 		private static ulong fastest, primaryFastest, secondaryFastest, large, small, all;
-		private static bool primaryRefused;
+		private static bool primaryRefused, allBigCore, affinityBackoff;
 		private static int[] workerTids = new int[0];
 		private static int renderTid;
 		private static double nextSweep;
@@ -94,7 +94,7 @@ namespace PortMobile
 						finalizer: new HarmonyMethod(typeof(Sched), nameof(AfterThrottle)) { priority = Priority.Last });
 					throttlePatched = true;
 				}
-				Console.WriteLine("[mobile] sched: cores primary " + Mask(primaryFastest) + (secondaryFastest != 0 ? ", secondary " + Mask(secondaryFastest) : "") + ", large " + Mask(large) + ", small " + Mask(small) + "; " + WaylithJobRuntime.WorkerCount + " job workers (pin=" + pin + ", clear=" + clear + ", workers=" + workers + ", hint=" + (hintAuto ? "auto" : hintMs.ToString()) + ", throttle=" + throttlePatched + ")");
+				Console.WriteLine("[mobile] sched: cores primary " + Mask(primaryFastest) + (secondaryFastest != 0 ? ", secondary " + Mask(secondaryFastest) : "") + ", large " + Mask(large) + ", small " + Mask(small) + (allBigCore ? " (all-big-core)" : "") + "; " + WaylithJobRuntime.WorkerCount + " job workers (pin=" + pin + ", clear=" + clear + ", workers=" + workers + ", hint=" + (hintAuto ? "auto" : hintMs.ToString()) + ", throttle=" + throttlePatched + ")");
 			}
 			catch (Exception e)
 			{
@@ -151,28 +151,71 @@ namespace PortMobile
 
 		private static void ReadCores()
 		{
-			int count = Environment.ProcessorCount;
+			int count = Math.Min(64, Math.Max(1, Environment.ProcessorCount));
 			var capacity = new int[count];
 			int max = 0, min = int.MaxValue;
+			bool usedFreqFallback = false;
+			int capOk = 0;
 			for (int i = 0; i < count; i++)
 			{
 				try
 				{
-					capacity[i] = int.Parse(File.ReadAllText("/sys/devices/system/cpu/cpu" + i + "/cpu_capacity").Trim());
+					int v = int.Parse(File.ReadAllText("/sys/devices/system/cpu/cpu" + i + "/cpu_capacity").Trim());
+					if (v > 0)
+					{
+						capacity[i] = v;
+						capOk++;
+					}
 				}
 				catch (Exception)
 				{
-					capacity[i] = 1024;
 				}
+				if (capacity[i] <= 0) capacity[i] = 1024;
 				max = Math.Max(max, capacity[i]);
 				min = Math.Min(min, capacity[i]);
 			}
+			// Some MediaTek / Dimensity kernels deny cpu_capacity or report uniform values across clusters:
+			// fall back to cpufreq/cpuinfo_max_freq (kHz) so heterogeneous & all-big-core tiers classify accurately.
+			if (capOk < count || max == min)
+			{
+				var freqs = new int[count];
+				int fMax = 0, fMin = int.MaxValue, fOk = 0;
+				for (int i = 0; i < count; i++)
+				{
+					try
+					{
+						int f = int.Parse(File.ReadAllText("/sys/devices/system/cpu/cpu" + i + "/cpufreq/cpuinfo_max_freq").Trim());
+						if (f > 0)
+						{
+							freqs[i] = f;
+							fOk++;
+							fMax = Math.Max(fMax, f);
+							fMin = Math.Min(fMin, f);
+						}
+					}
+					catch (Exception)
+					{
+					}
+				}
+				if (fOk == count && fMax > fMin)
+				{
+					capacity = freqs;
+					max = fMax;
+					min = fMin;
+					usedFreqFallback = true;
+				}
+			}
+			// All-big-core SoCs (e.g. Dimensity 9300/9400/8400: 1+3+4 Cortex-X/A720/A725 with no little cores):
+			// do not misclassify 2.0+ GHz big cores as "small" and starve job workers onto 3 cores.
+			allBigCore = max > min && (usedFreqFallback
+				? (min >= 2000000 && (long)min * 100L >= (long)max * 55L)
+				: (min >= 600 && (long)min * 100L >= (long)max * 55L));
 			for (int i = 0; i < count; i++)
 			{
 				ulong bit = 1UL << i;
 				all |= bit;
 				if (capacity[i] == max) fastest |= bit;
-				else if (capacity[i] == min) small |= bit;
+				else if (!allBigCore && capacity[i] == min) small |= bit;
 				else large |= bit;
 			}
 			if (large == 0)
@@ -254,13 +297,18 @@ namespace PortMobile
 				return;
 			}
 			lastRunFrame = fc;
-			if (pin != 0 && fastest != 0 && fastest != all)
+			if (pin != 0 && !affinityBackoff && fastest != 0 && fastest != all)
 			{
 				ulong targetMask = (!primaryRefused && primaryFastest != 0) ? primaryFastest : fastest;
 				if (!Want(MainThreadId, targetMask, out bool refused) && refused && targetMask != fastest)
 				{
 					primaryRefused = true;
 					Want(MainThreadId, fastest, out _);
+				}
+				if (refusals >= 8 && changes == 0)
+				{
+					affinityBackoff = true;
+					Console.WriteLine("[mobile] sched: affinity repeatedly refused by system scheduler; backing off per-frame pin");
 				}
 			}
 			double now = clock.Elapsed.TotalSeconds;
