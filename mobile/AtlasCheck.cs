@@ -63,8 +63,13 @@ namespace PortMobile
 					{
 						try
 						{
-							System.Text.RegularExpressions.Match m = System.Text.RegularExpressions.Regex.Match(Waylith.Graphics.GpuInfo.DeviceName ?? "", @"Adreno\D*(\d{3})");
-							on = m.Success && int.Parse(m.Groups[1].Value) < 800;
+							string gpu = Waylith.Graphics.GpuInfo.DeviceName ?? "";
+							System.Text.RegularExpressions.Match m = System.Text.RegularExpressions.Regex.Match(gpu, @"Adreno\D*(\d{3})");
+							bool oldAdreno = m.Success && int.Parse(m.Groups[1].Value) < 800;
+							// Port proven Adreno 720/725 atlas page verification to legacy ARM Mali GPUs as well
+							// (AtlasCheck already supports ASTC 4x4 readback & re-upload repair).
+							bool oldMali = System.Text.RegularExpressions.Regex.IsMatch(gpu, @"Mali[-_\s]*G(51|52|57|68|71|72|76|77|78)\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+							on = oldAdreno || oldMali;
 						}
 						catch (Exception)
 						{

@@ -2712,7 +2712,7 @@ public final class LauncherActivity extends Activity
         }
         catch (Throwable ignored)
         {
-            return "0.7.8.0";
+            return "0.7.8.1";
         }
     }
 
@@ -3144,7 +3144,7 @@ public final class LauncherActivity extends Activity
             {
                 @Override public void onSelect(String v)
                 {
-                    LauncherBackend.applyPerfProfile(LauncherActivity.this, v);
+                    applyPerfProfileWithGuardFeedback(v);
                     renderActiveTab();
                 }
             });
@@ -3159,6 +3159,39 @@ public final class LauncherActivity extends Activity
             heroBar.addView(LauncherUi.flexSpacer(this));
             heroBar.addView(perfSeg);
             heroCard.addView(heroBar);
+        }
+
+        // Dimensity / ARM Mali live guardrail status strip directly visible on Home Dashboard
+        final LauncherBackend.DeviceHardwareProfile homeHw = LauncherBackend.detectHardwareProfile(this);
+        if (homeHw.isDimensityOrMali)
+        {
+            boolean homeGuardOn = !LauncherBackend.isDimensityGuardUnlocked(this);
+            heroCard.addView(LauncherUi.vGap(this, phone ? 8 : 10));
+            LinearLayout mtkStrip = LauncherUi.row(this);
+            mtkStrip.setBackground(LauncherUi.roundRect(this,
+                homeGuardOn ? pal.accentTint : pal.orangeTint,
+                homeGuardOn ? pal.accent : pal.orange, 11f));
+            mtkStrip.setPadding(LauncherUi.dp(this, phone ? 11 : 13), LauncherUi.dp(this, 7.5f),
+                LauncherUi.dp(this, phone ? 11 : 13), LauncherUi.dp(this, 7.5f));
+            mtkStrip.setClickable(true);
+            mtkStrip.setOnClickListener(new View.OnClickListener()
+            {
+                @Override public void onClick(View v) { showAdvancedFeaturesDialog(2); }
+            });
+            LauncherUi.attachPressMotion(mtkStrip);
+            String mtkMsg = homeGuardOn
+                ? (phonePort
+                    ? ("🛡️ 天玑护栏守护中 · " + (homeHw.gpuName.isEmpty() ? homeHw.socName : homeHw.gpuName))
+                    : ("🛡️ 天玑 / Mali 安全护栏已开启（" + homeHw.tierLabel + " · 自动防崩锁）"))
+                : "⚠ 天玑安全护栏已临时解锁（高风险 · 点此恢复锁定）";
+            TextView mtkTv = LauncherUi.text(this, mtkMsg, 11.5f, homeGuardOn ? pal.accent : pal.orange, true);
+            mtkTv.setSingleLine(true);
+            mtkTv.setEllipsize(TextUtils.TruncateAt.END);
+            mtkStrip.addView(mtkTv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            mtkStrip.addView(LauncherUi.hGap(this, 6));
+            mtkStrip.addView(LauncherUi.text(this, homeGuardOn ? "管理 ›" : "恢复 ›", 11.5f,
+                homeGuardOn ? pal.accent : pal.orange, true));
+            heroCard.addView(mtkStrip);
         }
 
         // Sleek frosted telemetry strip inside Hero Card
@@ -3622,12 +3655,36 @@ public final class LauncherActivity extends Activity
         toast("🔒 天玑安全护栏已锁定：" + reason + "（如需微调可在「引擎调优 → 天玑安全护栏」解锁）");
     }
 
+    private void applyPerfProfileWithGuardFeedback(String pKey)
+    {
+        boolean guardLocked = isDimensityGuardLocked();
+        long ramMb = stats != null ? stats.totalRamMb : 0L;
+        if (guardLocked && !"lowmem".equals(pKey) && ramMb > 0L && ramMb <= 10500L)
+        {
+            showDimensityGuardBlockedToast("10GB 及以下天玑机型锁定「省内存」以预留 Mali ASTC 解码峰值内存");
+            return;
+        }
+        LauncherBackend.applyPerfProfile(this, pKey);
+        if (guardLocked && !"lowmem".equals(pKey) && (ramMb <= 0L || ramMb <= 14800L))
+        {
+            toast("已切换为「" + LauncherBackend.perfProfileLabel(pKey) + "」（天玑护栏已保持 GC5 / Gen0≤32M / 禁 W^X）");
+        }
+    }
+
     private View guardRowIfLocked(View row, boolean locked, final String reason)
     {
         if (!locked) return row;
         FrameLayout wrap = new FrameLayout(this);
-        row.setAlpha(0.54f);
+        row.setAlpha(0.56f);
         wrap.addView(row, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        TextView badge = LauncherUi.tag(this, "🔒 护栏锁定", pal.accentTint, pal.accent);
+        badge.setTextSize(9.5f);
+        badge.setPadding(LauncherUi.dp(this, 6), LauncherUi.dp(this, 2), LauncherUi.dp(this, 6), LauncherUi.dp(this, 2));
+        FrameLayout.LayoutParams blp = new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        blp.gravity = Gravity.TOP | Gravity.END;
+        blp.topMargin = LauncherUi.dp(this, 6);
+        blp.rightMargin = LauncherUi.dp(this, 10);
+        wrap.addView(badge, blp);
         View shield = new View(this);
         shield.setClickable(true);
         shield.setFocusable(false);
@@ -3695,7 +3752,7 @@ public final class LauncherActivity extends Activity
                 {
                     @Override public void onClick(View v)
                     {
-                        LauncherBackend.applyPerfProfile(LauncherActivity.this, pKey);
+                        applyPerfProfileWithGuardFeedback(pKey);
                         syncHomeAndRebuild.run();
                     }
                 });
@@ -4484,13 +4541,33 @@ public final class LauncherActivity extends Activity
 
         String rawSwap = LauncherBackend.getKv(mob, "trimSwapLimit", "512");
         String curSwap = ("256".equals(rawSwap) || "512".equals(rawSwap) || "1024".equals(rawSwap)) ? rawSwap : "512";
-        memCard.addView(advSegRow("裁剪 Swap 保护阈值 (trimSwapLimit)",
-            "zRAM 换出超阈值时跳过全堆遍历，防止小内存机型读档后假死",
+        memCard.addView(advSegRow(
+            guardLocked ? "裁剪 Swap 保护阈值 (护栏限上限)" : "裁剪 Swap 保护阈值 (trimSwapLimit)",
+            "zRAM 换出超阈值时跳过全堆遍历，防止小内存机型读档后卡死假死",
             new String[] { "256M", "512M", "1024M" },
             new String[] { "256", "512", "1024" },
             curSwap, new LauncherUi.SegmentListener()
             {
-                @Override public void onSelect(String val) { LauncherBackend.setKv(mob, "trimSwapLimit", val); rebuild.run(); }
+                @Override public void onSelect(String val)
+                {
+                    if (guardLocked)
+                    {
+                        long ramMb = stats != null ? stats.totalRamMb : 0L;
+                        int limit = (ramMb > 0L && ramMb <= 8500L) ? 256 : 512;
+                        try
+                        {
+                            if (Integer.parseInt(val) > limit)
+                            {
+                                showDimensityGuardBlockedToast("借鉴 352 模组实测：Swap 阈值过高会导致读档全堆遍历假死，当前上限 " + limit + "M");
+                                rebuild.run();
+                                return;
+                            }
+                        }
+                        catch (Throwable ignored) {}
+                    }
+                    LauncherBackend.setKv(mob, "trimSwapLimit", val);
+                    rebuild.run();
+                }
             }));
         memCard.addView(LauncherUi.insetDivider(this, pal));
 
@@ -4498,16 +4575,23 @@ public final class LauncherActivity extends Activity
         String curCold = ("0".equals(rawCold) || "5".equals(rawCold) || "10".equals(rawCold) || "20".equals(rawCold)) ? rawCold : "10";
         memCard.addView(advSegRow(
             guardLocked ? "冷贴图显存自动卸载 (护栏禁关)" : "冷贴图显存自动卸载 (coldTextureMinutes)",
-            "长时间未绘制的模组贴图自动卸载以降低显存与功耗",
+            "长时间未绘制的模组贴图自动卸载以降低显存与功耗（8G 机型推荐 5 分）",
             new String[] { "关闭", "5分", "10分", "20分" },
             new String[] { "0", "5", "10", "20" },
             curCold, new LauncherUi.SegmentListener()
             {
                 @Override public void onSelect(String val)
                 {
+                    long ramMb = stats != null ? stats.totalRamMb : 0L;
                     if (guardLocked && "0".equals(val))
                     {
                         showDimensityGuardBlockedToast("天玑/Mali 禁止关闭冷贴图自动卸载，防止长局显存溢出");
+                        rebuild.run();
+                        return;
+                    }
+                    if (guardLocked && ramMb > 0L && ramMb <= 8500L && !"5".equals(val))
+                    {
+                        showDimensityGuardBlockedToast("8GB 及以下天玑机型锁定冷贴图 5 分钟卸载以防杀后台");
                         rebuild.run();
                         return;
                     }
@@ -4519,13 +4603,33 @@ public final class LauncherActivity extends Activity
 
         String rawTemp = LauncherBackend.getKv(mob, "keepTemporaries", "32");
         String curTemp = ("16".equals(rawTemp) || "32".equals(rawTemp) || "64".equals(rawTemp)) ? rawTemp : "32";
-        memCard.addView(advSegRow("临时 RenderTexture 复用池 (keepTemporaries)",
-            "小内存手机可降为 16 省显存，多特效 Mod 旗舰可调 64",
+        memCard.addView(advSegRow(
+            guardLocked ? "临时 RenderTexture 复用池 (护栏限上限)" : "临时 RenderTexture 复用池 (keepTemporaries)",
+            "小内存手机降为 16 省显存，避免特效 Mod 单帧暴涨挤爆 Swap",
             new String[] { "16", "32", "64" },
             new String[] { "16", "32", "64" },
             curTemp, new LauncherUi.SegmentListener()
             {
-                @Override public void onSelect(String val) { LauncherBackend.setKv(mob, "keepTemporaries", val); rebuild.run(); }
+                @Override public void onSelect(String val)
+                {
+                    if (guardLocked)
+                    {
+                        long ramMb = stats != null ? stats.totalRamMb : 0L;
+                        int limit = (ramMb > 0L && ramMb <= 8500L) ? 16 : 32;
+                        try
+                        {
+                            if (Integer.parseInt(val) > limit)
+                            {
+                                showDimensityGuardBlockedToast("借鉴 352 模组实测：限制临时 RenderTexture 池 ≤ " + limit + " 防挤入 Swap 爆卡");
+                                rebuild.run();
+                                return;
+                            }
+                        }
+                        catch (Throwable ignored) {}
+                    }
+                    LauncherBackend.setKv(mob, "keepTemporaries", val);
+                    rebuild.run();
+                }
             }));
         memCard.addView(LauncherUi.insetDivider(this, pal));
 

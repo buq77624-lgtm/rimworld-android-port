@@ -309,12 +309,14 @@ final class LauncherBackend
     }
 
     private static volatile DeviceHardwareProfile cachedHwProfile;
+    private static volatile long cachedAuditMtime = -1L;
     private static volatile String cachedEglRenderer;
     private static volatile boolean eglProbed;
 
     static void clearHardwareProfileCache()
     {
         cachedHwProfile = null;
+        cachedAuditMtime = -1L;
         cachedEglRenderer = null;
         eglProbed = false;
     }
@@ -530,8 +532,16 @@ final class LauncherBackend
 
     static DeviceHardwareProfile detectHardwareProfile(Context c)
     {
+        File auditFile = (c != null) ? new File(new File(extDir(c), "logs"), "engine_audit.txt") : null;
+        long auditMtime = (auditFile != null && auditFile.isFile()) ? auditFile.lastModified() : -1L;
         DeviceHardwareProfile cached = cachedHwProfile;
-        if (cached != null) return cached;
+        if (cached != null)
+        {
+            // If engine_audit.txt arrived or updated after a pre-game probe that lacked GPU info or missed Mali, re-probe once.
+            boolean shouldRefresh = auditMtime > 0L && auditMtime != cachedAuditMtime
+                && (cached.gpuName == null || cached.gpuName.isEmpty() || !cached.isDimensityOrMali);
+            if (!shouldRefresh) return cached;
+        }
 
         String mfg = readBuildPropReflect("SOC_MANUFACTURER");
         String model = readBuildPropReflect("SOC_MODEL");
@@ -583,6 +593,7 @@ final class LauncherBackend
         String cpuHw = readProcCpuInfoHardware();
 
         DeviceHardwareProfile profile = analyzeHardwareSignals(displaySoc, socBlob.toString(), eglGpu, auditGpu, hasMaliLib, cpuHw);
+        cachedAuditMtime = auditMtime;
         cachedHwProfile = profile;
         return profile;
     }
@@ -731,10 +742,64 @@ final class LauncherBackend
             setKv(mob, "trimAfterLoad", "1");
             fixed.add("trimAfterLoad=1");
         }
-        if ("0".equals(getKv(mob, "coldTextureMinutes", "10")))
+        // Apply Snapdragon 8 Elite 352-mod lessons (MemTrim swap thrash & RenderTexture burst) to Dimensity/Mali:
+        int maxSwapLimit = (totalRamMb > 0L && totalRamMb <= 8500L) ? 256 : 512;
+        String rawSwap = getKv(mob, "trimSwapLimit", "");
+        if (!rawSwap.isEmpty())
         {
-            setKv(mob, "coldTextureMinutes", "10");
-            fixed.add("coldTextureMinutes=10");
+            try
+            {
+                if (Integer.parseInt(rawSwap) > maxSwapLimit)
+                {
+                    setKv(mob, "trimSwapLimit", String.valueOf(maxSwapLimit));
+                    fixed.add("trimSwapLimit=" + maxSwapLimit);
+                }
+            }
+            catch (Throwable ignored) {}
+        }
+        else if (totalRamMb > 0L && totalRamMb <= 8500L)
+        {
+            setKv(mob, "trimSwapLimit", "256");
+            fixed.add("trimSwapLimit=256");
+        }
+        int maxTempKeep = (totalRamMb > 0L && totalRamMb <= 8500L) ? 16 : 32;
+        String rawTemp = getKv(mob, "keepTemporaries", "");
+        if (!rawTemp.isEmpty())
+        {
+            try
+            {
+                int kt = Integer.parseInt(rawTemp);
+                if (kt <= 0 || kt > maxTempKeep)
+                {
+                    setKv(mob, "keepTemporaries", String.valueOf(maxTempKeep));
+                    fixed.add("keepTemporaries=" + maxTempKeep);
+                }
+            }
+            catch (Throwable ignored) {}
+        }
+        else if (totalRamMb > 0L && totalRamMb <= 8500L)
+        {
+            setKv(mob, "keepTemporaries", "16");
+            fixed.add("keepTemporaries=16");
+        }
+        String rawCold = getKv(mob, "coldTextureMinutes", "10");
+        if ("0".equals(rawCold))
+        {
+            String recCold = (totalRamMb > 0L && totalRamMb <= 8500L) ? "5" : "10";
+            setKv(mob, "coldTextureMinutes", recCold);
+            fixed.add("coldTextureMinutes=" + recCold);
+        }
+        else if (totalRamMb > 0L && totalRamMb <= 8500L)
+        {
+            try
+            {
+                if (Integer.parseInt(rawCold) > 5)
+                {
+                    setKv(mob, "coldTextureMinutes", "5");
+                    fixed.add("coldTextureMinutes=5");
+                }
+            }
+            catch (Throwable ignored) {}
         }
         if ("1".equals(getKv(mob, "multicoreJit", "0")))
         {
@@ -831,6 +896,8 @@ final class LauncherBackend
         setKv(mob, "schedHintAuto", "0");
         setKv(mob, "schedHintMs", "0");
         setKv(mob, "trimAfterLoad", "1");
+        setKv(mob, "trimSwapLimit", "512");
+        setKv(mob, "keepTemporaries", "32");
         setKv(mob, "coldTextureMinutes", "10");
         setKv(mob, "multicoreJit", "0");
 

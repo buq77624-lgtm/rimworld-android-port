@@ -1008,18 +1008,30 @@ static VKAPI_ATTR VkResult VKAPI_CALL hook_CreateSwapchain(VkDevice device, cons
 {
     VkSwapchainCreateInfoKHR used = *info;
     VkResult r = real_CreateSwapchain(device, &used, alloc, out);
-    // Fallback for stricter Mali/MediaTek WSI drivers that reject non-FIFO present modes or OPAQUE compositeAlpha.
-    if (r != VK_SUCCESS && (used.presentMode != VK_PRESENT_MODE_FIFO_KHR || used.compositeAlpha != VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR))
+    // Multi-stage fallback for stricter Mali/MediaTek WSI drivers that reject non-FIFO present modes
+    // or specific compositeAlpha bits (some drivers only allow INHERIT, others only OPAQUE).
+    if (r != VK_SUCCESS)
     {
-        VkSwapchainCreateInfoKHR safeInfo = used;
-        safeInfo.presentMode = VK_PRESENT_MODE_FIFO_KHR;
-        safeInfo.compositeAlpha = VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR;
-        VkResult r2 = real_CreateSwapchain(device, &safeInfo, alloc, out);
-        if (r2 == VK_SUCCESS)
+        VkCompositeAlphaFlagBitsKHR alphaCandidates[3] = {
+            used.compositeAlpha,
+            VK_COMPOSITE_ALPHA_INHERIT_BIT_KHR,
+            VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR
+        };
+        for (int a = 0; a < 3 && r != VK_SUCCESS; a++)
         {
-            LOGK("vulkan: swapchain fallback succeeded (presentMode FIFO + compositeAlpha INHERIT; original returned %s)", result_name(r));
-            used = safeInfo;
-            r = r2;
+            if (a > 0 && alphaCandidates[a] == used.compositeAlpha) continue;
+            if (a == 0 && used.presentMode == VK_PRESENT_MODE_FIFO_KHR) continue;
+            VkSwapchainCreateInfoKHR safeInfo = used;
+            safeInfo.presentMode = VK_PRESENT_MODE_FIFO_KHR;
+            safeInfo.compositeAlpha = alphaCandidates[a];
+            VkResult r2 = real_CreateSwapchain(device, &safeInfo, alloc, out);
+            if (r2 == VK_SUCCESS)
+            {
+                LOGK("vulkan: swapchain fallback succeeded (presentMode FIFO + compositeAlpha 0x%x; original returned %s)", (unsigned)safeInfo.compositeAlpha, result_name(r));
+                used = safeInfo;
+                r = r2;
+                break;
+            }
         }
     }
     if (r == VK_SUCCESS)
@@ -1311,6 +1323,11 @@ static void fix_memory_properties(VkPhysicalDeviceMemoryProperties* props)
                  (f & VK_MEMORY_PROPERTY_LAZILY_ALLOCATED_BIT) ? " lazy" : "", strip ? " -> hidden (not coherent)" : "");
         }
         if (strip) props->memoryTypes[i].propertyFlags = f & ~(VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
+    }
+    if (coherent == 0 && g_nonCoherentTypes != 0 && !opt_flush)
+    {
+        opt_flush = 1;
+        LOGK("vulkan: GPU exposes no host-coherent memory types; auto-enabling explicit flush/invalidate for Mali/driver safety");
     }
     if (!logged)
     {

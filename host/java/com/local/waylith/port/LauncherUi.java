@@ -465,14 +465,21 @@ final class LauncherUi
     {
         boolean phone = isPhone(c);
         boolean phonePort = isPhonePortrait(c);
-        boolean stackActions = (phonePort || screenWidthDp(c) < 460f)
+        boolean narrow = phonePort || screenWidthDp(c) < 460f;
+        boolean stackMulti = narrow
             && rightAccessory instanceof LinearLayout
             && ((LinearLayout) rightAccessory).getChildCount() >= 2;
+        boolean stackLongBtn = narrow
+            && rightAccessory instanceof TextView
+            && rightAccessory.isClickable()
+            && ((TextView) rightAccessory).getText() != null
+            && ((TextView) rightAccessory).getText().length() >= 5;
+        boolean stackActions = stackMulti || stackLongBtn;
         LinearLayout r = new LinearLayout(c);
         r.setOrientation(stackActions ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
         if (!stackActions) r.setGravity(Gravity.CENTER_VERTICAL);
         r.setMinimumHeight(dp(c, phone ? 46 : 50));
-        int hPad = dp(c, (phonePort || screenWidthDp(c) < 460f) ? 14 : 16);
+        int hPad = dp(c, narrow ? 14 : 16);
         int vPad = dp(c, phone ? 9.5f : 11f);
         r.setPadding(hPad, vPad, hPad, vPad);
 
@@ -485,7 +492,7 @@ final class LauncherUi
             sub.setPadding(0, dp(c, 3), 0, 0);
             left.addView(sub);
         }
-        if (stackActions)
+        if (stackMulti)
         {
             r.addView(left, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
             HorizontalScrollView hsv = new HorizontalScrollView(c);
@@ -495,6 +502,13 @@ final class LauncherUi
             LinearLayout.LayoutParams hlp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
             hlp.topMargin = dp(c, 9);
             r.addView(hsv, hlp);
+        }
+        else if (stackLongBtn)
+        {
+            r.addView(left, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            blp.topMargin = dp(c, 8);
+            r.addView(rightAccessory, blp);
         }
         else
         {
@@ -565,8 +579,19 @@ final class LauncherUi
             track.setLayoutParams(new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         }
 
-        float textSp = equalWidth ? (phone ? 12f : 12.5f) : 12.5f;
-        int hPad = equalWidth ? dp(c, phone ? 6 : 10) : dp(c, 12);
+        float textSp;
+        int hPad;
+        if (equalWidth && phone)
+        {
+            if (labels.length >= 5) { textSp = 10.5f; hPad = dp(c, 3); }
+            else if (labels.length == 4) { textSp = 11.2f; hPad = dp(c, 4); }
+            else { textSp = 12f; hPad = dp(c, 6); }
+        }
+        else
+        {
+            textSp = equalWidth ? 12.5f : 12.5f;
+            hPad = equalWidth ? dp(c, 10) : dp(c, 12);
+        }
         int vPad = equalWidth ? dp(c, phone ? 7 : 6) : dp(c, 6);
 
         for (int i = 0; i < labels.length; i++)
