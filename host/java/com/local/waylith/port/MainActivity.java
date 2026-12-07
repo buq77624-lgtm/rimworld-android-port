@@ -103,6 +103,10 @@ public final class MainActivity extends NativeActivity
         }
         noteInputDevices();
         hideSystemBars();
+        if (savedInstanceState == null)
+        {
+            attachColdStartSplashIfEnabled();
+        }
         // A report in Download/Port17 when the last run ended badly, and the "导出日志" shortcut on the icon.
         Diagnostics.onStart(this);
         Diagnostics.trail(this, "started" + (savedInstanceState != null ? " again by the system (the process had been ended)" : "") + (Diagnostics.activitiesNotKept(this) ? "; developer option 不保留活动 is on" : ""));
@@ -111,6 +115,39 @@ public final class MainActivity extends NativeActivity
             Toast.makeText(this, "手机的开发者选项里开着「不保留活动」（有的手机叫「不保留 activity」）：切到别的应用或打开文件选择器时，游戏会被系统关掉。请先关掉这个选项。", Toast.LENGTH_LONG).show();
         }
         GameService.start(this);
+        LauncherBackend.markGameProcessAlive(this);
+    }
+
+    private void attachColdStartSplashIfEnabled()
+    {
+        try
+        {
+            java.io.File cfg = LauncherBackend.uiConfigFile(this);
+            Intent in = getIntent();
+            String enStr = (in != null && in.hasExtra("splash_enabled"))
+                ? (in.getBooleanExtra("splash_enabled", true) ? "1" : "0")
+                : LauncherBackend.getKv(cfg, "splash_enabled", "1");
+            if ("0".equals(enStr) || "false".equalsIgnoreCase(enStr)) return;
+
+            String style = (in != null && in.getStringExtra("splash_style") != null)
+                ? in.getStringExtra("splash_style")
+                : LauncherBackend.getKv(cfg, "splash_style", LaunchSplashOverlay.STYLE_DEFAULT);
+            String phrase = (in != null && in.getStringExtra("splash_text") != null)
+                ? in.getStringExtra("splash_text")
+                : LauncherBackend.getKv(cfg, "splash_text", "请为坠落边缘世界的人类命名");
+
+            final LaunchSplashOverlay overlay = new LaunchSplashOverlay(this, style, phrase, "1.7", new Runnable()
+            {
+                @Override public void run()
+                {
+                    hideSystemBars();
+                }
+            });
+            addContentView(overlay, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            overlay.bringToFront();
+            overlay.start();
+        }
+        catch (Throwable ignored) {}
     }
 
     /** The display cutout's rectangles in window pixels, "left,top,right,bottom;..." ("" without one), as of the last insets. */
@@ -280,6 +317,7 @@ public final class MainActivity extends NativeActivity
         Diagnostics.trail(this, "the app is on the screen");
         // Copied in another app meanwhile: the listener below hears nothing while this app is away.
         clipboardChanged = true;
+        if (!importing) GameService.sync(this);
     }
 
     // The game's clipboard (glfw_android.c: glfwSetClipboardString / glfwGetClipboardString) is the phone's: copying in
@@ -1199,9 +1237,9 @@ public final class MainActivity extends NativeActivity
 
     /** What the dialogs and the copying tell the waiting runtime thread: {"picked", root}, {"failed", why}, {"again"}, {"quit"}, {"ok"}. */
     private final LinkedBlockingQueue<String[]> gameEvents = new LinkedBlockingQueue<String[]>();
-    private AlertDialog busyDialog;
+    private LauncherUi.BusySheet busyDialog;
     /** The dialog asking for the game while it is shown; and whether a chosen game is being copied (onGamePicked). */
-    private AlertDialog askDialog;
+    private Dialog askDialog;
     private volatile boolean gamePickRunning;
     /** The player chose other files over a game found in files/import (askForGame): not offered again in this process. */
     private volatile boolean placedDeclined;
@@ -1209,6 +1247,48 @@ public final class MainActivity extends NativeActivity
     private volatile boolean reimporting;
     /** While prepareGame asks for, copies or sets up the game (in this process). */
     private static volatile boolean importing;
+    private View importBackdrop;
+
+    private void setImportBackdrop(final boolean show)
+    {
+        runOnUiThread(new Runnable()
+        {
+            @Override public void run()
+            {
+                try
+                {
+                    if (show)
+                    {
+                        if (importBackdrop == null)
+                        {
+                            LauncherUi.Palette p = LauncherUi.currentPalette(MainActivity.this);
+                            android.widget.LinearLayout bg = new android.widget.LinearLayout(MainActivity.this);
+                            bg.setOrientation(android.widget.LinearLayout.VERTICAL);
+                            bg.setGravity(android.view.Gravity.CENTER);
+                            bg.setBackgroundColor(p.canvas);
+                            bg.addView(LauncherUi.text(MainActivity.this, "环世界", 24f, p.label, true));
+                            TextView sub = LauncherUi.text(MainActivity.this, "正在准备游戏本体…", 14f, p.secondary, false);
+                            sub.setPadding(0, LauncherUi.dp(MainActivity.this, 8), 0, 0);
+                            bg.addView(sub);
+                            importBackdrop = bg;
+                            addContentView(importBackdrop, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+                        }
+                        importBackdrop.setVisibility(View.VISIBLE);
+                    }
+                    else if (importBackdrop != null)
+                    {
+                        importBackdrop.setVisibility(View.GONE);
+                        if (importBackdrop.getParent() instanceof ViewGroup)
+                        {
+                            ((ViewGroup) importBackdrop.getParent()).removeView(importBackdrop);
+                        }
+                        importBackdrop = null;
+                    }
+                }
+                catch (Throwable ignored) {}
+            }
+        });
+    }
 
     /**
      * The activity goes away while the game is imported (swiped away in the recent apps): the import ends with the
@@ -1250,6 +1330,10 @@ public final class MainActivity extends NativeActivity
         else
         {
             Diagnostics.trail(this, "the activity is destroyed" + by);
+        }
+        if (!isChangingConfigurations())
+        {
+            LauncherBackend.clearGameProcessAlive(this);
         }
         super.onDestroy();
     }
@@ -1405,6 +1489,7 @@ public final class MainActivity extends NativeActivity
         GameService.stop(this);
         ImportService.start(this);
         importing = true;
+        setImportBackdrop(true);
         try
         {
             String problem = null;
@@ -1452,6 +1537,7 @@ public final class MainActivity extends NativeActivity
         }
         finally
         {
+            setImportBackdrop(false);
             importing = false;
             ImportService.stop(this);
             GameService.start(this);
@@ -1504,34 +1590,15 @@ public final class MainActivity extends NativeActivity
                     {
                         String where = placed.getPath();
                         int at = where.indexOf("/Android/");
-                        askDialog = new AlertDialog.Builder(MainActivity.this)
-                            .setTitle("找到你放入的游戏文件")
-                            .setMessage("在 " + (at >= 0 ? where.substring(at + 1) : where) + " 里找到了 RimWorld 的游戏文件。用它导入吗？\n\n"
-                                + "导入时会把这些文件移进游戏目录，完成后这个文件夹会清空。")
-                            .setCancelable(false)
-                            .setPositiveButton("用它导入", new DialogInterface.OnClickListener()
-                            {
-                                public void onClick(DialogInterface dialog, int which)
-                                {
-                                    gameEvents.offer(new String[] { "picked", placed.getPath() });
-                                }
-                            })
-                            .setNeutralButton("改选其他文件", new DialogInterface.OnClickListener()
-                            {
-                                public void onClick(DialogInterface dialog, int which)
-                                {
-                                    placedDeclined = true;
-                                    gameEvents.offer(new String[] { "again" });
-                                }
-                            })
-                            .setNegativeButton("退出", new DialogInterface.OnClickListener()
-                            {
-                                public void onClick(DialogInterface dialog, int which)
-                                {
-                                    gameEvents.offer(new String[] { "quit" });
-                                }
-                            })
-                            .show();
+                        askDialog = LauncherUi.showAppleThreeChoiceDialog(
+                            MainActivity.this,
+                            "找到你放入的游戏文件",
+                            "在 " + (at >= 0 ? where.substring(at + 1) : where) + " 里找到了 RimWorld 的游戏文件。用它导入吗？\n\n"
+                                + "导入时会把这些文件移进游戏目录，完成后这个文件夹会清空。",
+                            "用它导入", new Runnable() { public void run() { gameEvents.offer(new String[] { "picked", placed.getPath() }); } },
+                            "改选其他文件", new Runnable() { public void run() { placedDeclined = true; gameEvents.offer(new String[] { "again" }); } },
+                            "取消", new Runnable() { public void run() { gameEvents.offer(new String[] { "quit" }); } }
+                        );
                         return;
                     }
                     if (Diagnostics.activitiesNotKept(MainActivity.this))
@@ -1597,37 +1664,14 @@ public final class MainActivity extends NativeActivity
                             showNotices();
                         }
                     }, start, message.length(), Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
-                    AlertDialog dialog = askDialog = new AlertDialog.Builder(MainActivity.this)
-                        .setTitle("导入你自己的 RimWorld")
-                        .setMessage(message)
-                        .setCancelable(false)
-                        .setPositiveButton("选择压缩包", new DialogInterface.OnClickListener()
-                        {
-                            public void onClick(DialogInterface dialog, int which)
-                            {
-                                pickGame(false);
-                            }
-                        })
-                        .setNeutralButton("选择文件夹", new DialogInterface.OnClickListener()
-                        {
-                            public void onClick(DialogInterface dialog, int which)
-                            {
-                                pickGame(true);
-                            }
-                        })
-                        .setNegativeButton("退出", new DialogInterface.OnClickListener()
-                        {
-                            public void onClick(DialogInterface dialog, int which)
-                            {
-                                gameEvents.offer(new String[] { "quit" });
-                            }
-                        })
-                        .show();
-                    TextView shown = (TextView) dialog.findViewById(android.R.id.message);
-                    if (shown != null)
-                    {
-                        shown.setMovementMethod(LinkMovementMethod.getInstance());
-                    }
+                    askDialog = LauncherUi.showAppleThreeChoiceDialog(
+                        MainActivity.this,
+                        "导入游戏本体",
+                        message,
+                        "选择压缩包", new Runnable() { public void run() { pickGame(false); } },
+                        "选择文件夹", new Runnable() { public void run() { pickGame(true); } },
+                        "取消", new Runnable() { public void run() { gameEvents.offer(new String[] { "quit" }); } }
+                    );
                 }
             });
             String[] event = takeGameEvent();
@@ -2224,7 +2268,7 @@ public final class MainActivity extends NativeActivity
                     busyDialog.setMessage(text);
                     return;
                 }
-                busyDialog = new AlertDialog.Builder(MainActivity.this).setTitle("请稍候").setMessage(text).setCancelable(false).show();
+                busyDialog = new LauncherUi.BusySheet(MainActivity.this, "请稍候", text);
             }
         });
     }
@@ -2253,7 +2297,7 @@ public final class MainActivity extends NativeActivity
             {
                 if (busyDialog != null)
                 {
-                    dismiss(busyDialog);
+                    dismiss(busyDialog.dialog);
                     busyDialog = null;
                 }
             }
@@ -2281,15 +2325,11 @@ public final class MainActivity extends NativeActivity
             @Override
             public void run()
             {
-                new AlertDialog.Builder(MainActivity.this).setTitle(title).setMessage(text).setCancelable(false)
-                    .setPositiveButton("好的", new DialogInterface.OnClickListener()
-                    {
-                        public void onClick(DialogInterface dialog, int which)
-                        {
-                            gameEvents.offer(new String[] { "ok" });
-                        }
-                    })
-                    .show();
+                LauncherUi.showAppleThreeChoiceDialog(
+                    MainActivity.this, title, text,
+                    "好", new Runnable() { public void run() { gameEvents.offer(new String[] { "ok" }); } },
+                    null, null, null, null
+                );
             }
         });
         takeGameEvent();
@@ -2337,8 +2377,7 @@ public final class MainActivity extends NativeActivity
             @Override
             public void run()
             {
-                Intent launch = getPackageManager().getLaunchIntentForPackage(getPackageName());
-                ComponentName component = launch != null && launch.getComponent() != null ? launch.getComponent() : new ComponentName(MainActivity.this, MainActivity.class);
+                ComponentName component = new ComponentName(MainActivity.this, MainActivity.class);
                 Diagnostics.noteSelfExit(MainActivity.this);
                 startActivity(Intent.makeRestartActivityTask(component));
                 android.os.Process.killProcess(android.os.Process.myPid());

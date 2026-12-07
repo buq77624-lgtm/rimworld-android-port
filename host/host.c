@@ -598,6 +598,186 @@ JNIEXPORT jint JNICALL Java_com_local_waylith_port_SetupService_runSetup(JNIEnv*
     return result;
 }
 
+// ModPrepService.runModPrep(ext, mode, force, libdir, tmp), in the isolated ":modprep" process:
+// runs setup/PortModPrep.dll against game/PortHooks.dll (ModPrep v16) so PC modpacks imported via the
+// Launcher are precompiled and stamped before launching RimWorld.
+JNIEXPORT jint JNICALL Java_com_local_waylith_port_ModPrepService_runModPrep(JNIEnv* env, jclass cls, jstring jext, jstring jmode, jboolean jforce, jstring jlibdir, jstring jtmp)
+{
+    (void)cls;
+    const char* ext = (*env)->GetStringUTFChars(env, jext, NULL);
+    const char* mode = (*env)->GetStringUTFChars(env, jmode, NULL);
+    const char* libdir = (*env)->GetStringUTFChars(env, jlibdir, NULL);
+    const char* tmp = (*env)->GetStringUTFChars(env, jtmp, NULL);
+    char runtime[1100], setup[1100], game[1100], gameSlash[1100], entry[1200], home[1100], path[1200];
+    snprintf(runtime, sizeof runtime, "%s/runtime", ext);
+    snprintf(setup, sizeof setup, "%s/setup", ext);
+    snprintf(game, sizeof game, "%s/game", ext);
+    snprintf(gameSlash, sizeof gameSlash, "%s/game/", ext);
+    snprintf(entry, sizeof entry, "%s/PortModPrep.dll", setup);
+    snprintf(home, sizeof home, "%s/home", ext);
+    snprintf(path, sizeof path, "%s/logs", ext);
+    mkdir(path, 0775);
+    snprintf(path, sizeof path, "%s/logs/modprep-stderr.txt", ext);
+    FILE* err = fopen(path, "w");
+    if (err)
+    {
+        dup2(fileno(err), 2);
+        setvbuf(stderr, NULL, _IONBF, 0);
+    }
+    mkdir(home, 0775);
+    mkdir(tmp, 0775);
+    setenv("HOME", home, 1);
+    setenv("TMPDIR", tmp, 1);
+    setenv("DOTNET_GCgen0size", "0x4000000", 1);
+    setenv("DOTNET_TieredPGO", "0", 1);
+
+    static char tpa[1 << 20];
+    tpa[0] = 0;
+    int count = 0;
+    add_assemblies(tpa, sizeof tpa, runtime, NULL, &count);
+    add_assemblies(tpa, sizeof tpa, game, runtime, &count);
+    if (file_exists(entry))
+    {
+        size_t len = strlen(tpa);
+        snprintf(tpa + len, sizeof tpa - len, "%s%s", len ? ":" : "", entry);
+    }
+
+    char appPaths[2200];
+    snprintf(appPaths, sizeof appPaths, "%s:%s", game, setup);
+    const char* keys[] = { "TRUSTED_PLATFORM_ASSEMBLIES", "APP_PATHS", "NATIVE_DLL_SEARCH_DIRECTORIES", "APP_CONTEXT_BASE_DIRECTORY", "RUNTIME_IDENTIFIER", "System.Globalization.Invariant" };
+    const char* values[] = { tpa, appPaths, libdir, gameSlash, "android-arm64", "true" };
+    int result = -1;
+    char coreclrPath[1100];
+    snprintf(coreclrPath, sizeof coreclrPath, "%s/libcoreclr.so", libdir);
+    void* lib = dlopen(coreclrPath, RTLD_NOW | RTLD_GLOBAL);
+    coreclr_initialize_fn init = lib ? (coreclr_initialize_fn)dlsym(lib, "coreclr_initialize") : NULL;
+    coreclr_execute_assembly_fn execute = lib ? (coreclr_execute_assembly_fn)dlsym(lib, "coreclr_execute_assembly") : NULL;
+    if (init && execute)
+    {
+        void* host = NULL;
+        unsigned int domain = 0;
+        int rc = init(entry, "port17-modprep", (int)(sizeof keys / sizeof keys[0]), keys, values, &host, &domain);
+        if (rc < 0)
+        {
+            LOGE("modprep: coreclr_initialize failed: 0x%08x", rc);
+            result = -2;
+        }
+        else
+        {
+            const char* argv[] = { ext, mode, jforce ? "1" : "0" };
+            unsigned int exitCode = 0;
+            rc = execute(host, domain, 3, argv, entry, &exitCode);
+            result = rc < 0 ? -3 : (int)exitCode;
+            LOGI("modprep: PortModPrep returned %d", result);
+        }
+    }
+    (*env)->ReleaseStringUTFChars(env, jext, ext);
+    (*env)->ReleaseStringUTFChars(env, jmode, mode);
+    (*env)->ReleaseStringUTFChars(env, jlibdir, libdir);
+    (*env)->ReleaseStringUTFChars(env, jtmp, tmp);
+    return result;
+}
+
+// WorkshopService.runWorkshop(ext, libdir, tmp), in the isolated ":workshop" process:
+// runs game/workshop/PortWorkshopHost.dll against SteamKit2 + PortHooks (ModPrep v16) so
+// Steam Workshop login, dependency resolution, CDN downloads, and mod precompilation run cleanly outside the game.
+JNIEXPORT jint JNICALL Java_com_local_waylith_port_WorkshopService_runWorkshop(JNIEnv* env, jclass cls, jstring jext, jstring jlibdir, jstring jtmp)
+{
+    (void)cls;
+    const char* ext = (*env)->GetStringUTFChars(env, jext, NULL);
+    const char* libdir = (*env)->GetStringUTFChars(env, jlibdir, NULL);
+    const char* tmp = (*env)->GetStringUTFChars(env, jtmp, NULL);
+    char runtime[1100], workshop[1100], game[1100], gameSlash[1100], entry[1200], home[1100], path[1200], hooks[1200], cecil[1200];
+    snprintf(runtime, sizeof runtime, "%s/runtime", ext);
+    snprintf(workshop, sizeof workshop, "%s/game/workshop", ext);
+    snprintf(game, sizeof game, "%s/game", ext);
+    snprintf(gameSlash, sizeof gameSlash, "%s/game/", ext);
+    snprintf(entry, sizeof entry, "%s/PortWorkshopHost.dll", workshop);
+    snprintf(home, sizeof home, "%s/home", ext);
+    snprintf(hooks, sizeof hooks, "%s/PortHooks.dll", game);
+    snprintf(cecil, sizeof cecil, "%s/Mono.Cecil.dll", game);
+
+    snprintf(path, sizeof path, "%s/logs", ext);
+    mkdir(path, 0775);
+    // Pump stdout to logcat without touching game stderr.txt / watch.txt
+    int fds[2];
+    if (pipe(fds) == 0)
+    {
+        dup2(fds[1], 1);
+        setvbuf(stdout, NULL, _IOLBF, 0);
+        pthread_t t;
+        pthread_create(&t, NULL, stdio_pump, (void*)(intptr_t)fds[0]);
+        pthread_detach(t);
+    }
+    snprintf(path, sizeof path, "%s/logs/workshop-stderr.txt", ext);
+    FILE* err = fopen(path, "w");
+    if (err)
+    {
+        dup2(fileno(err), 2);
+        setvbuf(stderr, NULL, _IONBF, 0);
+    }
+    mkdir(home, 0775);
+    mkdir(tmp, 0775);
+    setenv("HOME", home, 1);
+    setenv("TMPDIR", tmp, 1);
+    setenv("DOTNET_GCgen0size", "0x4000000", 1);
+    setenv("DOTNET_TieredPGO", "0", 1);
+
+    static char tpa[1 << 20];
+    tpa[0] = 0;
+    int count = 0;
+    add_assemblies(tpa, sizeof tpa, runtime, NULL, &count);
+    add_assemblies(tpa, sizeof tpa, workshop, runtime, &count);
+    if (file_exists(hooks))
+    {
+        size_t len = strlen(tpa);
+        snprintf(tpa + len, sizeof tpa - len, "%s%s", len ? ":" : "", hooks);
+    }
+    if (file_exists(cecil))
+    {
+        size_t len = strlen(tpa);
+        snprintf(tpa + len, sizeof tpa - len, "%s%s", len ? ":" : "", cecil);
+    }
+
+    char appPaths[2200];
+    snprintf(appPaths, sizeof appPaths, "%s:%s", workshop, game);
+    const char* keys[] = { "TRUSTED_PLATFORM_ASSEMBLIES", "APP_PATHS", "NATIVE_DLL_SEARCH_DIRECTORIES", "APP_CONTEXT_BASE_DIRECTORY", "RUNTIME_IDENTIFIER", "System.Globalization.Invariant" };
+    const char* values[] = { tpa, appPaths, libdir, gameSlash, "android-arm64", "true" };
+    int result = -1;
+    char coreclrPath[1100];
+    snprintf(coreclrPath, sizeof coreclrPath, "%s/libcoreclr.so", libdir);
+    void* lib = dlopen(coreclrPath, RTLD_NOW | RTLD_GLOBAL);
+    coreclr_initialize_fn init = lib ? (coreclr_initialize_fn)dlsym(lib, "coreclr_initialize") : NULL;
+    coreclr_execute_assembly_fn execute = lib ? (coreclr_execute_assembly_fn)dlsym(lib, "coreclr_execute_assembly") : NULL;
+    if (init && execute)
+    {
+        void* host = NULL;
+        unsigned int domain = 0;
+        int rc = init(entry, "port17-workshop", (int)(sizeof keys / sizeof keys[0]), keys, values, &host, &domain);
+        if (rc < 0)
+        {
+            LOGE("workshop: coreclr_initialize failed: 0x%08x", rc);
+            result = -2;
+        }
+        else
+        {
+            const char* argv[] = { ext };
+            unsigned int exitCode = 0;
+            rc = execute(host, domain, 1, argv, entry, &exitCode);
+            result = rc < 0 ? -3 : (int)exitCode;
+            LOGI("workshop: PortWorkshopHost returned %d", result);
+        }
+    }
+    else
+    {
+        LOGE("workshop: runtime missing (%s)", lib ? "entry points missing" : dlerror());
+    }
+    (*env)->ReleaseStringUTFChars(env, jext, ext);
+    (*env)->ReleaseStringUTFChars(env, jlibdir, libdir);
+    (*env)->ReleaseStringUTFChars(env, jtmp, tmp);
+    return result;
+}
+
 static void* run_runtime(void* arg)
 {
     struct android_app* app = (struct android_app*)arg;
@@ -675,6 +855,21 @@ static void* run_runtime(void* arg)
     // Only the environment can set it. <game>/runtime.env
     // ("NAME=value" per line) comes after this and may say otherwise, or set anything else the runtime reads there.
     setenv("DOTNET_GCgen0size", "0x2000000", 1);
+    // On high-RAM devices (12 GB / 16 GB tablets running 300-500 mods), disable memory conservation so Gen2/LOH
+    // headroom reduces stop-the-world GC frequency without enabling multi-core Server GC. Overridable via runtime.env.
+    {
+        long pages = sysconf(_SC_PHYS_PAGES);
+        long pageSize = sysconf(_SC_PAGE_SIZE);
+        if (pages > 0 && pageSize > 0)
+        {
+            unsigned long long totalBytes = (unsigned long long)pages * (unsigned long long)pageSize;
+            if (totalBytes >= 10ULL * 1024ULL * 1024ULL * 1024ULL)
+            {
+                setenv("DOTNET_GCConserveMemory", "0", 1);
+                LOGI("high-RAM device (%llu MB): DOTNET_GCConserveMemory=0", (unsigned long long)(totalBytes >> 20));
+            }
+        }
+    }
     // The tiered compiler's profile-guided optimisation stays on (the runtime's default, as on the PC). Weighed
     // 2026-10-23 on the OnePlus. Without it: after a load at triple speed the frame rate stayed low for 4-6 s instead
     // of 10-12 s (137 mods, a 275 map), the main menu came after 49-50 s instead of 58, and patched methods already

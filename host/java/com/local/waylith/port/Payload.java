@@ -1,6 +1,7 @@
 package com.local.waylith.port;
 
 import android.app.Activity;
+import android.content.Context;
 import android.content.res.AssetManager;
 import android.util.Log;
 import android.widget.Toast;
@@ -28,16 +29,60 @@ import java.util.zip.ZipInputStream;
 public final class Payload
 {
     private static final String TAG = "port17";
+    private static volatile java.util.Set<String> cachedGameEntries;
 
     private Payload()
     {
     }
 
+    /** Returns lowercased top-level entry names under "game/" inside assets/payload.zip. */
+    static java.util.Set<String> listPayloadGameTopEntries(Context context)
+    {
+        java.util.Set<String> cached = cachedGameEntries;
+        if (cached != null) return cached;
+        java.util.Set<String> found = new java.util.HashSet<String>();
+        try (ZipInputStream zip = new ZipInputStream(new BufferedInputStream(context.getAssets().open("payload.zip"), 1 << 14)))
+        {
+            for (ZipEntry entry; (entry = zip.getNextEntry()) != null; )
+            {
+                String name = entry.getName();
+                if (name != null && name.startsWith("game/") && name.length() > 5)
+                {
+                    String rest = name.substring(5);
+                    int slash = rest.indexOf('/');
+                    String top = (slash >= 0 ? rest.substring(0, slash) : rest).trim().toLowerCase(java.util.Locale.US);
+                    if (!top.isEmpty()) found.add(top);
+                }
+            }
+            cachedGameEntries = found;
+        }
+        catch (IOException ignored)
+        {
+        }
+        return found;
+    }
+
+    private static boolean hasCriticalPortFiles(File ext)
+    {
+        return new File(ext, "game/PortHooks.dll").isFile()
+            && new File(ext, "game/PortMobile.dll").isFile()
+            && new File(ext, "game/PortWindowing.dll").isFile()
+            && new File(ext, "game/0Harmony.dll").isFile()
+            && new File(ext, "game/Mono.Cecil.dll").isFile()
+            && new File(ext, "setup/PortSetup.dll").isFile();
+    }
+
     /** Null when the files are there (or the APK has none); otherwise what went wrong. */
     public static String ensure(Activity activity)
     {
-        File ext = activity.getExternalFilesDir(null);
-        AssetManager assets = activity.getAssets();
+        return ensure((Context) activity);
+    }
+
+    /** Overload callable from background Services (such as WorkshopService) as well as Activities. */
+    public static String ensure(Context context)
+    {
+        File ext = context.getExternalFilesDir(null);
+        AssetManager assets = context.getAssets();
         String[] about;
         try
         {
@@ -54,7 +99,11 @@ public final class Payload
         {
             if (marker.exists() && readAll(new FileInputStream(marker)).trim().split("\n")[0].trim().equals(build))
             {
-                return null;
+                if (hasCriticalPortFiles(ext))
+                {
+                    return null;
+                }
+                Log.w(TAG, "payload " + build + ": critical port files missing, repairing from payload.zip");
             }
         }
         catch (IOException ignored)
@@ -64,11 +113,11 @@ public final class Payload
         if (total > 0 && free < total + (200L << 20))
         {
             String problem = "存储空间不足：解压游戏文件需要约 " + mb(total + (200L << 20)) + " MB，手机上只剩 " + mb(free) + " MB。";
-            toast(activity, problem);
+            toast(context, problem);
             return problem;
         }
         Log.i(TAG, "payload " + build + ": unpacking " + mb(total) + " MB into " + ext);
-        toast(activity, "首次启动：正在解压游戏文件（约 " + mb(total) + " MB），需要一两分钟，请不要退出。");
+        toast(context, "正在解压更新运行环境（约 " + mb(total) + " MB），请稍候…");
         long started = System.currentTimeMillis();
         long done = 0;
         int shownPercent = 0;
@@ -114,7 +163,7 @@ public final class Payload
                 if (percent >= shownPercent + 20 && percent < 100)
                 {
                     shownPercent = percent - percent % 20;
-                    toast(activity, "正在解压游戏文件：" + shownPercent + "%");
+                    toast(context, "正在解压运行文件：" + shownPercent + "%");
                 }
             }
         }
@@ -122,7 +171,7 @@ public final class Payload
         {
             Log.e(TAG, "payload: unpacking failed", e);
             String problem = "解压游戏文件失败：" + e.getMessage();
-            toast(activity, problem);
+            toast(context, problem);
             return problem;
         }
         try (OutputStream out = new FileOutputStream(marker))
@@ -134,7 +183,7 @@ public final class Payload
             Log.e(TAG, "payload: marker not written", e);
         }
         Log.i(TAG, "payload " + build + ": " + mb(done) + " MB unpacked in " + (System.currentTimeMillis() - started) / 1000 + " s");
-        toast(activity, "解压完成，正在启动游戏（第一次要多等一会儿）。");
+        toast(context, "运行环境更新完成");
         return null;
     }
 
@@ -143,8 +192,13 @@ public final class Payload
         return bytes >> 20;
     }
 
-    private static void toast(final Activity activity, final String text)
+    private static void toast(final Context context, final String text)
     {
+        if (!(context instanceof Activity))
+        {
+            return;
+        }
+        final Activity activity = (Activity) context;
         activity.runOnUiThread(new Runnable()
         {
             public void run()

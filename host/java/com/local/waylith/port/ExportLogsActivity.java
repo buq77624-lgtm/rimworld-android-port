@@ -1,15 +1,11 @@
 package com.local.waylith.port;
 
 import android.app.Activity;
-import android.app.AlertDialog;
-import android.content.DialogInterface;
 import android.os.Bundle;
 import android.widget.Toast;
 
 /**
- * "导出日志" on the launcher icon (Diagnostics.addShortcut): packs the logs into Download/Port17 without a crash
- * having happened (for a problem the game survives), and says where. A translucent activity of its own: the game's
- * activity is not started for it.
+ * "导出日志" desktop shortcut entry — now unified with LauncherUi's Apple-style modal sheet.
  */
 public final class ExportLogsActivity extends Activity
 {
@@ -29,10 +25,8 @@ public final class ExportLogsActivity extends Activity
                     public void run()
                     {
                         String text = where != null
-                            ? "日志已保存到：" + where + "\n\n请把这个文件发给作者（里面是游戏日志和手机型号，API 密钥已打码）。"
-                            : "日志没能保存。";
-                        // The player may have left meanwhile (packing big logs takes a few seconds): a dialog has no
-                        // window to go on then (BadTokenException, a tester's vivo, 2026-10-21), a toast does.
+                            ? "日志已保存到：\n" + where + "\n\n敏感密钥已自动脱敏。"
+                            : "日志导出失败，请检查存储空间。";
                         if (isFinishing() || isDestroyed())
                         {
                             Toast.makeText(getApplicationContext(), text, Toast.LENGTH_LONG).show();
@@ -40,7 +34,11 @@ public final class ExportLogsActivity extends Activity
                         }
                         try
                         {
-                            show(text);
+                            LauncherUi.showAppleDialog(ExportLogsActivity.this, "导出诊断日志", text,
+                                null, "好", false, null, null, new Runnable()
+                                {
+                                    @Override public void run() { finish(); }
+                                });
                         }
                         catch (RuntimeException gone)
                         {
@@ -51,22 +49,5 @@ public final class ExportLogsActivity extends Activity
                 });
             }
         }, "ExportLogs").start();
-    }
-
-    private void show(String text)
-    {
-        new AlertDialog.Builder(this)
-            .setTitle("导出日志")
-            .setMessage(text)
-            .setPositiveButton("好的", null)
-            .setOnDismissListener(new DialogInterface.OnDismissListener()
-            {
-                @Override
-                public void onDismiss(DialogInterface dialog)
-                {
-                    finish();
-                }
-            })
-            .show();
     }
 }

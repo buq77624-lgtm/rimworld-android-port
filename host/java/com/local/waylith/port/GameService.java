@@ -54,6 +54,12 @@ public final class GameService extends Service
         }
     }
 
+    static void sync(Context context)
+    {
+        if (wanted(context)) start(context);
+        else stop(context);
+    }
+
     /** False when mobile.txt says keepAlive=0. */
     private static boolean wanted(Context context)
     {

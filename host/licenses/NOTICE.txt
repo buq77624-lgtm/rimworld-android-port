@@ -1,5 +1,24 @@
-Port17：RimWorld 1.7 安卓移植（测试版）
+Port17：RimWorld 1.7 安卓移植（非官方 Fork 定制版）
 关于与许可 / About and licenses
+
+本项目基于上游开源仓库 samilry/rimworld-android-port（MIT License）Fork 并进行二次开发：
+https://github.com/samilry/rimworld-android-port
+定制内容包含：启动器界面重构、后台任务中心、多设备自适应、Steam 工坊缩略图与连接优化、AI 边玩边译、模组智能排序及 RML 方案导入导出等。
+
+上游核心与规则借鉴 / Upstream & Sorting Rules References
+----------
+
+● samilry/rimworld-android-port
+MIT License. Core Android port runtime, PortHooks, PortMobile, PortSetup, PortWorkshop, Vulkan/GLFW/Audio shims.
+https://github.com/samilry/rimworld-android-port
+
+● RimArcho (ToumanLin/RimArcho)
+模组智能排序规则、拓扑约束与日志语料约束强度表（observed.json）参考。
+https://github.com/ToumanLin/RimArcho
+
+● RimSort Community-Rules-Database
+社区模组排序规则数据库（communityRules.json）。
+https://github.com/RimSort/Community-Rules-Database
 
 
 一、与 Ludeon Studios 的关系

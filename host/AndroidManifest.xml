@@ -1,10 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="com.local.waylith.port"
-    android:versionCode="1"
-    android:versionName="0.1">
+    package="com.local.waylith.port.custom"
+    android:versionCode="7"
+    android:versionName="0.7.7">
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="34" />
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- The import of the player's game (the tester's APK) and the game itself keep their processes alive as foreground
          services (ImportService, GameService). -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
@@ -13,6 +14,11 @@
     <!-- The system's Files app, which FilesProvider.folderIntent opens at the game's folders: since Android 11 an app sees
          another only when it names here what it looks for (the document chooser, what shows a folder). -->
     <queries>
+        <package android:name="com.valvesoftware.android.steam.community" />
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="https" />
+        </intent>
         <intent>
             <action android:name="android.intent.action.OPEN_DOCUMENT" />
             <data android:mimeType="*/*" />
@@ -33,27 +39,41 @@
          reinstall finds them again. On the PC they stay in AppData when the game is uninstalled. The box starts
          unticked. A reinstall must be signed with the same key (port17.keystore) while kept data is there. -->
     <application android:allowNativeHeapPointerTagging="false"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round"
         android:gwpAsanMode="always"
         android:appCategory="game"
         android:isGame="true"
-        android:label="Port17"
+        android:label="Port17 定制版"
         android:hasCode="true"
         android:extractNativeLibs="true"
         android:allowBackup="false"
         android:hasFragileUserData="true"
         android:largeHeap="true">
         <activity
-            android:name="com.local.waylith.port.MainActivity"
-            android:label="Port17"
+            android:name="com.local.waylith.port.LauncherActivity"
+            android:label="Port17 定制版"
+            android:process=":launcher"
             android:exported="true"
-            android:launchMode="singleTask"
-            android:screenOrientation="sensorLandscape"
+            android:launchMode="singleTop"
+            android:resizeableActivity="true"
+            android:screenOrientation="user"
+            android:theme="@android:style/Theme.Material.Light.NoActionBar"
+            android:windowSoftInputMode="adjustResize"
             android:configChanges="orientation|screenSize|smallestScreenSize|keyboardHidden|keyboard|screenLayout|uiMode|density|fontScale|fontWeightAdjustment|navigation|touchscreen|layoutDirection|colorMode|locale|mcc|mnc">
-            <meta-data android:name="android.app.lib_name" android:value="porthost" />
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
+        </activity>
+        <activity
+            android:name="com.local.waylith.port.MainActivity"
+            android:label="RimWorld 定制版"
+            android:exported="true"
+            android:launchMode="singleTop"
+            android:screenOrientation="sensorLandscape"
+            android:configChanges="orientation|screenSize|smallestScreenSize|keyboardHidden|keyboard|screenLayout|uiMode|density|fontScale|fontWeightAdjustment|navigation|touchscreen|layoutDirection|colorMode|locale|mcc|mnc">
+            <meta-data android:name="android.app.lib_name" android:value="porthost" />
         </activity>
         <!-- "导出日志" on the launcher icon (a dynamic shortcut, Diagnostics.java): packs the logs into Download/Port17. -->
         <activity
@@ -73,6 +93,9 @@
             android:theme="@android:style/Theme.Translucent.NoTitleBar" />
         <!-- The tester's APK: makes the player's own copy of the game ready (setup/PortSetup.dll) in a process of its own. -->
         <service android:name="com.local.waylith.port.SetupService" android:process=":setup" android:exported="false" android:foregroundServiceType="dataSync" />
+        <service android:name="com.local.waylith.port.ModPrepService" android:process=":modprep" android:exported="false" android:foregroundServiceType="dataSync" />
+        <service android:name="com.local.waylith.port.WorkshopService" android:process=":workshop" android:exported="false" android:foregroundServiceType="dataSync" />
+        <service android:name="com.local.waylith.port.AiTranslateService" android:process=":launcher" android:exported="false" android:foregroundServiceType="dataSync" />
         <service android:name="com.local.waylith.port.ImportService" android:exported="false" android:foregroundServiceType="dataSync" />
         <!-- Keeps the game from being ended in the background while the player looks at another app (GameService.java). -->
         <service android:name="com.local.waylith.port.GameService" android:exported="false" android:foregroundServiceType="dataSync" />
@@ -83,7 +106,7 @@
              TEST_PACKAGE build its own authority. -->
         <provider
             android:name="com.local.waylith.port.FilesProvider"
-            android:authorities="com.local.waylith.port.files"
+            android:authorities="com.local.waylith.port.custom.files"
             android:process=":files"
             android:exported="true"
             android:grantUriPermissions="true"
