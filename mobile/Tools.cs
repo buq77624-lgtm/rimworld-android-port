@@ -13,16 +13,25 @@ namespace PortMobile
 	/// <summary>Settings from mobile.txt next to the game ("key=value" lines).</summary>
 	internal static class Settings
 	{
+		public static event Action Changed;
+		private static readonly string FilePath = System.IO.Path.Combine(AppContext.BaseDirectory, "mobile.txt");
 		private static readonly Dictionary<string, string> values = new Dictionary<string, string>();
+		private static DateTime lastWriteUtc = DateTime.MinValue;
+		private static float lastPollTime = -10f;
 
 		static Settings()
 		{
+			Load();
+		}
+
+		private static void Load()
+		{
 			try
 			{
-				string path = System.IO.Path.Combine(AppContext.BaseDirectory, "mobile.txt");
-				if (File.Exists(path))
+				if (File.Exists(FilePath))
 				{
-					foreach (string line in File.ReadAllLines(path))
+					lastWriteUtc = File.GetLastWriteTimeUtc(FilePath);
+					foreach (string line in File.ReadAllLines(FilePath))
 					{
 						int eq = line.IndexOf('=');
 						if (eq > 0 && !line.StartsWith("#"))
@@ -35,6 +44,61 @@ namespace PortMobile
 			catch (Exception e)
 			{
 				Console.WriteLine("[mobile] mobile.txt not read: " + e.Message);
+			}
+		}
+
+		/// <summary>Reloads mobile.txt into memory when another process (e.g. Launcher) updated it on disk.</summary>
+		public static bool ReloadIfChanged()
+		{
+			try
+			{
+				if (!File.Exists(FilePath))
+				{
+					return false;
+				}
+				DateTime writeUtc = File.GetLastWriteTimeUtc(FilePath);
+				if (writeUtc == lastWriteUtc)
+				{
+					return false;
+				}
+				values.Clear();
+				Load();
+				return true;
+			}
+			catch (Exception)
+			{
+				return false;
+			}
+		}
+
+		/// <summary>Checks whether mobile.txt changed externally (at most once per second unless forced) and notifies subscribers.</summary>
+		public static void PollExternalChanges(bool force)
+		{
+			float now = Time.realtimeSinceStartup;
+			if (!force && now - lastPollTime < 1f)
+			{
+				return;
+			}
+			lastPollTime = now;
+			if (!ReloadIfChanged())
+			{
+				return;
+			}
+			Action handlers = Changed;
+			if (handlers == null)
+			{
+				return;
+			}
+			foreach (Delegate d in handlers.GetInvocationList())
+			{
+				try
+				{
+					((Action)d)();
+				}
+				catch (Exception e)
+				{
+					Console.WriteLine("[mobile] settings reload callback failed: " + e.Message);
+				}
 			}
 		}
 
@@ -59,8 +123,7 @@ namespace PortMobile
 			values[key] = value;
 			try
 			{
-				string path = System.IO.Path.Combine(AppContext.BaseDirectory, "mobile.txt");
-				var lines = new List<string>(File.Exists(path) ? File.ReadAllLines(path) : new string[0]);
+				var lines = new List<string>(File.Exists(FilePath) ? File.ReadAllLines(FilePath) : new string[0]);
 				int at = lines.FindIndex(l => !l.StartsWith("#") && l.IndexOf('=') > 0 && l.Substring(0, l.IndexOf('=')).Trim() == key);
 				if (at >= 0)
 				{
@@ -70,7 +133,8 @@ namespace PortMobile
 				{
 					lines.Add(key + "=" + value);
 				}
-				File.WriteAllLines(path, lines.ToArray());
+				File.WriteAllLines(FilePath, lines.ToArray());
+				lastWriteUtc = File.GetLastWriteTimeUtc(FilePath);
 			}
 			catch (Exception e)
 			{
@@ -280,7 +344,7 @@ namespace PortMobile
 	/// </summary>
 	internal static class WorldConfirm
 	{
-		private static readonly bool On = Settings.Get("worldConfirm", true);
+		private static bool on = Settings.Get("worldConfirm", true);
 		private static readonly AccessTools.FieldRef<WorldTargeter, Func<GlobalTargetInfo, bool>> CanSelect = AccessTools.FieldRefAccess<WorldTargeter, Func<GlobalTargetInfo, bool>>("canSelectTarget");
 		private static readonly Func<WorldTargeter, GlobalTargetInfo> UnderMouse = AccessTools.MethodDelegate<Func<WorldTargeter, GlobalTargetInfo>>(AccessTools.Method(typeof(WorldTargeter), "CurrentTargetUnderMouse"));
 		private static readonly AccessTools.FieldRef<WorldTargeter, Func<GlobalTargetInfo, bool>> Action = AccessTools.FieldRefAccess<WorldTargeter, Func<GlobalTargetInfo, bool>>("action");
@@ -288,10 +352,21 @@ namespace PortMobile
 		// The targeting the mark belongs to (a new one, begun without a stop the patches saw, starts unmarked).
 		private static Func<GlobalTargetInfo, bool> markedFor;
 
+		internal static bool Enabled => on;
+
+		private static void ReloadFromSettings()
+		{
+			on = Settings.Get("worldConfirm", true);
+			if (!on)
+			{
+				Clear();
+			}
+		}
+
 		/// <summary>A tap (lifted) while the world targeter is on: true when it only marked the target (the event is not the targeter's).</summary>
 		public static bool FirstTap(WorldTargeter targeter)
 		{
-			if (!On)
+			if (!on)
 			{
 				return false;
 			}
@@ -316,10 +391,7 @@ namespace PortMobile
 
 		public static void Start(Harmony harmony)
 		{
-			if (!On)
-			{
-				return;
-			}
+			Settings.Changed += ReloadFromSettings;
 			try
 			{
 				var clear = new HarmonyMethod(typeof(WorldConfirm), nameof(Clear));
@@ -342,7 +414,7 @@ namespace PortMobile
 		/// <summary>Postfix of WorldTargeter.TargeterUpdate: the marked target keeps its marker wherever the finger goes.</summary>
 		public static void DrawMarked(WorldTargeter __instance)
 		{
-			if (!marked.IsValid || !__instance.IsTargeting || markedFor != Action(__instance))
+			if (!on || !marked.IsValid || !__instance.IsTargeting || markedFor != Action(__instance))
 			{
 				return;
 			}

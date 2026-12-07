@@ -35,13 +35,17 @@ namespace PortMobile
 		private static int letGo;
 		private static bool told;
 
+		internal static int KeepLimit => keep;
+
+		private static void ReloadFromSettings()
+		{
+			keep = Settings.Get("keepTemporaries", 32);
+		}
+
 		public static void Start(Harmony harmony)
 		{
 			keep = Settings.Get("keepTemporaries", 32);
-			if (keep <= 0)
-			{
-				return;
-			}
+			Settings.Changed += ReloadFromSettings;
 			try
 			{
 				released = AccessTools.Field(typeof(RenderTexture), "_releasedTemporaries")?.GetValue(null) as List<RenderTexture>;
@@ -51,7 +55,7 @@ namespace PortMobile
 					return;
 				}
 				harmony.Patch(AccessTools.Method(typeof(RenderTexture), nameof(RenderTexture.ReleaseTemporary)), postfix: new HarmonyMethod(typeof(Temporaries), nameof(AfterRelease)));
-				Console.WriteLine("[mobile] temporaries: at most " + keep + " given-back render textures wait for the next frame");
+				Console.WriteLine("[mobile] temporaries: " + (keep > 0 ? ("at most " + keep + " given-back render textures wait for the next frame") : "unbounded (keepTemporaries=0)"));
 			}
 			catch (Exception e)
 			{
@@ -62,7 +66,7 @@ namespace PortMobile
 		/// <summary>Postfix of RenderTexture.ReleaseTemporary: the engine has put the texture on its list.</summary>
 		public static void AfterRelease()
 		{
-			if (released.Count <= keep)
+			if (keep <= 0 || released.Count <= keep)
 			{
 				return;
 			}

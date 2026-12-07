@@ -35,17 +35,32 @@ namespace PortMobile
 
 		private static bool enabled;
 
-		public static void Start(Harmony harmony)
+		public static bool Enabled => enabled;
+
+		public static void SetEnabled(bool value)
 		{
-			enabled = Settings.Get("squadTaps", 0) != 0;
-			if (!enabled)
+			if (enabled == value)
 			{
 				return;
 			}
+			enabled = value;
+			Settings.Set("squadTaps", value ? "1" : "0");
+			Console.WriteLine("[mobile] squad: tap-move " + (value ? "on" : "off"));
+		}
+
+		private static void ReloadFromSettings()
+		{
+			enabled = Settings.Get("squadTaps", 0) != 0;
+		}
+
+		public static void Start(Harmony harmony)
+		{
+			Settings.Changed += ReloadFromSettings;
+			enabled = Settings.Get("squadTaps", 0) != 0;
 			try
 			{
 				harmony.Patch(AccessTools.Method(typeof(Selector), "HandleMapClicks"), prefix: new HarmonyMethod(typeof(Squad), nameof(SingleClicks)));
-				Console.WriteLine("[mobile] squad: a drafted squad takes orders by tapping");
+				Console.WriteLine("[mobile] squad: tap-move ready (" + (enabled ? "on" : "off") + ")");
 			}
 			catch (Exception e)
 			{

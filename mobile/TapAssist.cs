@@ -78,11 +78,17 @@ namespace PortMobile
 
 		/// <summary>The backend of the engine is as this class expects it: rectangles can be placed on the screen.</summary>
 		public static bool Ready { get; private set; }
+		internal static bool Enabled => on;
 
 		private static bool on;
 		private static bool log;
 		private static float want, slop, nestedSlop; // pixels
 		private static int adjusted, asked;
+
+		private static void ReloadFromSettings()
+		{
+			on = Settings.Get("tapAssist", 1) != 0;
+		}
 
 		private static AccessTools.FieldRef<object, float> M00, M11;
 		private static AccessTools.FieldRef<object, bool> Rotated;
@@ -169,10 +175,8 @@ namespace PortMobile
 				Console.WriteLine("[mobile] tap assist: the engine's interface backend is not as expected, left out: " + e.Message);
 				return;
 			}
-			if (Settings.Get("tapAssist", 1) == 0)
-			{
-				return;
-			}
+			on = Settings.Get("tapAssist", 1) != 0;
+			Settings.Changed += ReloadFromSettings;
 			float perMm = density * 160f / 25.4f;
 			want = Number("tapWantMm", 5.2f) * perMm;
 			slop = Number("tapSlopMm", 1.8f) * perMm;
@@ -193,8 +197,7 @@ namespace PortMobile
 			kinds += Patch(harmony, () => AccessTools.Method(typeof(Widgets), nameof(Widgets.QualityRange)), nameof(NoteRange));
 			kinds += Patch(harmony, () => AccessTools.Method(typeof(WidgetsWork), nameof(WidgetsWork.DrawWorkBoxFor)), nameof(NoteWorkBox));
 			kinds += Patch(harmony, () => AccessTools.Method(typeof(ColonistBarColonistDrawer), nameof(ColonistBarColonistDrawer.DrawColonist)), nameof(NoteColonist));
-			on = true;
-			Console.WriteLine("[mobile] tap assist: " + kinds + " kinds of control noted; a control smaller than " + (want / perMm).ToString("F1") + " mm (" + want.ToString("F0") + " px) is pressed from up to " + (slop / perMm).ToString("F1") + " mm beside it, " + (nestedSlop / perMm).ToString("F1") + " mm where it lies on a larger one");
+			Console.WriteLine("[mobile] tap assist: " + (on ? "on (" : "paused (") + kinds + " kinds of control noted; a control smaller than " + (want / perMm).ToString("F1") + " mm (" + want.ToString("F0") + " px) is pressed from up to " + (slop / perMm).ToString("F1") + " mm beside it, " + (nestedSlop / perMm).ToString("F1") + " mm where it lies on a larger one)");
 		}
 
 		private static float Number(string key, float fallback)

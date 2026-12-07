@@ -113,6 +113,12 @@ namespace PortMobile
 		private static Vector2 pressAt, cursorOffset;
 		private static bool dragged;
 		private static bool steady = true;
+		internal static bool SteadyEnabled => steady;
+
+		private static void ReloadFromSettings()
+		{
+			steady = Settings.Get("tapSteady", 1) != 0;
+		}
 		// A finger that rested has begun to drag: the engine's mouse sets off from the press by a few pixels first (MoveCursor).
 		private static bool setOff;
 		// The list the current touch began in: the directions it scrolls in, and where it begins on the screen.
@@ -179,6 +185,7 @@ namespace PortMobile
 			MapTools.Start(harmony);
 			UiScale.Start(harmony);
 			steady = Settings.Get("tapSteady", 1) != 0;
+			Settings.Changed += ReloadFromSettings;
 			TapAssist.Start(harmony, density);
 			if (!Compat.On)
 			{
@@ -191,6 +198,7 @@ namespace PortMobile
 			MouseButtons.Start();
 			if (!Compat.On)
 			{
+				HudScale.Start(harmony);
 				BarInset.Start(harmony);
 			}
 			MouseDecorations.Start(harmony);

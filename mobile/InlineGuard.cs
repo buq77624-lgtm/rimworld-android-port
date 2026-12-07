@@ -203,6 +203,120 @@ namespace PortMobile
 			// Recorder patches WindowStack.Add and then WindowStack.TryRemove, which the replacement of Add was measured to hold).
 			Rebuild(batch, "the port's patches", includeBatch: true);
 			RebuildEngineCallers(batch);
+			ArmMapPreviewRandGuard();
+		}
+
+		/// <summary>
+		/// Map Preview lazily patches Verse.Rand.PushState/PopState/set_Seed only when opening a world preview.
+		/// If another mod (e.g. Custom Quest Framework) already patched MapGenerator.GenerateContentsIntoMap at startup,
+		/// .NET 10 JIT inlines Rand.PushState/PopState into it, causing Root.Update on the main thread to clear
+		/// Rand.stateStack mid-preview ("Stack empty"). Pre-detouring these small Rand methods at startup and rebuilding
+		/// GenerateContentsIntoMap (and any patched callers) guarantees the JIT never inlines them.
+		/// </summary>
+		private static void ArmMapPreviewRandGuard()
+		{
+			try
+			{
+				bool hasMapPreview = AppDomain.CurrentDomain.GetAssemblies().Any(a =>
+					string.Equals(a.GetName().Name, "MapPreview", StringComparison.OrdinalIgnoreCase));
+				if (!hasMapPreview)
+				{
+					return;
+				}
+				Type randType = AccessTools.TypeByName("Verse.Rand");
+				if (randType == null)
+				{
+					return;
+				}
+				var targets = new List<MethodBase>();
+				void AddIfFound(MethodBase m) { if (m != null) targets.Add(m); }
+				AddIfFound(AccessTools.Method(randType, "PushState", Type.EmptyTypes));
+				AddIfFound(AccessTools.Method(randType, "PushState", new[] { typeof(int) }));
+				AddIfFound(AccessTools.Method(randType, "PopState", Type.EmptyTypes));
+				AddIfFound(AccessTools.PropertySetter(randType, "Seed"));
+				if (targets.Count == 0)
+				{
+					return;
+				}
+				var guardHarmony = new Harmony("port17.mobile.mappreview");
+				var nothing = new HarmonyMethod(typeof(InlineGuard), nameof(Nothing));
+				int patchedCount = 0;
+				rebuilding++;
+				try
+				{
+					foreach (MethodBase m in targets)
+					{
+						try
+						{
+							guardHarmony.Patch(m, postfix: nothing);
+							patchedCount++;
+							lock (sync)
+							{
+								patched.Add(m);
+							}
+						}
+						catch (Exception e)
+						{
+							Console.WriteLine("[mobile] inline guard: MapPreview Rand guard could not patch " + Name(m) + ": " + e.Message);
+						}
+					}
+					var callersToRebuild = new HashSet<MethodBase>();
+					lock (sync)
+					{
+						foreach (MethodBase m in targets)
+						{
+							if (callers.TryGetValue(m, out HashSet<MethodBase> list))
+							{
+								foreach (MethodBase c in list)
+								{
+									if (!targets.Contains(c))
+									{
+										callersToRebuild.Add(c);
+									}
+								}
+							}
+						}
+					}
+					MethodBase genContents = AccessTools.Method(AccessTools.TypeByName("Verse.MapGenerator"), "GenerateContentsIntoMap");
+					if (genContents != null)
+					{
+						callersToRebuild.Add(genContents);
+					}
+					int rebuilt = 0;
+					bool rebuiltGen = false;
+					foreach (MethodBase caller in callersToRebuild)
+					{
+						try
+						{
+							object info = getPatchInfo.Invoke(null, new object[] { caller });
+							if (info == null)
+							{
+								continue;
+							}
+							updateWrapper.Invoke(null, new object[] { caller, info });
+							rebuilt++;
+							if (caller == genContents)
+							{
+								rebuiltGen = true;
+							}
+						}
+						catch (Exception e)
+						{
+							Exception inner = e is TargetInvocationException ti && ti.InnerException != null ? ti.InnerException : e;
+							Console.WriteLine("[mobile] inline guard: MapPreview Rand guard could not rebuild " + Name(caller) + ": " + inner.GetType().Name + ": " + inner.Message);
+						}
+					}
+					Console.WriteLine("[mobile] inline guard: MapPreview Rand guard armed (" + patchedCount + " Rand methods, rebuilt " + rebuilt + " patched callers, GenerateContentsIntoMap=" + rebuiltGen + ")");
+				}
+				finally
+				{
+					rebuilding--;
+				}
+			}
+			catch (Exception e)
+			{
+				Console.WriteLine("[mobile] inline guard: MapPreview Rand guard error: " + e);
+			}
 		}
 
 		// The engine's assemblies (not the game's: Assembly-CSharp is what mods patch, and its callers are left to the above).

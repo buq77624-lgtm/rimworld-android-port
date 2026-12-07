@@ -21,8 +21,9 @@ namespace PortMobile
 	internal static class ResolutionChoice
 	{
 		[System.Runtime.InteropServices.DllImport("glfw")] private static extern void glfwAndroidViewSize(out int width, out int height);
+		[System.Runtime.InteropServices.DllImport("glfw")] private static extern void glfwSetWindowSize(IntPtr window, int width, int height);
 
-		private static readonly int[] Heights = { 1080, 720 };
+		private static readonly int[] Heights = { 1440, 1080, 720 };
 		private static bool available;
 
 		/// <summary>The screen's pixels for one of the game's (the agent's "phone px"): 1 at the screen's own resolution.</summary>
@@ -69,7 +70,14 @@ namespace PortMobile
 				}
 				harmony.Patch(AccessTools.Method(typeof(Dialog_Options), "ResToString", new[] { typeof(int), typeof(int) }), postfix: new HarmonyMethod(typeof(ResolutionChoice), nameof(AfterResToString)));
 				harmony.Patch(AccessTools.Method(typeof(ResolutionUtility), nameof(ResolutionUtility.SafeSetResolution)), prefix: new HarmonyMethod(typeof(ResolutionChoice), nameof(BeforeSet)), postfix: new HarmonyMethod(typeof(ResolutionChoice), nameof(AfterSet)));
-				Console.WriteLine("[mobile] resolution: the screen's own, 1080p and 720p offered (" + filters + " filter)");
+				foreach (MethodInfo method in typeof(ResolutionUtility).GetMethods(BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic))
+				{
+					if (method.Name == "SetResolutionRaw" && method.GetParameters().Length >= 2)
+					{
+						harmony.Patch(method, postfix: new HarmonyMethod(typeof(ResolutionChoice), nameof(AfterSetRaw)));
+					}
+				}
+				Console.WriteLine("[mobile] resolution: the screen's own, 2K (1440p), 1080p and 720p offered (" + filters + " filter)");
 				ApplySaved();
 			}
 			catch (Exception e)
@@ -164,7 +172,9 @@ namespace PortMobile
 			{
 				return;
 			}
-			string which = width == screenWidth && height == screenHeight ? (Texts.Chinese ? "原生" : "native") : Array.IndexOf(Heights, height) >= 0 ? height + "p" : null;
+			string which = width == screenWidth && height == screenHeight
+				? (Texts.Chinese ? "原生" : "native")
+				: height == 1440 ? "2K (1440p)" : Array.IndexOf(Heights, height) >= 0 ? height + "p" : null;
 			if (which == null)
 			{
 				return;
@@ -177,6 +187,22 @@ namespace PortMobile
 		public static void BeforeSet()
 		{
 			heightBefore = Screen.height;
+		}
+
+		/// <summary>Postfix of ResolutionUtility.SetResolutionRaw: 1.7.5028 ignores ResolutionChanged in borderless fullscreen, so tell libglfw directly.</summary>
+		public static void AfterSetRaw(int __0, int __1)
+		{
+			if (!available || __0 <= 0 || __1 <= 0)
+			{
+				return;
+			}
+			try
+			{
+				glfwSetWindowSize(IntPtr.Zero, __0, __1);
+			}
+			catch (Exception)
+			{
+			}
 		}
 
 		/// <summary>Postfix of ResolutionUtility.SafeSetResolution: the scale that keeps the interface as large as it was.</summary>

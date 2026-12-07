@@ -42,6 +42,26 @@ namespace PortMobile
 		private const string Auto = "auto", TouchOnly = "touch", MouseAndKeys = "mouse";
 
 		private static string setting = Normalized(Settings.Get("inputMode", Auto));
+
+		static InputMode()
+		{
+			Settings.Changed += ReloadFromSettings;
+		}
+
+		internal static string AuditSummary()
+		{
+			return "setting=" + setting + ", mouse=" + Mouse + ", kbd=" + Keyboard;
+		}
+
+		private static void ReloadFromSettings()
+		{
+			string next = Normalized(Settings.Get("inputMode", Auto));
+			if (next != setting)
+			{
+				setting = next;
+				Apply(false);
+			}
+		}
 		// Whether the mouse's and the keyboard's ways are on (automatic): on as soon as one is there (see Update), off once it
 		// is gone and a finger has touched the screen.
 		private static bool mouseConnected, keyboardConnected, unavailable, announced;

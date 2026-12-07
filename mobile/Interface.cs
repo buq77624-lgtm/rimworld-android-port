@@ -108,6 +108,13 @@ namespace PortMobile
 		private static float activeX, activeY;
 
 		public static bool ListTouch => listTouch && TapAssist.Ready;
+		internal static bool SearchOnlyFromTap => searchOnlyFromTap;
+
+		private static void ReloadFromSettings()
+		{
+			listTouch = Settings.Get("listTouch", 1) != 0;
+			searchOnlyFromTap = Settings.Get("searchFocusOnTap", 1) != 0;
+		}
 
 		// The lists being drawn in the current press event (they nest): whether the press landed in each.
 		private static readonly List<bool> open = new List<bool>();
@@ -169,6 +176,7 @@ namespace PortMobile
 			harmony.Patch(AccessTools.Method(typeof(TooltipHandler), nameof(TooltipHandler.DoTooltipGUI)), prefix: new HarmonyMethod(typeof(Interface), nameof(BeforeTooltips)));
 			listTouch = Settings.Get("listTouch", 1) != 0;
 			searchOnlyFromTap = Settings.Get("searchFocusOnTap", 1) != 0;
+			Settings.Changed += ReloadFromSettings;
 			harmony.Patch(AccessTools.Method(typeof(GUI), "TextFieldImpl"), prefix: new HarmonyMethod(typeof(Interface), nameof(BeforeTextField)), postfix: new HarmonyMethod(typeof(Interface), nameof(AfterTextField)));
 		}
 

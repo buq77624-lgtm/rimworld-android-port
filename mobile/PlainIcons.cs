@@ -36,26 +36,39 @@ namespace PortMobile
 	internal static class PlainIcons
 	{
 		private const int ArmVendor = 0x13B5;
+		private static bool arm, enabled;
+		private static string gpuName = "?";
+		private static string settingMode = "auto";
+
+		internal static string AuditSummary()
+		{
+			return (enabled ? "ON" : "OFF") + " (setting=" + settingMode + ", GPU=" + gpuName + ")";
+		}
+
+		private static bool ComputeEnabled(string s)
+		{
+			settingMode = string.IsNullOrEmpty(s) ? "auto" : s;
+			return settingMode == "1" || (settingMode != "0" && arm);
+		}
+
+		private static void ReloadFromSettings()
+		{
+			enabled = ComputeEnabled(Settings.Get("plainIcons", "auto"));
+		}
 
 		public static void Start(Harmony harmony)
 		{
 			string setting = Settings.Get("plainIcons", "auto");
-			bool arm = false;
-			string gpu = "?";
 			try
 			{
 				arm = GpuInfo.VendorId == ArmVendor;
-				gpu = GpuInfo.DeviceName;
+				gpuName = GpuInfo.DeviceName;
 			}
 			catch (Exception)
 			{
 			}
-			bool on = setting == "1" || (setting != "0" && arm);
-			if (!on)
-			{
-				Console.WriteLine("[mobile] icons: drawn with their materials (" + gpu + (setting == "0" ? ", plainIcons=0" : "") + ")");
-				return;
-			}
+			enabled = ComputeEnabled(setting);
+			Settings.Changed += ReloadFromSettings;
 			try
 			{
 				harmony.Patch(AccessTools.Method(typeof(Widgets), nameof(Widgets.GetIconFor), new[] { typeof(ThingDef), typeof(Material).MakeByRefType(), typeof(ThingDef), typeof(ThingStyleDef), typeof(int?) }),
@@ -64,7 +77,9 @@ namespace PortMobile
 					postfix: new HarmonyMethod(typeof(PlainIcons), nameof(AfterThingIcon)));
 				harmony.Patch(AccessTools.Method(typeof(GenUI), nameof(GenUI.DrawTextureWithMaterial)), prefix: new HarmonyMethod(typeof(PlainIcons), nameof(InsteadOfMaterialDraw)));
 				harmony.Patch(AccessTools.Method(typeof(GenUI), nameof(GenUI.DrawTexturePartWithMaterial)), prefix: new HarmonyMethod(typeof(PlainIcons), nameof(InsteadOfMaterialPartDraw)));
-				Console.WriteLine("[mobile] icons: drawn as plain textures, without the interface materials (" + gpu + (arm ? ", an ARM GPU" : ", plainIcons=1") + ")");
+				Console.WriteLine(enabled
+					? "[mobile] icons: drawn as plain textures, without the interface materials (" + gpuName + (arm ? ", an ARM GPU" : ", plainIcons=1") + ")"
+					: "[mobile] icons: drawn with their materials (" + gpuName + (settingMode == "0" ? ", plainIcons=0" : "") + ")");
 			}
 			catch (Exception e)
 			{
@@ -75,19 +90,25 @@ namespace PortMobile
 		/// <summary>Postfix of Widgets.GetIconFor(ThingDef, out Material, ...): ThingIcon then tints the texture as it does when there is no material.</summary>
 		public static void AfterDefIcon(ref Material material)
 		{
-			material = null;
+			if (enabled)
+			{
+				material = null;
+			}
 		}
 
 		/// <summary>Postfix of Widgets.GetIconFor(Thing, ..., out Color, out Material): the colour it gives is the material's, which ThingIcon uses.</summary>
 		public static void AfterThingIcon(ref Material material)
 		{
-			material = null;
+			if (enabled)
+			{
+				material = null;
+			}
 		}
 
 		/// <summary>Prefix of GenUI.DrawTextureWithMaterial: with a material, the texture drawn plainly (texCoords as the game's own plain branch takes them).</summary>
 		public static bool InsteadOfMaterialDraw(Rect rect, Texture texture, Material material, Rect texCoords)
 		{
-			if (material == null)
+			if (!enabled || material == null)
 			{
 				return true;
 			}
@@ -98,7 +119,7 @@ namespace PortMobile
 		/// <summary>Prefix of GenUI.DrawTexturePartWithMaterial: the same, with the y flip its plain branch does.</summary>
 		public static bool InsteadOfMaterialPartDraw(Rect rect, Texture texture, Material material, Rect texCoords)
 		{
-			if (material == null)
+			if (!enabled || material == null)
 			{
 				return true;
 			}

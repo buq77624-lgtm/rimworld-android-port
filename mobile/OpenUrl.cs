@@ -201,15 +201,8 @@ namespace PortMobile
 			{
 				return false;
 			}
-			// Windows belong to the game's thread: a link opened on another, or with no Workshop to open, goes to the browser.
-			if (UnityData.IsInMainThread && WorkshopLoader.OpenItem(item, page))
-			{
-				Console.WriteLine("[mobile] link to Workshop item " + item + ", the Workshop window opened: " + link);
-			}
-			else
-			{
-				InPhoneApp(page);
-			}
+			// Steam Workshop downloader has been moved to the Launcher (:workshop service) so SteamKit2 stays out of the game process.
+			InPhoneApp(page);
 			return true;
 		}
 	}

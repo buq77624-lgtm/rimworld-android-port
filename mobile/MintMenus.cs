@@ -52,9 +52,9 @@ namespace PortMobile
 			{
 				var center = (Vector2)mousePos.GetValue(null);
 				var rect = (Rect)area.Invoke(null, new object[] { center });
-				// The main button bar (35) and a little room. The wheel's own check closes it when the mouse is more
+				// The main button bar (bottom bar height) and a little room. The wheel's own check closes it when the mouse is more
 				// than 50 from it: the mouse, at most at the screen's bottom, stays within that of the new bottom edge.
-				float limit = UI.screenHeight - 35f - 8f;
+				float limit = UI.screenHeight - HudScale.BottomBarHeight - 8f;
 				if (center.y + rect.height / 2f > limit && rect.height < limit)
 				{
 					center.y = limit - rect.height / 2f;

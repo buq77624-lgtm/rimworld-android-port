@@ -10,25 +10,26 @@ using Verse;
 namespace PortMobile
 {
 	/// <summary>
-	/// "Show TPS and FPS" on the interface page of the options, under the game's real-time clock.
-	///
-	/// The game has the two counter lines itself (DebugViewSettings.showTpsCounter / showFpsCounter, otherwise only
-	/// reached through the developer tools); it draws them in the stack at the bottom right with the clock, on the map
-	/// and on the world. Switched on here, they show what is measured over the last half second: the ticks that ran
-	/// against the target of the speed (60 a second times the speed factor), and the frames drawn. The game's own TPS line
-	/// is 1000 / its mean time per tick, capped at the target: what the processor could do if it only ticked, not what
-	/// runs between the frame rate limit and the tick caps of the performance setting. In brackets: the mean time per tick
-	/// and per frame, as the game gives them. A TPS clearly below the target is yellow.
-	///
-	/// Kept in mobile.txt as "showCounters=". Off, the counters are the game's again (for the developer tools).
+	/// Two independent in-game telemetry options (Options -> Interface, under real-time clock, and Launcher Advanced Settings):
+	///   1. "showCounters=" (default off): Restores RimWorld's bottom-right TPS & FPS readout ("显示 TPS 和 FPS"),
+	///      controlling DebugViewSettings.showTpsCounter / showFpsCounter and replacing them with half-second actual measurements.
+	///   2. "showMemOverlay=" (default on): Top-center compact translucent floating pill showing ONLY memory usage
+	///      (RSS + GPU VRAM usage/cap), visible on main menu, world map, and colony map without blocking touches.
 	/// </summary>
 	internal static class Counters
 	{
 		private static bool on = Settings.Get("showCounters", false);
+		private static bool memOverlay = Settings.Get("showMemOverlay", true);
 		private static bool rowInserted;
 		private static int lastFrame = -1, framesAtStart, ticksAtStart;
-		private static float sampleStart = -1f, tps, fps;
+		private static float sampleStart = -1f, lastMemAt = -10f, tps, fps;
 		private static bool measured;
+		private static long rssMb, vramUsedMb, vramBudgetMb, vramCapMb;
+		private static bool vramValid;
+		private static Texture2D pixelTex;
+
+		public static bool IsOn => on;
+		public static bool IsMemOverlayOn => memOverlay;
 
 		public static void Start(Harmony harmony)
 		{
@@ -42,7 +43,8 @@ namespace PortMobile
 				{
 					Show(true);
 				}
-				Console.WriteLine("[mobile] counters: option ready" + (on ? ", shown" : ""));
+				Settings.Changed += ReloadFromSettings;
+				Console.WriteLine("[mobile] counters: option ready (tps/fps=" + (on ? "on" : "off") + ", memOverlay=" + (memOverlay ? "on" : "off") + ")");
 			}
 			catch (Exception e)
 			{
@@ -58,11 +60,9 @@ namespace PortMobile
 			measured = false;
 		}
 
-		/// <summary>Transpiler of Dialog_Options.DoUIOptions: the row goes right after the real-time clock's (after Prefs.ShowRealtimeClock is set).</summary>
+		/// <summary>Transpiler of Dialog_Options.DoUIOptions: the rows go right after the real-time clock's (after Prefs.ShowRealtimeClock is set).</summary>
 		public static IEnumerable<CodeInstruction> RowAfterClock(IEnumerable<CodeInstruction> instructions)
 		{
-			// Harmony runs this again whenever the method is patched once more (by a mod, or InlineGuard's rebuilding): each
-			// run inserts the row into its own copy, and the last run says whether the row is there.
 			MethodInfo setClock = AccessTools.PropertySetter(typeof(Prefs), nameof(Prefs.ShowRealtimeClock));
 			bool inserted = false;
 			foreach (CodeInstruction instruction in instructions)
@@ -82,7 +82,6 @@ namespace PortMobile
 			}
 		}
 
-		// Whether the port's rows were drawn in this call of DoUIOptions, and whether a failure of the page was logged.
 		private static bool rowsDrawn, failureLogged;
 
 		public static void BeforeUIOptions()
@@ -90,13 +89,6 @@ namespace PortMobile
 			rowsDrawn = false;
 		}
 
-		/// <summary>
-		/// Finalizer of DoUIOptions: a page that a mod's patch makes throw part way still ends, with the port's rows. Each
-		/// frame the exception left the window and its scroll view open, and everything after the failing row was gone:
-		/// the camera hole, the input mode and the key wheel could not be switched (a tester, 2026-10-27, with an old copy
-		/// of Shella Backgrounds made for 1.6: "设置没有完全显示"). The game's rows after the failure stay missing, as on a
-		/// PC; the failure is logged once.
-		/// </summary>
 		public static Exception AfterUIOptions(Exception __exception, Listing_Standard listing)
 		{
 			if (__exception == null)
@@ -117,7 +109,6 @@ namespace PortMobile
 			return null;
 		}
 
-		/// <summary>Postfix of DoUIOptions: the row at the end of the page, where it could not go under the clock.</summary>
 		public static void RowAtEnd(Listing_Standard listing)
 		{
 			if (!rowInserted)
@@ -126,11 +117,31 @@ namespace PortMobile
 			}
 		}
 
+		private static void ReloadFromSettings()
+		{
+			bool nextOn = Settings.Get("showCounters", false);
+			if (nextOn != on)
+			{
+				on = nextOn;
+				Show(on);
+			}
+			bool nextMem = Settings.Get("showMemOverlay", true);
+			if (nextMem != memOverlay)
+			{
+				memOverlay = nextMem;
+				if (memOverlay)
+				{
+					lastMemAt = -10f;
+				}
+			}
+		}
+
 		public static void OptionRow(Listing_Standard listing)
 		{
 			rowsDrawn = true;
 			try
 			{
+				Settings.PollExternalChanges(true);
 				bool check = on;
 				listing.CheckboxLabeled(Texts.Chinese ? "显示 TPS 和 FPS" : "Show TPS and FPS", ref check, Texts.Chinese
 					? "在右下角的时间信息里（实时时钟下方）显示：TPS（实际每秒 tick 数 / 当前速度的目标，括号里是平均每 tick 耗时）和 FPS（实际每秒帧数，括号里是平均每帧耗时）。TPS 明显低于目标时显示为黄色。"
@@ -141,12 +152,31 @@ namespace PortMobile
 					Settings.Set("showCounters", on ? "1" : "0");
 					Show(on);
 				}
+
+				bool memCheck = memOverlay;
+				listing.CheckboxLabeled(Texts.Chinese ? "显示内存占用悬浮窗 (RSS / VRAM)" : "Show memory overlay (RSS / VRAM)", ref memCheck, Texts.Chinese
+					? "在屏幕顶部居中显示紧凑的半透明内存悬浮窗（不挡触控），仅显示实时进程内存（RSS）与 GPU 显存占用/上限（VRAM），方便监控多模组内存压力。"
+					: "Shows a compact translucent floating pill at the top center (non-blocking) displaying live process RAM (RSS) and GPU VRAM usage/cap only.", 30f, 0.6f);
+				if (memCheck != memOverlay)
+				{
+					memOverlay = memCheck;
+					Settings.Set("showMemOverlay", memOverlay ? "1" : "0");
+					if (memOverlay)
+					{
+						lastMemAt = -10f;
+					}
+				}
+
 				// Touch, or the game's mouse and keyboard handling.
 				InputMode.OptionRow(listing);
 				// The key wheel's switch, in the same place, and the mouse buttons' after it.
 				KeyWheel.OptionRow(listing);
 				MouseButtons.OptionRow(listing);
-				// The interface as on a PC; while it is on, the rows of what it leaves out are not shown.
+				// Dedicated HUD scale & virtual key layout studio.
+				if (listing.ButtonTextLabeledPct(Texts.Chinese ? "布局与界面调控中心" : "Layout & HUD Studio", Texts.Chinese ? "打开调控界面..." : "Open Studio...", 0.6f, TextAnchor.MiddleLeft))
+				{
+					HudEditor.Open(0, closeOptions: true);
+				}
 				Compat.OptionRow(listing);
 				if (!Compat.On)
 				{
@@ -155,8 +185,7 @@ namespace PortMobile
 					// The size of the selection's commands.
 					GizmoFit.OptionRows(listing);
 				}
-				// Whether the main menu tells of Workshop mods with a newer version.
-				UpdateNotice.OptionRow(listing);
+				// Steam Workshop moved to Launcher (:workshop service).
 			}
 			catch (Exception e)
 			{
@@ -164,7 +193,22 @@ namespace PortMobile
 			}
 		}
 
-		/// <summary>Once a frame: ticks and frames counted over half a second.</summary>
+		private static Texture2D PixelTex
+		{
+			get
+			{
+				if (pixelTex == null)
+				{
+					pixelTex = new Texture2D(1, 1, TextureFormat.RGBA32, false);
+					pixelTex.hideFlags = HideFlags.HideAndDontSave;
+					pixelTex.SetPixel(0, 0, Color.white);
+					pixelTex.Apply();
+				}
+				return pixelTex;
+			}
+		}
+
+		/// <summary>Once a frame: ticks and frames counted over half a second (for bottom-right TPS/FPS).</summary>
 		private static void Measure()
 		{
 			int frame = Time.frameCount;
@@ -173,14 +217,19 @@ namespace PortMobile
 				return;
 			}
 			lastFrame = frame;
+			TickManager tickManager = Find.TickManager;
+			if (tickManager == null)
+			{
+				return;
+			}
 			float now = Time.realtimeSinceStartup;
-			int ticks = Find.TickManager.TicksGame;
-			// Not drawn for a while (another screen, a load) or another game: start over.
+			int ticks = tickManager.TicksGame;
 			if (sampleStart < 0f || now - sampleStart > 3f || ticks < ticksAtStart)
 			{
 				sampleStart = now;
 				ticksAtStart = ticks;
 				framesAtStart = frame;
+				measured = false;
 				return;
 			}
 			float span = now - sampleStart;
@@ -195,7 +244,106 @@ namespace PortMobile
 			}
 		}
 
-		/// <summary>Prefix of GlobalControlsUtility.DrawTpsCounter (the same place and look as the game's line).</summary>
+		private static void SampleMemoryIfDue()
+		{
+			float now = Time.realtimeSinceStartup;
+			if (now - lastMemAt >= 1f || rssMb <= 0)
+			{
+				lastMemAt = now;
+				long kb = MemTrim.StatusKb("VmRSS:");
+				if (kb > 0)
+				{
+					rssMb = kb >> 10;
+				}
+				vramValid = VramBudget.TrySampleLive(out vramUsedMb, out vramBudgetMb, out vramCapMb);
+			}
+		}
+
+		/// <summary>Top-center memory-only floating pill (RSS + VRAM) drawn on Repaint only (never intercepts touches).</summary>
+		public static void OnGui()
+		{
+			if (!memOverlay || Event.current == null || Event.current.type != EventType.Repaint)
+			{
+				return;
+			}
+			try
+			{
+				SampleMemoryIfDue();
+				string text;
+				if (rssMb > 0 && vramValid && vramUsedMb > 0)
+				{
+					string vramLabel = vramCapMb > 0
+						? (vramUsedMb + "/" + vramCapMb + "M")
+						: (vramUsedMb + "M/" + (Texts.Chinese ? "不限" : "Unl"));
+					text = "RSS " + rssMb + "M  |  VRAM " + vramLabel;
+				}
+				else if (rssMb > 0)
+				{
+					text = "RSS " + rssMb + "M";
+				}
+				else if (vramValid && vramUsedMb > 0)
+				{
+					string vramLabel = vramCapMb > 0
+						? (vramUsedMb + "/" + vramCapMb + "M")
+						: (vramUsedMb + "M/" + (Texts.Chinese ? "不限" : "Unl"));
+					text = "VRAM " + vramLabel;
+				}
+				else
+				{
+					return;
+				}
+
+				Color textColor = Color.white;
+				if (vramValid && ((vramCapMb > 0 && vramUsedMb >= vramCapMb * 85 / 100)
+					|| (vramCapMb <= 0 && vramUsedMb >= 5200)))
+				{
+					textColor = (vramCapMb <= 0 && vramUsedMb >= 5600)
+						? new Color(1f, 0.48f, 0.44f)
+						: new Color(1f, 0.85f, 0.4f);
+				}
+
+				GameFont oldFont = Text.Font;
+				TextAnchor oldAnchor = Text.Anchor;
+				Color oldColor = GUI.color;
+				Matrix4x4 oldMatrix = GUI.matrix;
+				try
+				{
+					// Respect RimWorld's UI scale (Prefs.UIScale) so the pill stays crisp and readable on high-DPI phones & tablets.
+					float uiScale = Prefs.UIScale > 0.25f ? Prefs.UIScale : 1f;
+					GUI.matrix = Matrix4x4.TRS(Vector3.zero, Quaternion.identity, new Vector3(uiScale, uiScale, 1f));
+					Text.Font = GameFont.Small;
+					float padX = 26f;
+					float w = Mathf.Clamp(Text.CalcSize(text).x + padX, 160f, Mathf.Max(200f, UI.screenWidth - 32f));
+					float h = 28f;
+					float x = Mathf.Round((UI.screenWidth - w) * 0.5f);
+					float y = 4f;
+					var bgRect = new Rect(x, y, w, h);
+					Texture2D px = PixelTex;
+					GUI.color = new Color(0.05f, 0.07f, 0.11f, 0.84f);
+					GUI.DrawTexture(bgRect, px);
+					GUI.color = new Color(1f, 1f, 1f, 0.24f);
+					GUI.DrawTexture(new Rect(x, y, w, 1f), px);
+					GUI.DrawTexture(new Rect(x, y + h - 1f, w, 1f), px);
+					GUI.DrawTexture(new Rect(x, y, 1f, h), px);
+					GUI.DrawTexture(new Rect(x + w - 1f, y, 1f, h), px);
+					GUI.color = textColor;
+					Text.Anchor = TextAnchor.MiddleCenter;
+					Widgets.Label(bgRect, text);
+				}
+				finally
+				{
+					GUI.matrix = oldMatrix;
+					GUI.color = oldColor;
+					Text.Anchor = oldAnchor;
+					Text.Font = oldFont;
+				}
+			}
+			catch (Exception)
+			{
+			}
+		}
+
+		/// <summary>Prefix of GlobalControlsUtility.DrawTpsCounter.</summary>
 		public static bool DrawTps(float leftX, float width, ref float curBaseY)
 		{
 			if (!on || Find.TickManager == null)

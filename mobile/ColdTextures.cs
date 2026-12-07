@@ -47,9 +47,20 @@ namespace PortMobile
 		private static string slowestName = "";
 		[ThreadStatic] private static long ensureStarted;
 
+		internal static string AuditSummary()
+		{
+			return ready ? (minutes > 0 ? ("ON (" + minutes + "min)") : "OFF (0)") : "UNAVAILABLE";
+		}
+
+		private static void ReloadFromSettings()
+		{
+			minutes = Settings.Get("coldTextureMinutes", 10);
+		}
+
 		public static void Start(Harmony harmony)
 		{
 			minutes = Settings.Get("coldTextureMinutes", 10);
+			Settings.Changed += ReloadFromSettings;
 			try
 			{
 				Assembly waylith = typeof(Texture).Assembly;

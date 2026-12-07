@@ -58,13 +58,22 @@ namespace PortMobile
 		private static int probeNext;
 		private static readonly Stopwatch sinceLoad = new Stopwatch();
 
+		internal static string AuditSummary()
+		{
+			return (enabled ? "ON" : "OFF") + " (swapLimit=" + (swapLimitKb >> 10) + "MB)";
+		}
+
+		private static void ReloadFromSettings()
+		{
+			enabled = Settings.Get("trimAfterLoad", 1) != 0;
+			trimFrames = Settings.Get("trimFrames", 3);
+			swapLimitKb = Settings.Get("trimSwapLimit", 512) * 1024L;
+		}
+
 		public static void Start(Harmony harmony)
 		{
 			enabled = Settings.Get("trimAfterLoad", 1) != 0;
-			if (!enabled)
-			{
-				return;
-			}
+			Settings.Changed += ReloadFromSettings;
 			harmony.Patch(AccessTools.Method(typeof(Game), nameof(Game.FinalizeInit)), postfix: new HarmonyMethod(typeof(MemTrim), nameof(AfterGameInit)));
 			// The defs loaded again without a restart (another language chosen): the same leftovers as after the start.
 			harmony.Patch(AccessTools.Method(typeof(PlayDataLoader), nameof(PlayDataLoader.LoadAllPlayData)), postfix: new HarmonyMethod(typeof(MemTrim), nameof(AfterPlayDataLoaded)));
@@ -80,6 +89,10 @@ namespace PortMobile
 		/// <summary>Postfix of Game.FinalizeInit: the map is there; the rest of the load's work is queued behind it.</summary>
 		public static void AfterGameInit()
 		{
+			if (!enabled)
+			{
+				return;
+			}
 			loaded = "the game was loaded";
 			framesAfterLoad = 0;
 		}
@@ -96,6 +109,10 @@ namespace PortMobile
 
 		public static void AfterPlayDataLoaded()
 		{
+			if (!enabled)
+			{
+				return;
+			}
 			loaded = "the game's data was loaded again";
 			framesAfterLoad = 0;
 		}
@@ -112,7 +129,7 @@ namespace PortMobile
 		/// <summary>Once a frame (the interface's postfix).</summary>
 		public static void OnFrame()
 		{
-			if (loaded != null && !LongEventHandler.AnyEventNowOrWaiting && ++framesAfterLoad >= trimFrames)
+			if (enabled && loaded != null && !LongEventHandler.AnyEventNowOrWaiting && ++framesAfterLoad >= trimFrames)
 			{
 				string after = loaded;
 				loaded = null;
@@ -137,7 +154,7 @@ namespace PortMobile
 		}
 
 		/// <summary>A size line of /proc/self/status ("VmRSS:", "VmSwap:") in kB.</summary>
-		private static long StatusKb(string key)
+		internal static long StatusKb(string key)
 		{
 			try
 			{

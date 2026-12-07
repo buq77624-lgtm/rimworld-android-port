@@ -451,20 +451,14 @@ namespace PortMobile
 			{
 				new FloatMenuOption(Say("从压缩包导入（.zip，可以多选）", "From archives (.zip, several at once)"), delegate { Pick(false); }),
 				new FloatMenuOption(Say("从文件夹导入", "From a folder"), delegate { Pick(true); }),
-				new FloatMenuOption(Say("从 Steam 创意工坊下载", "From the Steam Workshop"), WorkshopLoader.Open),
-				new FloatMenuOption(Say("怎么把mod放到手机上？", "How do mods get onto the phone?"), delegate
+				new FloatMenuOption(Say("怎么下载或导入 mod？", "How do mods get onto the phone?"), delegate
 				{
 					Find.WindowStack.Add(new Dialog_MessageBox(Say(
-						"电脑上订阅的mod在 Steam 的 steamapps/workshop/content/294100 里，每个mod一个文件夹（里面有 About 文件夹）。\n\n"
-						+ "把要用的mod文件夹原样拷到手机上（比如“下载”里），或者先打成 zip 再拷，然后回到这里导入：\n"
-						+ "• 选 zip：一个 zip 里可以是一个mod，也可以是好几个mod的文件夹。\n"
-						+ "• 选文件夹：可以选一个mod的文件夹，也可以选装着好几个mod的文件夹。\n\n"
-						+ "导入时会自动把mod的程序集处理成手机能用的（电脑上的文件不用改）。导入的mod出现在左边“禁用”一栏，启用后点“保存并应用”。已经有的mod再导入一次就是更新。",
-						"Mods subscribed on the PC are in Steam's steamapps/workshop/content/294100, one folder per mod (with an About folder inside).\n\n"
-						+ "Copy the folders of the mods you want to the phone as they are (to Downloads, for one), or zipped, then import them here:\n"
-						+ "• Archives: a zip may hold one mod or the folders of several.\n"
-						+ "• A folder: one mod's folder, or a folder that holds several mods.\n\n"
-						+ "The import prepares a mod's assemblies for the phone by itself (the PC's files need no change). Imported mods show up in the list of disabled mods. Importing a mod that is there already updates it.")));
+						"Steam 创意工坊下载已迁至独立启动器的「工坊下载」页（支持后台下载、扫码/账密登录、合集与依赖解析，并在下载后自动完成预编译）。\n\n"
+						+ "如果从电脑直接复制 mod：在 Steam 的 steamapps/workshop/content/294100 里每个文件夹是一个 mod（里面有 About 文件夹）。\n"
+						+ "可拷到手机后在启动器「模组管理」或本界面导入（.zip 或文件夹），导入时会自动处理程序集。",
+						"Steam Workshop downloads have moved to the Launcher's \"Workshop\" tab (supports background download, collection dependency resolution, and automatic offline ModPrep).\n\n"
+						+ "To copy mods from PC manually, take folders from steamapps/workshop/content/294100 (or zips containing them) and import them in the Launcher or here.")));
 				})
 			};
 			Find.WindowStack.Add(new FloatMenu(options));
@@ -991,9 +985,7 @@ namespace PortMobile
 			{
 				return;
 			}
-			// The main menu's update notice no longer names a mod deleted here, or installed anew (its .workshop is another
-			// one, or there is none).
-			UpdateNotice.ModsChanged();
+			// Steam Workshop update notices are handled in the Launcher's :workshop service.
 			try
 			{
 				ModLister.RebuildModList();

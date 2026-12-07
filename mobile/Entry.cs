@@ -20,7 +20,7 @@ namespace PortMobile
 			{
 				MemTrim.AfterReturnToMenu();
 				UnreadableMods.Tell();
-				UpdateNotice.AtMainMenu();
+				// Steam Workshop moved to Launcher (:workshop service).
 				return;
 			}
 			started = true;
@@ -69,6 +69,7 @@ namespace PortMobile
 			{
 				Console.WriteLine("[mobile] " + Compat.Describe());
 			}
+			VramBudget.Start(harmony);
 			ColdTextures.Start(harmony);
 			AtlasSeams.Start(harmony);
 			PlainIcons.Start(harmony);
@@ -82,7 +83,7 @@ namespace PortMobile
 			MultiplayerFiles.Start(harmony);
 			VideoUrls.Start(harmony);
 			OpenUrl.Start(harmony);
-			UpdateNotice.Start(harmony);
+			// UpdateNotice disabled in-game; Steam Workshop now runs in Launcher (:workshop service).
 			Screenshots.Start(harmony);
 			AndroidVideo.Start(harmony);
 			SaveImport.Start(harmony);
@@ -94,7 +95,12 @@ namespace PortMobile
 			InlineGuard.EndOfStart();
 			UnreadableMods.Tell();
 			VersionNotice.Tell();
-			UpdateNotice.AtMainMenu();
+			Settings.Changed += OnSettingsChangedAudit;
+		}
+
+		private static void OnSettingsChangedAudit()
+		{
+			WriteEngineAudit("hot-reload");
 		}
 
 		private static bool menuTimed;
@@ -408,7 +414,9 @@ namespace PortMobile
 			// The mouse buttons first: the wheel lays its keys round them.
 			MouseButtons.OnGui();
 			KeyWheel.OnGui();
+			HudEditor.OnGui();
 			TypingBar.OnGui();
+			Counters.OnGui();
 			if (!menuTimed && Verse.Current.ProgramState == Verse.ProgramState.Entry && !Verse.LongEventHandler.AnyEventNowOrWaiting)
 			{
 				// Once: how long the start took, for comparing builds and settings.
@@ -440,6 +448,11 @@ namespace PortMobile
 				MemTrim.AtMainMenu();
 				PortHooks.JitProfile.AtMainMenu();
 				PortHooks.InlineWatch.Report("main menu", Harmony.GetAllPatchedMethods());
+				if (AtlasCheck.HasTextureIssues)
+				{
+					Console.WriteLine("[mobile] texture health: " + AtlasCheck.TextureHealthSummary());
+				}
+				WriteEngineAudit("main-menu");
 			}
 			frames++;
 			if (menuTimed)
@@ -448,10 +461,118 @@ namespace PortMobile
 			}
 			MemTrim.OnFrame();
 			ColdTextures.OnFrame();
-			UpdateNotice.OnFrame();
 			if (frames == 1 || frames == 600)
 			{
 				Console.WriteLine("[mobile] UIRootOnGUI postfix ran (" + frames + ")");
+			}
+		}
+
+		private static string EnvVal(string name, string fallbackNote)
+		{
+			string v = Environment.GetEnvironmentVariable(name);
+			return string.IsNullOrEmpty(v) ? ("(未显式覆盖 -> " + fallbackNote + ")") : v;
+		}
+
+		private static void WriteEngineAudit(string trigger)
+		{
+			try
+			{
+				string logsDir = System.IO.Path.GetFullPath(System.IO.Path.Combine(AppContext.BaseDirectory, "..", "logs"));
+				System.IO.Directory.CreateDirectory(logsDir);
+				string outFile = System.IO.Path.Combine(logsDir, "engine_audit.txt");
+
+				string gpuName = "?";
+				uint vendorId = 0;
+				try
+				{
+					gpuName = Waylith.Graphics.GpuInfo.DeviceName ?? "?";
+					vendorId = (uint)Waylith.Graphics.GpuInfo.VendorId;
+				}
+				catch (Exception)
+				{
+				}
+
+				string astcNote;
+				if (PortHooks.Astc.On)
+				{
+					astcNote = "ON (ASTC 4x4 硬件压缩已激活; quality=" + Settings.Get("astcQuality", "10")
+						+ ", threads=" + Settings.Get("astcThreads", "auto")
+						+ ", cacheMB=" + Settings.Get("astcCacheMB", "auto") + ")";
+				}
+				else if (Settings.Get("astc", "1") == "0")
+				{
+					astcNote = "OFF (mobile.txt 设置 astc=0)";
+				}
+				else if (vendorId == 0x5143 || gpuName.IndexOf("Adreno", StringComparison.OrdinalIgnoreCase) >= 0)
+				{
+					astcNote = "Adreno GPU 原生支持 BC 纹理，无需 ASTC 转码 (astcQuality/astcThreads 不适用)";
+				}
+				else
+				{
+					astcNote = "OFF (当前 GPU 不支持或驱动限制，保留 RGBA)";
+				}
+
+				string mcjPath = System.IO.Path.GetFullPath(System.IO.Path.Combine(AppContext.BaseDirectory, "..", "jit", "startup.mcj"));
+				string mcjState = Settings.Get("multicoreJit", "0") == "1"
+					? ("ON (" + (System.IO.File.Exists(mcjPath) ? ((new System.IO.FileInfo(mcjPath).Length >> 10) + " KB") : "首次记录中") + ")")
+					: "OFF";
+
+				string vramNote = VramBudget.AuditSummary();
+
+				long rssMb = MemTrim.StatusKb("VmRSS:") >> 10;
+				var sb = new System.Text.StringBuilder();
+				sb.AppendLine("=== Port17 引擎参数生效自检报告 ===");
+				sb.AppendLine("采样时间: " + DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + " | 触发: " + trigger + " | PID: " + Environment.ProcessId + " | 实时 RSS: " + rssMb + " MB");
+				sb.AppendLine();
+				sb.AppendLine("[1] CoreCLR 运行时与 JIT (启动期锁定)");
+				sb.AppendLine("  DOTNET_TieredPGO           = " + EnvVal("DOTNET_TieredPGO", "CoreCLR 默认开启 (1)"));
+				sb.AppendLine("  DOTNET_TC_QuickJitForLoops = " + EnvVal("DOTNET_TC_QuickJitForLoops", "CoreCLR 默认开启 (1)"));
+				sb.AppendLine("  DOTNET_GCConserveMemory    = " + EnvVal("DOTNET_GCConserveMemory", "host.c 自动(<10G默认/≥10G设0)"));
+				sb.AppendLine("  DOTNET_GCgen0size          = " + EnvVal("DOTNET_GCgen0size", "0x2000000 (32M)"));
+				sb.AppendLine("  DOTNET_PerfMapEnabled      = " + EnvVal("DOTNET_PerfMapEnabled", "0 (关闭)"));
+				sb.AppendLine("  multicoreJit (startup.mcj) = " + mcjState);
+				sb.AppendLine("  inlineWatch (Harmony监测)  = " + (Settings.Get("inlineWatch", "0") == "1" ? "ON (已写启动日志)" : "OFF"));
+				sb.AppendLine();
+				sb.AppendLine("[2] GPU 与贴图引擎");
+				sb.AppendLine("  GPU 设备                   = " + gpuName + " (0x" + vendorId.ToString("X4") + ")");
+				sb.AppendLine("  VRAM 显存预算上限          = " + vramNote);
+				sb.AppendLine("  ASTC 硬件贴图编码          = " + astcNote);
+				sb.AppendLine("  plainIcons 列表简化图标    = " + PlainIcons.AuditSummary());
+				sb.AppendLine("  atlasSeams 接缝防渗色      = " + (AtlasSeams.Enabled ? "ON" : "OFF"));
+				sb.AppendLine("  winterShadow 雪地阴影      = " + (WinterShadow.Enabled ? "ON" : "OFF"));
+				sb.AppendLine("  AtlasCheck 图集保护与校验  = " + AtlasCheck.AuditSummary());
+				sb.AppendLine("  贴图异常监测 (叉叉/遮罩)   = " + AtlasCheck.TextureHealthSummary());
+				sb.AppendLine();
+				sb.AppendLine("[3] 帧率、CPU 亲和与内存裁剪 (热更新生效)");
+				sb.AppendLine("  FrameRate (目标帧率/策略)  = " + FrameRate.Describe());
+				sb.AppendLine("  Sched (CPU亲和与ADPF状态)  = " + Sched.Describe());
+				sb.AppendLine("  showCounters 右下角TPS/FPS = " + (Counters.IsOn ? "ON (实时时钟下方)" : "OFF"));
+				sb.AppendLine("  showMemOverlay 内存悬浮窗  = " + (Counters.IsMemOverlayOn ? "ON (顶部居中 RSS/VRAM)" : "OFF"));
+				sb.AppendLine("  trimAfterLoad 内存裁剪     = " + MemTrim.AuditSummary());
+				sb.AppendLine("  coldTextureMinutes 冷卸载  = " + ColdTextures.AuditSummary());
+				sb.AppendLine("  keepTemporaries 临时池上限 = " + (Temporaries.KeepLimit > 0 ? Temporaries.KeepLimit.ToString() : "0 (不限)"));
+				sb.AppendLine("  keepAlive 后台前台保活     = " + (Settings.Get("keepAlive", true) ? "ON" : "OFF"));
+				sb.AppendLine("  workshopUpdates 工坊更新   = " + (Settings.Get("workshopUpdates", true) ? "ON (由启动器 :workshop 每日检查)" : "OFF"));
+				sb.AppendLine();
+				sb.AppendLine("[4] 触控、输入与 HUD 布局");
+				sb.AppendLine("  compatMode 兼容模式        = " + (Compat.On ? "ON (启动锁定)" : "OFF"));
+				sb.AppendLine("  avoidCutout 挖孔避让       = " + (Compat.On ? "随兼容模式停用" : (Cutout.Enabled ? "ON" : "OFF")));
+				sb.AppendLine("  GizmoFit 指令栏尺寸        = " + GizmoFit.AuditSummary());
+				sb.AppendLine("  inputMode 输入设备模式     = " + InputMode.AuditSummary());
+				sb.AppendLine("  tapAssist 容错热区         = " + (TapAssist.Enabled ? "ON" : "OFF") + " (Ready=" + TapAssist.Ready + ")");
+				sb.AppendLine("  tapSteady 防手抖           = " + (Touch.SteadyEnabled ? "ON" : "OFF"));
+				sb.AppendLine("  listTouch 列表惯性滑动     = " + (Interface.ListTouch ? "ON" : "OFF"));
+				sb.AppendLine("  searchFocusOnTap 软键盘    = " + (Interface.SearchOnlyFromTap ? "ON (仅点搜索栏)" : "OFF"));
+				sb.AppendLine("  worldConfirm 大地图确认    = " + (WorldConfirm.Enabled ? "ON" : "OFF"));
+				sb.AppendLine("  HudScale 独立缩放          = " + (HudScale.Active ? ("ON (rightLink=" + HudScale.RightHudLink + ", backing=" + HudScale.RightHudBacking + ")") : "OFF (compatMode)"));
+				sb.AppendLine("  KeyWheel 虚拟按键栏        = " + (KeyWheel.Enabled ? ("ON (mode=" + KeyWheel.Mode + ")") : "OFF"));
+				sb.AppendLine("  MouseButtons 虚拟鼠标键    = " + (MouseButtons.Enabled ? "ON" : "OFF"));
+				sb.AppendLine("  squadTaps 编组点触         = " + (Squad.Enabled ? "ON" : "OFF"));
+				System.IO.File.WriteAllText(outFile, sb.ToString(), new System.Text.UTF8Encoding(false));
+			}
+			catch (Exception e)
+			{
+				Console.WriteLine("[mobile] engine audit write failed: " + e.Message);
 			}
 		}
 	}

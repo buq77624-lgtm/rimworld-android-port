@@ -18,10 +18,14 @@ namespace PortMobile
 	/// </summary>
 	internal static class WinterShadow
 	{
+		private static bool keep = Settings.Get("winterShadow", true);
+		private static bool test = Settings.Get("winterShadowTest", false);
+
+		internal static bool Enabled => keep;
+
 		public static void Start(Harmony harmony)
 		{
-			bool keep = Settings.Get("winterShadow", true);
-			bool test = Settings.Get("winterShadowTest", false);
+			Settings.Changed += ReloadFromSettings;
 			try
 			{
 				MethodInfo alpha = AccessTools.Method(typeof(GenUI), nameof(GenUI.BackgroundDarkAlphaForText));
@@ -30,14 +34,13 @@ namespace PortMobile
 					Console.WriteLine("[mobile] winter shadow: not as expected; left as it is");
 					return;
 				}
+				harmony.Patch(alpha, postfix: new HarmonyMethod(typeof(WinterShadow), nameof(Apply)));
 				if (test)
 				{
-					harmony.Patch(alpha, postfix: new HarmonyMethod(typeof(WinterShadow), nameof(AsOnSnow)));
 					Console.WriteLine("[mobile] winter shadow: drawn as on a snowy map (winterShadowTest=1)");
 				}
 				else if (!keep)
 				{
-					harmony.Patch(alpha, postfix: new HarmonyMethod(typeof(WinterShadow), nameof(None)));
 					Console.WriteLine("[mobile] winter shadow: not drawn (winterShadow=0)");
 				}
 			}
@@ -47,16 +50,21 @@ namespace PortMobile
 			}
 		}
 
-		public static void None(ref float __result)
+		private static void ReloadFromSettings()
 		{
-			__result = 0f;
+			keep = Settings.Get("winterShadow", true);
+			test = Settings.Get("winterShadowTest", false);
 		}
 
-		public static void AsOnSnow(ref float __result)
+		public static void Apply(ref float __result)
 		{
-			if (Find.CurrentMap != null)
+			if (test && Find.CurrentMap != null)
 			{
 				__result = 0.41f;
+			}
+			else if (!keep)
+			{
+				__result = 0f;
 			}
 		}
 	}

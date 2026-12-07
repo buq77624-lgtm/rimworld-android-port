@@ -84,8 +84,18 @@ namespace PortMobile
 		/// <summary>A 右键 is there to switch the right button on and off: these buttons, or the key wheel's own 左键 or 右键.</summary>
 		private static bool RightKept => Enabled || KeyWheel.Enabled && KeyWheel.HasMouseKeys;
 
+		private static void ReloadFromSettings()
+		{
+			bool next = Settings.Get("mouseButtons", true);
+			if (enabled != next)
+			{
+				enabled = next;
+			}
+		}
+
 		public static void Start()
 		{
+			Settings.Changed += ReloadFromSettings;
 			enabled = Settings.Get("mouseButtons", true);
 			for (int i = 0; i < places.Length; i++)
 			{
@@ -333,7 +343,7 @@ namespace PortMobile
 		/// <summary>From the end of the play screen's interface (Entry), every frame, before the key wheel lays its keys round them: the buttons' windows.</summary>
 		public static void OnGui()
 		{
-			if (!Enabled || Current.ProgramState != ProgramState.Playing || Current.Game == null || Find.UIRoot == null || LongEventHandler.ShouldWaitForEvent)
+			if (!Enabled || (KeyWheel.Enabled && KeyWheel.HandlesMouseButtons) || Current.ProgramState != ProgramState.Playing || Current.Game == null || Find.UIRoot == null || LongEventHandler.ShouldWaitForEvent)
 			{
 				return;
 			}

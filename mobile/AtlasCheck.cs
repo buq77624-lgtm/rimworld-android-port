@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Threading.Tasks;
 using Brutal.VulkanApi;
@@ -76,10 +77,118 @@ namespace PortMobile
 		}
 
 		private static bool? verify;
+		private static readonly object diagLock = new object();
+		private static int lastCheckedPages, lastSkippedPages, lastRepairedLevels, lastMissingCount;
+		private static int badMatHits, maskMismatchHits;
+		private static readonly List<string> badMatSamples = new List<string>();
+		private static readonly HashSet<string> badMatSeen = new HashSet<string>();
+		private static readonly List<string> maskMismatchSamples = new List<string>();
+		private static readonly HashSet<string> maskMismatchSeen = new HashSet<string>();
+
+		internal static bool HasTextureIssues
+		{
+			get { lock (diagLock) return badMatHits > 0 || maskMismatchHits > 0; }
+		}
+
+		internal static string AuditSummary()
+		{
+			string checkOn = Settings.Get("atlasCheck", 1) != 0 ? "ON" : "OFF";
+			string verifyCfg = Settings.Get("atlasVerify", "auto");
+			string atlasCpu = Settings.Get("atlasCpuEncode", "auto");
+			string texBuild = Settings.Get("gpuTextureBuild", "auto");
+			return "check=" + checkOn
+				+ ", verify=" + verifyCfg + "(" + (verify ?? false) + ")"
+				+ ", atlasCpu=" + atlasCpu
+				+ ", texBuild=" + texBuild
+				+ "; checked=" + lastCheckedPages
+				+ ", cachedWhole=" + lastSkippedPages
+				+ ", repaired=" + lastRepairedLevels
+				+ ", missingTiles=" + lastMissingCount;
+		}
+
+		internal static string TextureHealthSummary()
+		{
+			lock (diagLock)
+			{
+				if (badMatHits == 0 && maskMismatchHits == 0)
+				{
+					return "正常 (BadMat=0, 遮罩尺寸错位=0)";
+				}
+				var parts = new List<string>();
+				if (badMatHits > 0)
+				{
+					parts.Add("BadMat=" + badMatHits + " [" + string.Join("; ", badMatSamples) + "]");
+				}
+				if (maskMismatchHits > 0)
+				{
+					parts.Add("遮罩错位=" + maskMismatchHits + " [" + string.Join("; ", maskMismatchSamples) + "]");
+				}
+				return string.Join(" | ", parts);
+			}
+		}
+
+		/// <summary>Lightweight postfix on MaterialPool.MatFrom(MaterialRequest) to catch missing/BadTex and diffuse-mask mismatches.</summary>
+		public static void AfterMatFrom(MaterialRequest req, UnityEngine.Material __result)
+		{
+			try
+			{
+				bool isBad = (req.needsMainTex && req.mainTex == null) || req.mainTex == BaseContent.BadTex || (__result == BaseContent.BadMat && req.needsMainTex);
+				bool isMaskMismatch = req.mainTex != null && req.maskTex != null && (req.mainTex.width != req.maskTex.width || req.mainTex.height != req.maskTex.height);
+				if (!isBad && !isMaskMismatch)
+				{
+					return;
+				}
+				lock (diagLock)
+				{
+					if (isBad)
+					{
+						badMatHits++;
+						if (badMatSamples.Count < 16)
+						{
+							string tag = (req.mainTex != null && !string.IsNullOrEmpty(req.mainTex.name))
+								? req.mainTex.name
+								: (req.shader != null && !string.IsNullOrEmpty(req.shader.name) ? ("shader:" + req.shader.name) : "null");
+							if (badMatSeen.Add(tag))
+							{
+								badMatSamples.Add(tag);
+							}
+						}
+					}
+					if (isMaskMismatch)
+					{
+						maskMismatchHits++;
+						if (maskMismatchSamples.Count < 16)
+						{
+							string tag = (req.mainTex.name ?? "?") + "(" + req.mainTex.width + "x" + req.mainTex.height + ")!="
+								+ (req.maskTex.name ?? "?") + "(" + req.maskTex.width + "x" + req.maskTex.height + ")";
+							if (maskMismatchSeen.Add(tag))
+							{
+								maskMismatchSamples.Add(tag);
+							}
+						}
+					}
+				}
+			}
+			catch (Exception)
+			{
+			}
+		}
 
 		/// <summary>From Entry, once the atlases are baked: the check now, and again after every bake and every loaded game where pages are compared with their files.</summary>
 		public static void Start(Harmony harmony)
 		{
+			try
+			{
+				MethodInfo matFrom = AccessTools.Method(typeof(MaterialPool), nameof(MaterialPool.MatFrom), new[] { typeof(MaterialRequest) });
+				if (matFrom != null)
+				{
+					harmony.Patch(matFrom, postfix: new HarmonyMethod(typeof(AtlasCheck), nameof(AfterMatFrom)));
+				}
+			}
+			catch (Exception e)
+			{
+				Console.WriteLine("[mobile] texture monitor: not patched: " + e.Message);
+			}
 			if (Settings.Get("atlasCheck", 1) == 0)
 			{
 				return;
@@ -165,6 +274,9 @@ namespace PortMobile
 				{
 					File.AppendAllLines(list, added);
 				}
+				lastCheckedPages = pages;
+				lastSkippedPages = skipped;
+				lastRepairedLevels += repaired;
 				if (pages > 0 || compared > 0)
 				{
 					Console.WriteLine("[mobile] atlas check (" + why + "): " + pages + " pages checked (" + skipped + " known whole), " + repaired + " levels made again"
@@ -516,6 +628,7 @@ namespace PortMobile
 			{
 				return false;
 			}
+			lastMissingCount += missing.Count;
 			string names = string.Join(", ", missing.Take(8)) + (missing.Count > 8 ? " ..." : "");
 			bool dropped = kind == Kind.Astc ? PortHooks.Astc.DropAtlasPage(key) : AskRebuild(page.name + ": " + missing.Count + " textures missing (" + names + ")");
 			Console.WriteLine("[mobile] atlas check: " + page.name + " (" + width + "x" + height + ", " + (atlas.AdoptedFromCache ? "from the engine's cache" : "made in this run") + "): " + missing.Count + " of " + tiles.Count

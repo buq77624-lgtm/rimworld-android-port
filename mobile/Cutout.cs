@@ -53,7 +53,8 @@ namespace PortMobile
 
 		private const float Margin = 6f;
 
-		private static bool on = Settings.Get("avoidCutout", true);
+		private static bool on = Settings.Get("avoidCutout", false);
+		internal static bool Enabled => on;
 		// The holes in interface units (origin top left), with the margin around them.
 		private static readonly List<Rect> holes = new List<Rect>();
 		private static readonly byte[] buffer = new byte[512];
@@ -94,8 +95,14 @@ namespace PortMobile
 		// While the main menu draws itself (BeforeMainMenu).
 		private static bool mainMenu;
 
+		private static void ReloadFromSettings()
+		{
+			on = Settings.Get("avoidCutout", false);
+		}
+
 		public static void Start(Harmony harmony)
 		{
+			Settings.Changed += ReloadFromSettings;
 			try
 			{
 				harmony.Patch(AccessTools.Method(typeof(WindowStack), nameof(WindowStack.WindowStackOnGUI)), prefix: new HarmonyMethod(typeof(Cutout), nameof(BeforeWindows)));
@@ -727,7 +734,9 @@ namespace PortMobile
 			if (on && holeLeft)
 			{
 				float drawn = readoutHeight != null ? readoutHeight(__instance) : UI.screenHeight;
-				Rect area = new Rect(0f, 0f, 130f, 7f + Mathf.Max(drawn, 30f));
+				float rs = HudScale.Active ? HudScale.ResourceScale : 1f;
+				float rw = HudScale.Active ? HudScale.ResourceWidthScale : 1f;
+				Rect area = new Rect(0f, 0f, 130f * rs * rw, (7f + Mathf.Max(drawn, 30f)) * rs);
 				foreach (Rect hole in holes)
 				{
 					if (hole.center.x < UI.screenWidth * 0.3f && area.Overlaps(hole))
@@ -768,8 +777,12 @@ namespace PortMobile
 					{
 					}
 				}
-				float top = columnTop;
-				Rect area = new Rect(UI.screenWidth - 200f, top, 200f, UI.screenHeight - top);
+				float s = HudScale.Active ? HudScale.MaxRightScale : 1f;
+				float srcBottom = UI.screenHeight - HudScale.VanillaBarHeight;
+				float dstBottom = UI.screenHeight - HudScale.BottomBarHeight;
+				float top = HudScale.Active ? dstBottom - (srcBottom - columnTop) * s : columnTop;
+				float colW = 200f * s;
+				Rect area = new Rect(UI.screenWidth - colW, top, colW, dstBottom - top);
 				foreach (Rect hole in holes)
 				{
 					if (hole.center.x > UI.screenWidth * 0.7f && area.Overlaps(hole))

@@ -23,6 +23,16 @@ namespace PortMobile
 
 		private static bool chosen = On;
 
+		static Compat()
+		{
+			Settings.Changed += ReloadFromSettings;
+		}
+
+		private static void ReloadFromSettings()
+		{
+			chosen = Settings.Get("compatMode", false);
+		}
+
 		public static void OptionRow(Listing_Standard listing)
 		{
 			bool check = chosen;

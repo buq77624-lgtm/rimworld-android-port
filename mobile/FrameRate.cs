@@ -80,7 +80,7 @@ namespace PortMobile
 			return displayRate;
 		}
 
-		public static readonly int[] Choices = { 30, 60, 90, 120 };
+		public static readonly int[] Choices = { 30, 60, 90, 120, 144, 165 };
 		public const int Default = 0, Frames = 1, Ticks = 2;
 		private const float GameTimeCapMs = 45.454544f, TicksTimeCapMs = 150f;
 
@@ -109,6 +109,17 @@ namespace PortMobile
 
 		/// <summary>What the game multiplies its speed factor with to get the most ticks it runs in one frame (2 in the game's code).</summary>
 		public static float TicksPerFrame => 2f * Mathf.Max(1f, 60f / limit) * (schedule == Ticks ? 4f : 1f);
+
+		/// <summary>Effective frame rate target for ADPF budgeting (clamped to display refresh rate when known, at least 30).</summary>
+		internal static int EffectiveLimit
+		{
+			get
+			{
+				int display = DisplayRate();
+				int eff = (display > 0 && limit > display) ? display : limit;
+				return Mathf.Max(30, eff);
+			}
+		}
 
 		/// <summary>Stands in for the game's 45 ms: how long one frame may spend ticking.</summary>
 		public static float TimeCapMs
@@ -140,6 +151,7 @@ namespace PortMobile
 				{
 					harmony.Patch(throttle, prefix: new HarmonyMethod(typeof(FrameRate), nameof(WaitForFrameEnd)));
 				}
+				Settings.Changed += ReloadFromSettings;
 				Console.WriteLine("[mobile] frame rate limit " + limit + ", schedule " + schedule + " (options, graphics page)");
 			}
 			catch (Exception e)
@@ -246,9 +258,22 @@ namespace PortMobile
 			return "frames=" + limit + " schedule=" + schedule;
 		}
 
+		private static void ReloadFromSettings()
+		{
+			int newLimit = Clamp(Settings.Get("frameRate", 60));
+			int newSchedule = Mathf.Clamp(Settings.Get("schedule", Default), Default, Ticks);
+			if (newLimit != limit || newSchedule != schedule)
+			{
+				limit = newLimit;
+				schedule = newSchedule;
+				Console.WriteLine("[mobile] frame rate reloaded from mobile.txt: limit " + limit + ", schedule " + schedule);
+			}
+		}
+
 		/// <summary>Postfix of Root.Update. The game sets the target once at its start (to the display's rate); it is kept up here.</summary>
 		public static void EveryFrame()
 		{
+			Settings.PollExternalChanges(false);
 			if (Application.targetFrameRate != limit)
 			{
 				Application.targetFrameRate = limit;
@@ -365,6 +390,7 @@ namespace PortMobile
 		{
 			try
 			{
+				Settings.PollExternalChanges(true);
 				string unit = Texts.Chinese ? " 帧" : " fps";
 				if (listing.ButtonTextLabeledPct(Texts.Chinese ? "帧率上限" : "Frame rate limit", limit + unit, 0.6f, TextAnchor.MiddleLeft))
 				{
@@ -409,6 +435,7 @@ namespace PortMobile
 				listing.Label(Explanation(schedule));
 				Text.Font = GameFont.Small;
 				GUI.color = Color.white;
+				Sched.OptionRow(listing);
 			}
 			catch (Exception e)
 			{

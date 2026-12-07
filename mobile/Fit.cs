@@ -192,6 +192,16 @@ namespace PortMobile
 			return false;
 		}
 
+		internal static float Current => preferred;
+
+		internal static void SetScale(float value)
+		{
+			preferred = Mathf.Clamp(Mathf.Round(value * 100f) / 100f, MinScale, MaxScale);
+			Prefs.UIScale = preferred;
+			lastSet = preferred;
+			Save();
+		}
+
 		/// <summary>Every frame.</summary>
 		public static void Update()
 		{
@@ -296,6 +306,12 @@ namespace PortMobile
 		/// <summary>Where a window that does not fit the screen is drawn, smaller by f; false when it is drawn as it is.</summary>
 		private static bool Fitted(Window window, out Rect fitted, out float f)
 		{
+			if (window is MainTabWindow_Inspect && HudScale.ScalesInspectPane)
+			{
+				fitted = default(Rect);
+				f = 1f;
+				return false;
+			}
 			return Fitted(window.windowRect, window.draggable || window.resizeable, out fitted, out f);
 		}
 
@@ -346,9 +362,19 @@ namespace PortMobile
 			{
 				if (window.windowRect == rect)
 				{
-					if (Fitted(window, out Rect fitted, out _))
+					Rect probe = rect;
+					if (HudScale.TransformShadowRect(window, ref probe))
+					{
+						rect = probe;
+						return;
+					}
+					if (Fitted(probe, window.draggable || window.resizeable, out Rect fitted, out _))
 					{
 						rect = fitted;
+					}
+					else
+					{
+						rect = probe;
 					}
 					return;
 				}
@@ -450,7 +476,8 @@ namespace PortMobile
 				return;
 			}
 			// The tab sits on the row of tab buttons (30) above the pane, as InspectTabBase.TabRect places it.
-			float room = PaneTopY(__instance) - 30f;
+			float rawRoom = PaneTopY(__instance) - 30f;
+			float room = HudScale.ScalesInspectPane ? HudScale.MapInspectYToScreen(rawRoom) : rawRoom;
 			ref Vector2 size = ref Size(__instance);
 			if (room >= 200f && size.y > room)
 			{
@@ -503,15 +530,23 @@ namespace PortMobile
 	/// </summary>
 	internal static class GizmoFit
 	{
-		private const float Smallest = 0.5f, RowsSmallest = 0.6f, RowHeight = 75f + 14f, ColumnSpacing = 5f, RightColumn = 147f, BottomBar = 35f, TopMargin = 4f;
+		private const float Smallest = 0.5f, RowsSmallest = 0.6f, RowHeight = 75f + 14f, ColumnSpacing = 5f, RightColumn = 147f, TopMargin = 4f;
 
 		/// <summary>
-		/// What the grid leaves free at the right: the game's 147 units, or as far in as the time buttons were last drawn.
-		/// They reach further: TouchSizes makes them 1.4 times wider (four of them 185 units in), Smart Speed adds a fifth,
-		/// the column moves left off a camera hole at the right; a full row of commands covered the pause button (the user,
-		/// 2026-10-26).
+		/// What the grid leaves free at the right: the game's 147 units, or as far in as the scaled right HUD / time buttons reach.
 		/// </summary>
-		private static float RightReserve => timeLeft > 0f ? Mathf.Max(RightColumn, UI.screenWidth - timeLeft + ColumnSpacing) : RightColumn;
+		private static float RightReserve
+		{
+			get
+			{
+				float r = Mathf.Max(RightColumn, HudScale.RightColumnReserve);
+				if (timeLeft > 0f)
+				{
+					r = Mathf.Max(r, UI.screenWidth - timeLeft + ColumnSpacing);
+				}
+				return r;
+			}
+		}
 
 		// Where on the screen the time buttons begin, in interface units, as last drawn (0: not drawn yet).
 		private static float timeLeft;
@@ -525,7 +560,7 @@ namespace PortMobile
 		private sealed class Fit
 		{
 			public int count = -1, screenWidth, screenHeight, rows;
-			public float factor = 1f, size = 1f, reserve;
+			public float factor = 1f, size = 1f, reserve, bottomBar;
 		}
 
 		// The selection's commands: the size chosen and the most rows (0: any), and whether they are being drawn now.
@@ -533,9 +568,9 @@ namespace PortMobile
 		private static int maxRows = Mathf.Clamp(Settings.Get("gizmoRows", 2), 0, 9);
 		private static bool selection;
 
-		// While a smaller grid is drawn: its factor (0: none) and the point that stays where it is. The immediate windows
-		// asked for inside one, by ID, with the factor they are drawn at.
+		// While a scaled/shifted grid is drawn: its factor (0: none), source bottom-left corner, and screen-space dst Y.
 		private static float gridFactor;
+		private static float dstCornerY;
 		private static Vector2 gridCorner;
 		private static readonly Dictionary<int, float> scaledWindows = new Dictionary<int, float>();
 
@@ -557,6 +592,22 @@ namespace PortMobile
 			public Matrix4x4 matrix;
 		}
 
+		static GizmoFit()
+		{
+			Settings.Changed += ReloadFromSettings;
+		}
+
+		internal static string AuditSummary()
+		{
+			return Compat.On ? ("compatMode=1 (saved " + sizePercent + "%/" + maxRows + "rows)") : (sizePercent + "% / maxRows=" + maxRows);
+		}
+
+		private static void ReloadFromSettings()
+		{
+			sizePercent = Mathf.Clamp(Settings.Get("gizmoScale", 100), 50, 100);
+			maxRows = Mathf.Clamp(Settings.Get("gizmoRows", 2), 0, 9);
+		}
+
 		public static void Start(Harmony harmony)
 		{
 			harmony.Patch(AccessTools.Method(typeof(GizmoGridDrawer), nameof(GizmoGridDrawer.DrawGizmoGrid)), prefix: new HarmonyMethod(typeof(GizmoFit), nameof(Before)), finalizer: new HarmonyMethod(typeof(GizmoFit), nameof(After)));
@@ -567,7 +618,7 @@ namespace PortMobile
 			harmony.Patch(AccessTools.Method(typeof(TimeControls), nameof(TimeControls.DoTimeControlsGUI)), prefix: new HarmonyMethod(typeof(GizmoFit), nameof(SeeTimeControls)) { priority = Priority.Last });
 		}
 
-		/// <summary>Prefix of WindowStack.ImmediateWindow: inside a smaller grid, the rect as it shows on the screen.</summary>
+		/// <summary>Prefix of WindowStack.ImmediateWindow: inside a scaled grid, the rect as it shows on the screen.</summary>
 		public static void BeforeImmediateWindow(int ID, ref Rect rect)
 		{
 			int id = -Math.Abs(ID);
@@ -580,7 +631,7 @@ namespace PortMobile
 				return;
 			}
 			float f = gridFactor;
-			rect = new Rect(gridCorner.x + (rect.x - gridCorner.x) * f, gridCorner.y + (rect.y - gridCorner.y) * f, rect.width * f, rect.height * f);
+			rect = new Rect(gridCorner.x + (rect.x - gridCorner.x) * f, dstCornerY + (rect.y - gridCorner.y) * f, rect.width * f, rect.height * f);
 			scaledWindows[id] = f;
 		}
 
@@ -649,17 +700,23 @@ namespace PortMobile
 			selection = false;
 		}
 
-		/// <summary>Prefix of GizmoGridDrawer.DrawGizmoGrid: a grid that does not fit is laid out in units f times smaller, as wide as the screen in them.</summary>
-		public static void Before(IEnumerable<Gizmo> gizmos, float startX, out State __state)
+		/// <summary>Prefix of GizmoGridDrawer.DrawGizmoGrid: scales/shifts the grid around its bottom-left corner above the bottom bar.</summary>
+		public static void Before(IEnumerable<Gizmo> gizmos, ref float startX, out State __state)
 		{
 			__state = default(State);
 			if (Event.current == null || Event.current.type == EventType.Layout || gizmos == null)
 			{
 				return;
 			}
-			float f = selection ? FactorFor(gizmos, startX, sizePercent / 100f, maxRows) : FactorFor(gizmos, startX, 1f, 0);
+			if (selection && HudScale.InspectExtraWidth > 0.5f && startX > 250f && Find.WindowStack?.WindowOfType<MainTabWindow_Inspect>()?.IsOpen == true)
+			{
+				startX += HudScale.InspectExtraWidth;
+			}
+			float target = selection ? Mathf.Clamp((sizePercent / 100f) * (HudScale.Active ? HudScale.BottomLeftScale : 1f), Smallest, 1.50f) : 1f;
+			float f = FactorFor(gizmos, startX, target, selection ? maxRows : 0);
 			float reserve = RightReserve;
-			if (f > 0.999f && reserve <= RightColumn + 0.5f)
+			bool needMatrix = Mathf.Abs(f - 1f) > 0.001f || HudScale.BottomBarExtra > 0.5f;
+			if (!needMatrix && reserve <= RightColumn + 0.5f)
 			{
 				return;
 			}
@@ -667,17 +724,18 @@ namespace PortMobile
 			__state.matrix = GUI.matrix;
 			__state.width = UI.screenWidth;
 			// The game wraps its rows 147 units before the screen's width; that width is made to put the wrap at the reserve.
-			if (f > 0.999f)
+			if (!needMatrix)
 			{
 				UI.screenWidth = Mathf.FloorToInt(UI.screenWidth - (reserve - RightColumn));
 				return;
 			}
-			// Smaller around the grid's bottom-left corner, which stays where it is.
-			float cornerY = UI.screenHeight - BottomBar;
-			GUI.matrix = __state.matrix * Matrix4x4.TRS(new Vector3(startX * (1f - f), cornerY * (1f - f), 0f), Quaternion.identity, new Vector3(f, f, 1f));
+			float srcCornerY = UI.screenHeight - HudScale.VanillaBarHeight;
+			float dCornerY = UI.screenHeight - HudScale.BottomBarHeight;
+			GUI.matrix = __state.matrix * HudScale.AnchorMatrix(startX, srcCornerY, startX, dCornerY, f);
 			UI.screenWidth = Mathf.FloorToInt(startX + RightColumn + (UI.screenWidth - reserve - startX) / f);
 			gridFactor = f;
-			gridCorner = new Vector2(startX, cornerY);
+			gridCorner = new Vector2(startX, srcCornerY);
+			dstCornerY = dCornerY;
 		}
 
 		/// <summary>Finalizer: the screen as it was.</summary>
@@ -706,11 +764,13 @@ namespace PortMobile
 				fits[key] = fit = new Fit();
 			}
 			float reserve = RightReserve;
-			if (fit.count == all.Count && fit.screenWidth == UI.screenWidth && fit.screenHeight == UI.screenHeight && fit.size == size && fit.rows == rows && fit.reserve == reserve)
+			float bottomBar = HudScale.BottomBarHeight;
+			if (fit.count == all.Count && fit.screenWidth == UI.screenWidth && fit.screenHeight == UI.screenHeight && fit.size == size && fit.rows == rows && fit.reserve == reserve && fit.bottomBar == bottomBar)
 			{
 				return fit.factor;
 			}
 			fit.reserve = reserve;
+			fit.bottomBar = bottomBar;
 			fit.count = all.Count;
 			fit.screenWidth = UI.screenWidth;
 			fit.screenHeight = UI.screenHeight;
@@ -743,15 +803,15 @@ namespace PortMobile
 					groups[group] = gizmo;
 				}
 			}
-			float room = UI.screenHeight - BottomBar - TopMargin, factor = Smallest;
-			for (float f = size; f > Smallest; f -= 0.01f)
+			float room = UI.screenHeight - HudScale.BottomBarHeight - TopMargin, factor = Smallest;
+			for (float f = size; f >= Smallest - 0.001f; f -= 0.01f)
 			{
 				float height = LaidOutHeight(startX, f);
 				int taken = Mathf.CeilToInt(height / RowHeight - 0.01f);
 				// Too many rows: smaller, but only down to RowsSmallest; below it the rows are as many as they are.
 				if (height * f <= room && (rows <= 0 || taken <= rows || f <= RowsSmallest))
 				{
-					factor = f;
+					factor = Mathf.Max(Smallest, f);
 					break;
 				}
 			}

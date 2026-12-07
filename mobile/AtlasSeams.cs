@@ -26,16 +26,16 @@ namespace PortMobile
 	/// </summary>
 	internal static class AtlasSeams
 	{
+		private static bool enabled = Settings.Get("atlasSeams", 1) != 0;
 		private static int inside;
 		private static readonly float[] seenX = new float[8], roundedX = new float[8], seenY = new float[8], roundedY = new float[8];
 		private static int countX, countY;
 
+		internal static bool Enabled => enabled;
+
 		public static void Start(Harmony harmony)
 		{
-			if (Settings.Get("atlasSeams", 1) == 0)
-			{
-				return;
-			}
+			Settings.Changed += ReloadFromSettings;
 			try
 			{
 				Type backend = AccessTools.TypeByName("RimWorldWaylith.Imgui.ImGuiGuiBackend");
@@ -69,7 +69,7 @@ namespace PortMobile
 					}
 				}
 				harmony.Patch(addImageRect, prefix: new HarmonyMethod(typeof(AtlasSeams), nameof(BeforeAddImageRect)));
-				Console.WriteLine("[mobile] atlas seams: the pieces of a background share their edges (" + backgrounds + " kinds of background)");
+				Console.WriteLine("[mobile] atlas seams: " + (enabled ? "the pieces of a background share their edges" : "off (atlasSeams=0)") + " (" + backgrounds + " kinds of background)");
 			}
 			catch (Exception e)
 			{
@@ -77,8 +77,21 @@ namespace PortMobile
 			}
 		}
 
+		private static void ReloadFromSettings()
+		{
+			enabled = Settings.Get("atlasSeams", 1) != 0;
+			if (!enabled)
+			{
+				inside = 0;
+			}
+		}
+
 		public static void Begin()
 		{
+			if (!enabled)
+			{
+				return;
+			}
 			if (inside++ == 0)
 			{
 				countX = countY = 0;
@@ -121,7 +134,7 @@ namespace PortMobile
 		/// </summary>
 		public static bool BeforeAddImageRect(ref Rect dst, float ___m00, float ___m11, bool ___rotated, float2 ___translate, float2 ___offset)
 		{
-			if (inside == 0 || ___rotated || ___m00 <= 0f || ___m11 <= 0f)
+			if (!enabled || inside == 0 || ___rotated || ___m00 <= 0f || ___m11 <= 0f)
 			{
 				return true;
 			}

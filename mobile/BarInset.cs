@@ -25,7 +25,6 @@ namespace PortMobile
 	/// </summary>
 	internal static class BarInset
 	{
-		private const float BarHeight = 35f;
 		private static float insetUnits = -1f, cornerPixels = -1f;
 
 		public static void Start(Harmony harmony)
@@ -39,7 +38,7 @@ namespace PortMobile
 			try
 			{
 				MethodInfo method = AccessTools.Method(typeof(MainButtonsRoot), "DoButtons");
-				harmony.Patch(method, prefix: new HarmonyMethod(typeof(BarInset), nameof(Begin)), finalizer: new HarmonyMethod(typeof(BarInset), nameof(End)), transpiler: new HarmonyMethod(typeof(BarInset), nameof(Widths)));
+				harmony.Patch(method, prefix: new HarmonyMethod(typeof(BarInset), nameof(Begin)) { priority = Priority.Last }, finalizer: new HarmonyMethod(typeof(BarInset), nameof(End)) { priority = Priority.First }, transpiler: new HarmonyMethod(typeof(BarInset), nameof(Widths)));
 				Console.WriteLine("[mobile] bar inset: the main buttons keep " + Inset() + " units clear of each side");
 			}
 			catch (Exception e)
@@ -62,9 +61,14 @@ namespace PortMobile
 				return Mathf.RoundToInt(insetUnits);
 			}
 			float scale = Prefs.UIScale > 0f ? Prefs.UIScale : 1f;
-			float radius = cornerPixels >= 0f ? cornerPixels : 0.133f * Mathf.Min(Screen.width, Screen.height);
+			int shortSide = Mathf.Min(Screen.width, Screen.height);
+			int longSide = Mathf.Max(Screen.width, Screen.height);
+			// Tall phones (20:9+) have large rounded corners (~13.3% of short side), whereas tablets (16:10 / 3:2 / 4:3)
+			// have small corners (~3.5%); keeping 13.3% on a tablet wastes ~180 UI units and squeezes modded bottom tabs.
+			float defaultCornerFrac = (shortSide > 0 && (float)longSide / shortSide < 1.85f) ? 0.035f : 0.133f;
+			float radius = cornerPixels >= 0f ? cornerPixels : defaultCornerFrac * shortSide;
 			// A quarter of the bar's height above the bottom edge, the corner's circle is this far in from the side.
-			float above = Mathf.Min(radius, 0.25f * BarHeight * scale);
+			float above = Mathf.Min(radius, 0.25f * HudScale.BottomBarHeight * scale);
 			float pixels = radius - Mathf.Sqrt(radius * radius - (radius - above) * (radius - above));
 			return Mathf.Max(0, Mathf.RoundToInt(pixels / scale));
 		}
@@ -84,11 +88,12 @@ namespace PortMobile
 				if (Event.current.type == EventType.Repaint)
 				{
 					// The two ends get the face of the buttons, reaching a little under the outer buttons so that no edge shows between them.
+					float barH = HudScale.BottomBarHeight;
 					Color colour = GUI.color;
 					GUI.color = Color.white;
-					float top = UI.screenHeight - BarHeight;
-					Widgets.DrawAtlas(new Rect(0f, top, inset + 6f, BarHeight + 1f), Widgets.ButtonSubtleAtlas);
-					Widgets.DrawAtlas(new Rect(UI.screenWidth - inset - 6f, top, inset + 6f, BarHeight + 1f), Widgets.ButtonSubtleAtlas);
+					float top = UI.screenHeight - barH;
+					Widgets.DrawAtlas(new Rect(0f, top, inset + 6f, barH + 1f), Widgets.ButtonSubtleAtlas);
+					Widgets.DrawAtlas(new Rect(UI.screenWidth - inset - 6f, top, inset + 6f, barH + 1f), Widgets.ButtonSubtleAtlas);
 					GUI.color = colour;
 				}
 				GUI.BeginGroup(new Rect(inset, 0f, Width(), UI.screenHeight));

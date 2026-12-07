@@ -34,7 +34,12 @@ namespace PortMobile
 			}
 			if (__instance.CanDismissWithRightClick)
 			{
-				dismissible.Add(new Rect(UI.screenWidth - 38f - 12f, topY, 38f, 30f));
+				var raw = new Rect(UI.screenWidth - 38f - 12f, topY, 38f, 30f);
+				Vector2 tl = UI.GUIToScreenPoint(raw.position);
+				Vector2 br = UI.GUIToScreenPoint(new Vector2(raw.xMax, raw.yMax));
+				float x0 = Mathf.Min(tl.x, br.x), y0 = Mathf.Min(tl.y, br.y);
+				float x1 = Mathf.Max(tl.x, br.x), y1 = Mathf.Max(tl.y, br.y);
+				dismissible.Add(new Rect(x0, y0, x1 - x0, y1 - y0));
 			}
 		}
 

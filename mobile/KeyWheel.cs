@@ -1,7 +1,11 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
+using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
+using System.Text;
+using System.Text.Json;
 using RimWorld;
 using UnityEngine;
 using Verse;
@@ -10,63 +14,59 @@ using Verse.Sound;
 namespace PortMobile
 {
 	/// <summary>
-	/// A wheel of keys for a finger: a round button ("按键") at the edge of the screen, shown while a game is played. A
-	/// tap opens a ring of round keys around it (turned towards the middle of the screen, a second ring where one is not
-	/// enough), another tap closes it. A key is one of:
-	///   the game's key bindings (Options → Controls: pause, the speeds, rotating, drafting, the main tabs, the camera,
-	///   and what mods add), shown by the key bound to it;
-	///   any key of a PC keyboard, or a combination of one with Ctrl, Shift and Alt (Ctrl+Z), shown by its name (the
-	///   user's, 2026-10-20: "all keyboard keys, and some are combinations");
-	/// while the finger holds it, the engine sees that key (with the combination's modifiers first) held down, as real
-	/// key events through the Android GLFW, so the game and mods do on it what they do on a PC keyboard.
-	/// Four keys of the phone's own switch on with a tap and stay on until tapped again: Ctrl, Shift and Alt (LatchedKey:
-	/// the key held down meanwhile, so that taps on the screen and the other keys come with it), and the middle mouse
-	/// button (a finger on the screen is then the middle button, see MouseButtons and Touch; the wheel itself is always
-	/// tapped with the left). The left and the right button were switches of the wheel too until 2026-10-30; they are
-	/// buttons of their own now (MouseButtons), and the wheel's keys go round them. Since 2026-11-03 the setup can put a
-	/// 左键 and a 右键 on the wheel again, as keys that do what those buttons do (a tap; a hold on 右键 locks it), on the
-	/// same state; the ring closes as its 右键 switches a right click on, so that the whole map is free for it. While the
-	/// ring is closed the button shows what is on, the right mouse button too. The last key opens the setup: keys added
-	/// from the full list (with Ctrl / Shift / Alt ticked: as combinations), taken out, moved; the defaults back; the
-	/// button, and the mouse buttons, back to their places. The button is moved by dragging it.
-	/// A key can be given a text of the player's own, shown on it instead of the key (the user, 2026-10-24: with many keys
-	/// one forgets what each is for): "改名" in the setup, kept in mobile.txt as keyWheelLabel.&lt;key's name&gt;=text.
+	/// On-screen virtual keys for touch play. Supports two modes (Options / Dialog_HudAndKeys, persisted in mobile.txt):
+	///   - "flat"  (default): direct 1st-level virtual buttons drawn individually with zero 2nd-level radial menu,
+	///             resolution-independent normalized coordinates (nx, ny), customizable shape/size/opacity/color/label,
+	///             includes PgUp/PgDn zoom keys, Mouse Left/Right/Middle, Shift/Ctrl/Alt toggles, and live in-game editing via @Gear.
+	///   - "wheel": the original expandable circular wheel hub + slot ring.
 	/// Left out while a hardware keyboard is in use (InputMode).
-	/// mobile.txt: keyWheel=0 leaves it out (Options → Interface has the switch); keyWheelKeys=defName,@Shift,@K:Ctrl+Z,...;
-	/// keyWheelAt=X,Y (the button's centre, interface units).
 	/// </summary>
 	internal static class KeyWheel
 	{
 		[DllImport("glfw")] private static extern void glfwAndroidInjectKey(int key, int action, int mods);
 
 		private const int Press = 1, Release = 0;
-		private const int HubId = 73195801, SlotIdBase = 73195810;
+		private const int HubId = 73195801, SlotIdBase = 73195810, FlatIdBase = 73196000;
 		internal const float HubSize = 54f, Spacing = 8f;
 		private const float SlotSize = 64f;
 		private const int SetupSlot = -3, NoTouch = -2, HubTouch = -1;
 
-		// The phone's own keys (their names in keyWheelKeys).
+		internal const string ModeFlat = "flat", ModeWheel = "wheel";
+
+		// The phone's own keys.
 		internal const string ShiftName = "@Shift", CtrlName = "@Ctrl", AltName = "@Alt", MouseMiddleName = "@MouseMiddle";
-		// The left and the right mouse button: switches of the wheel until keyWheelVersion 3, which took them out of the keys
-		// kept; since 2026-11-03 keys again that do what MouseButtons' round buttons do, put on the wheel by the player only.
 		internal const string MouseLeftName = "@MouseLeft", MouseRightName = "@MouseRight";
-		// Not a switch: a tap records the moment for a report (Recorder.Mark: a screenshot and the game's state, then the
-		// player's words on it).
-		internal const string ReportName = "@Report";
-		internal static readonly string[] Specials = { CtrlName, ShiftName, AltName, MouseLeftName, MouseRightName, MouseMiddleName, ReportName };
-		// A keyboard key in keyWheelKeys: "@K:" and the modifiers and the key's name joined by "+" (@K:Z, @K:Ctrl+Shift+S).
+		internal const string ReportName = "@Report", GearName = "@Gear", SquadTapName = "@SquadTap";
+		internal static readonly string[] Specials = { CtrlName, ShiftName, AltName, MouseLeftName, MouseRightName, MouseMiddleName, SquadTapName, ReportName, GearName };
 		internal const string RawPrefix = "@K:";
 
 		public static readonly string[] Defaults = { "TogglePause", "TimeSpeed_Normal", "TimeSpeed_Fast", "TimeSpeed_Superfast", ShiftName, MouseMiddleName, "Designator_RotateLeft", "Designator_RotateRight", "Command_ColonistDraft", "NextColonist", ReportName };
 
-		/// <summary>A key of the keyboard: GLFW's code, the name it is stored by (letters and digits only), what it shows.</summary>
+		/// <summary>A key of the keyboard: GLFW's code, the name it is stored by, what it shows.</summary>
 		internal struct KeyboardKey
 		{
 			public int Code;
 			public string Name, Shown;
 		}
 
-		/// <summary>Every key of a PC keyboard that the Android GLFW can give the engine (the modifiers are LatchedKey).</summary>
+		internal sealed class FlatButton
+		{
+			public string Id;
+			public string Name;
+			public string Label;
+			public string Sub;
+			public bool ShowSub;
+			public string Kind;   // "key", "toggle", "lmb", "rmb", "gear", "report"
+			public float Nx, Ny;  // normalized center [0..1] in current UI.screenWidth x UI.screenHeight
+			public float Size;    // <= 0 means inherit global flatSize (on 576 reference height)
+			public string Shape;  // "inherit", "circle", "rounded", "pill"
+			public string Color;  // "default", "accent", "blue", "green", "red"
+			public WheelKey Resolved;
+			public bool CheckedResolve;
+			public Rect ShownRect;
+		}
+
+		/// <summary>Every key of a PC keyboard that the Android GLFW can give the engine.</summary>
 		internal static readonly KeyboardKey[] Keyboard = BuildKeyboard();
 
 		private static KeyboardKey[] BuildKeyboard()
@@ -85,8 +85,8 @@ namespace PortMobile
 			Add(261, "Delete");
 			Add(268, "Home");
 			Add(269, "End");
-			Add(266, "PageUp");
-			Add(267, "PageDown");
+			Add(266, "PageUp", "PgUp");
+			Add(267, "PageDown", "PgDn");
 			Add(265, "Up", "↑");
 			Add(264, "Down", "↓");
 			Add(263, "Left", "←");
@@ -113,36 +113,96 @@ namespace PortMobile
 		}
 
 		private static bool enabled, expanded;
+		private static string mode = ModeFlat;
 		private static Vector2 hubCenter = new Vector2(-1f, -1f);
-		// Where the button is shown: its place, moved off the camera's hole if it lies over it (Cutout). The keys go round
-		// this, and touches are taken here (a window moved by Cutout alone left the ring around the old place).
 		private static Vector2 shownCenter = new Vector2(-1f, -1f);
 		private static List<string> names = new List<string>();
 		private static List<WheelKey> keys;
-		// The players' texts for keys, by the key's name ("": none), read from mobile.txt as they are first asked for.
 		private static readonly Dictionary<string, string> labels = new Dictionary<string, string>();
 		private static readonly List<Vector2> slotCenters = new List<Vector2>();
 		private static int drawnFrame = -100;
 
 		private static int touching = NoTouch;
-		// Where the finger landed, the button's centre from there, and where the button was shown then.
 		private static Vector2 touchStart, grabOffset, pickedUpAt;
 		private static bool dragged;
-		// When the finger landed on a key, and whether it has rested on the wheel's 右键 long enough for the lock.
 		private static double touchTime;
 		private static bool restedLong;
-		// The GLFW keys held for the key the finger is on, in the order they went down.
 		private static readonly List<int> held = new List<int>();
 		private static int heldFrame;
 		private static bool traced;
-		private static Texture2D disc;
+		private static Texture2D disc, roundedTex, pillTex;
 
-		/// <summary>Shown: switched on, and no hardware keyboard in use (InputMode), whose keys are all there.</summary>
+		// ---- 1st-level flat buttons state ----
+		private static List<FlatButton> flatButtons = new List<FlatButton>();
+		private static float flatSize = 32f;
+		private static float flatAlpha = 0.82f;
+		private static string flatShape = "rounded";
+		private static int flatTouching = -1;
+		private static Vector2 flatTouchStart, flatGrabOffset;
+		private static bool flatDragged, flatRestedLong;
+		private static double flatTouchTime;
+		private static int flatNextSeq = 300;
+		private static int flatLastDrawnCount;
+
+		internal static bool EditMode { get; set; }
+		internal static string SelectedFlatId { get; set; }
+		internal static bool HasGuideX { get; private set; }
+		internal static bool HasGuideY { get; private set; }
+		internal static float GuideX { get; private set; }
+		internal static float GuideY { get; private set; }
+		internal static int DraggingFlatIndex => (EditMode && flatDragged && flatTouching >= 0 && flatTouching < flatButtons.Count) ? flatTouching : -1;
+		internal static bool HasGearButton => flatButtons.Any(b => b.Name == GearName);
+
+		/// <summary>Shown: switched on, and no hardware keyboard in use (InputMode).</summary>
 		public static bool Enabled => enabled && !InputMode.Keyboard;
+
+		internal static bool ConfiguredEnabled => enabled;
+
+		internal static bool IsFlatMode => mode == ModeFlat;
+		internal static string Mode => mode;
+		internal static float FlatSize => flatSize;
+		internal static float FlatAlpha => flatAlpha;
+		internal static string FlatShape => flatShape;
+		internal static List<FlatButton> FlatButtons => flatButtons;
+
+		/// <summary>True when flat mode is active and includes dedicated Left or Right mouse buttons.</summary>
+		internal static bool HandlesMouseButtons => IsFlatMode && flatButtons.Any(b => b.Name == MouseLeftName || b.Name == MouseRightName);
+
+		private static void ReloadFromSettings()
+		{
+			bool nextEnabled = Settings.Get("keyWheel", true);
+			if (enabled != nextEnabled)
+			{
+				enabled = nextEnabled;
+				if (!enabled)
+				{
+					ReleaseKey();
+					expanded = false;
+					flatTouching = -1;
+					EditMode = false;
+				}
+			}
+			string rawMode = Settings.Get("keyWheelMode", ModeFlat);
+			string nextMode = rawMode == ModeWheel ? ModeWheel : ModeFlat;
+			if (mode != nextMode)
+			{
+				ReleaseKey();
+				expanded = false;
+				touching = NoTouch;
+				flatTouching = -1;
+				EditMode = false;
+				mode = nextMode;
+			}
+		}
 
 		public static void Start()
 		{
+			Settings.Changed += ReloadFromSettings;
 			enabled = Settings.Get("keyWheel", true);
+			string rawMode = Settings.Get("keyWheelMode", ModeFlat);
+			mode = rawMode == ModeWheel ? ModeWheel : ModeFlat;
+
+			// Wheel settings
 			string list = Settings.Get("keyWheelKeys", null);
 			names = list != null ? list.Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries).Select(n => n.Trim()).ToList() : Defaults.ToList();
 			int version = Settings.Get("keyWheelVersion", 1);
@@ -151,12 +211,8 @@ namespace PortMobile
 				int before = names.Count;
 				if (version < 2 && !names.Any(n => n.StartsWith("@")))
 				{
-					// Keys chosen before the wheel had keys of its own (the Shift button was apart then): those go in, once. Of
-					// the mouse buttons that version added, the middle one is left (below).
 					names.InsertRange(Math.Min(4, names.Count), new[] { ShiftName, MouseMiddleName });
 				}
-				// The left and the right mouse button are buttons of their own since version 3 (MouseButtons): they leave the
-				// keys chosen before, and the rest stays as the player had it (the order, combinations, names given to keys).
 				if (names.RemoveAll(n => n == MouseLeftName || n == MouseRightName) > 0)
 				{
 					Console.WriteLine("[mobile] key wheel: the left and right mouse buttons are buttons of their own now, out of the keys");
@@ -174,7 +230,661 @@ namespace PortMobile
 			{
 				hubCenter = at;
 			}
-			Console.WriteLine("[mobile] key wheel " + (enabled ? "on" : "off") + ", " + names.Count + " keys");
+
+			// Flat buttons settings
+			var inv = CultureInfo.InvariantCulture;
+			if (float.TryParse(Settings.Get("flatSize", null), NumberStyles.Float, inv, out float fs))
+			{
+				flatSize = Mathf.Clamp(fs, 22f, 80f);
+			}
+			if (float.TryParse(Settings.Get("flatAlpha", null), NumberStyles.Float, inv, out float fa))
+			{
+				flatAlpha = Mathf.Clamp(fa, 0.30f, 1.00f);
+			}
+			string sh = Settings.Get("flatShape", null);
+			if (sh == "circle" || sh == "rounded" || sh == "pill")
+			{
+				flatShape = sh;
+			}
+			LoadFlatButtons();
+
+			Console.WriteLine("[mobile] key pad " + (enabled ? "on" : "off") + " (mode=" + mode + ", wheel=" + names.Count + ", flat=" + flatButtons.Count + ")");
+		}
+
+		// ---- Mode & Global Flat Style ----
+
+		internal static void SetMode(string newMode)
+		{
+			string normalized = newMode == ModeWheel ? ModeWheel : ModeFlat;
+			if (mode == normalized)
+			{
+				return;
+			}
+			ReleaseKey();
+			expanded = false;
+			touching = NoTouch;
+			flatTouching = -1;
+			EditMode = false;
+			mode = normalized;
+			Settings.Set("keyWheelMode", mode);
+		}
+
+		internal static void SetFlatStyle(float size, float alpha, string shape)
+		{
+			var inv = CultureInfo.InvariantCulture;
+			flatSize = Mathf.Clamp(size, 22f, 80f);
+			flatAlpha = Mathf.Clamp(alpha, 0.30f, 1.00f);
+			flatShape = (shape == "circle" || shape == "rounded" || shape == "pill") ? shape : "rounded";
+			Settings.Set("flatSize", flatSize.ToString("F0", inv));
+			Settings.Set("flatAlpha", flatAlpha.ToString("F2", inv));
+			Settings.Set("flatShape", flatShape);
+		}
+
+		internal static FlatButton SelectedFlatButton()
+		{
+			if (string.IsNullOrEmpty(SelectedFlatId))
+			{
+				return null;
+			}
+			return flatButtons.FirstOrDefault(b => b.Id == SelectedFlatId);
+		}
+
+		// ---- Flat Button Defaults (22-key preset including PgUp & PgDn zoom, zero overlaps) ----
+
+		private static FlatButton MakePreset(string id, string name, string label, string sub, bool showSub, float x576, float y576, float sizeOverride = 0f, string shape = "inherit", string color = "default")
+		{
+			return new FlatButton
+			{
+				Id = id,
+				Name = name,
+				Label = label,
+				Sub = sub,
+				ShowSub = showSub,
+				Kind = KindForName(name),
+				Nx = x576 / 1024f,
+				Ny = y576 / 576f,
+				Size = sizeOverride,
+				Shape = shape,
+				Color = color,
+			};
+		}
+
+		internal static string KindForName(string name)
+		{
+			switch (name)
+			{
+				case ShiftName:
+				case CtrlName:
+				case AltName:
+				case MouseMiddleName:
+				case SquadTapName:
+					return "toggle";
+				case MouseLeftName: return "lmb";
+				case MouseRightName: return "rmb";
+				case GearName: return "gear";
+				case ReportName: return "report";
+				default: return "key";
+			}
+		}
+
+		internal static List<FlatButton> BuildDefaultFlatButtons()
+		{
+			// 22-button preset: user's 20 buttons (→ + entire D-pad nudged left 28px to clear 185% BR HUD;
+			// Q/E separated; top row nudged to y=24; MMB nudged up to y=89) + PgUp & PgDn zoom keys.
+			return new List<FlatButton>
+			{
+				MakePreset("b175", ShiftName, "Shift", "", false, 187f, 88f),
+				MakePreset("b176", CtrlName, "Ctrl", "", false, 230f, 87f),
+				MakePreset("b177", "Command_ColonistDraft", "征召", "R", true, 48f, 268f),
+				MakePreset("b178", "Designator_RotateLeft", "左旋", "Q", true, 30f, 348f),
+				MakePreset("b179", "Designator_RotateRight", "右旋", "E", true, 70f, 349f),
+				MakePreset("b180", "NextColonist", "下一人", ".", true, 89f, 266f),
+				MakePreset("b181", "Cancel", "取消", "Esc", true, 201f, 24f),
+				MakePreset("b182", "@K:Ctrl+Z", "撤回", "Ctrl+Z", true, 262f, 182f),
+				MakePreset("b183", "Command_ItemForbid", "允许", "F", true, 220f, 184f),
+				MakePreset("b184", "@K:F5", "快存", "F5", true, 256f, 24f),
+				MakePreset("b185", MouseLeftName, "左键", "", false, 905f, 126f),
+				MakePreset("b186", MouseRightName, "右键", "", false, 973f, 127f),
+				MakePreset("b187", MouseMiddleName, "中键", "", false, 938f, 89f),
+				MakePreset("b188", GearName, "⚙", "", false, 833f, 24f, 28f),
+				MakePreset("b189", "@K:PageUp", "放大", "PgUp", true, 673f, 451f),
+				MakePreset("b190", "@K:PageDown", "缩小", "PgDn", true, 673f, 487f),
+				MakePreset("b191", "@K:Left", "←", "", false, 717f, 487f),
+				MakePreset("b192", "@K:Up", "↑", "", false, 754f, 451f),
+				MakePreset("b193", "@K:Right", "→", "", false, 795f, 485f),
+				MakePreset("b194", "@K:Down", "↓", "", false, 755f, 486f),
+				MakePreset("b195", "MainTab_Architect", "建筑", "Tab", true, 182f, 185f),
+				MakePreset("b197", "TogglePause", "暂停", "Space", true, 271f, 90f),
+				MakePreset("b198", SquadTapName, "征召点移", "", false, 48f, 224f),
+			};
+		}
+
+		internal static void LoadRecommendedPreset()
+		{
+			flatButtons = BuildDefaultFlatButtons();
+			SelectedFlatId = flatButtons.Count > 0 ? flatButtons[0].Id : null;
+			SetFlatStyle(32f, 0.82f, "rounded");
+			SaveFlatButtons();
+		}
+
+		internal static void LoadCompact12Preset()
+		{
+			flatButtons = new List<FlatButton>
+			{
+				MakePreset("c1", ShiftName, "Shift", "", false, 187f, 88f),
+				MakePreset("c2", CtrlName, "Ctrl", "", false, 230f, 87f),
+				MakePreset("c3", "TogglePause", "暂停", "Space", true, 271f, 90f),
+				MakePreset("c4", "Cancel", "取消", "Esc", true, 201f, 24f),
+				MakePreset("c5", "Command_ColonistDraft", "征召", "R", true, 48f, 268f),
+				MakePreset("c6", "Designator_RotateLeft", "左旋", "Q", true, 30f, 348f),
+				MakePreset("c7", "Designator_RotateRight", "右旋", "E", true, 70f, 349f),
+				MakePreset("c8", "@K:PageUp", "放大", "PgUp", true, 775f, 448f),
+				MakePreset("c9", "@K:PageDown", "缩小", "PgDn", true, 775f, 492f),
+				MakePreset("c10", MouseLeftName, "左键", "", false, 905f, 126f),
+				MakePreset("c11", MouseRightName, "右键", "", false, 973f, 127f),
+				MakePreset("c12", GearName, "⚙", "", false, 833f, 24f, 28f),
+				MakePreset("c13", SquadTapName, "征召点移", "", false, 48f, 224f),
+			};
+			SelectedFlatId = flatButtons[0].Id;
+			SetFlatStyle(34f, 0.82f, "rounded");
+			SaveFlatButtons();
+		}
+
+		internal static List<FlatButton> CloneFlatButtons()
+		{
+			var copy = new List<FlatButton>(flatButtons.Count);
+			foreach (FlatButton b in flatButtons)
+			{
+				copy.Add(new FlatButton
+				{
+					Id = b.Id,
+					Name = b.Name,
+					Label = b.Label,
+					Sub = b.Sub,
+					ShowSub = b.ShowSub,
+					Kind = b.Kind,
+					Nx = b.Nx,
+					Ny = b.Ny,
+					Size = b.Size,
+					Shape = b.Shape,
+					Color = b.Color,
+					Resolved = b.Resolved,
+					CheckedResolve = b.CheckedResolve,
+				});
+			}
+			return copy;
+		}
+
+		internal static void RestoreFlatSnapshot(List<FlatButton> snapshot, float size, float alpha, string shape, bool wasEnabled, string wasMode)
+		{
+			if (snapshot != null)
+			{
+				flatButtons = new List<FlatButton>(snapshot.Count);
+				foreach (FlatButton b in snapshot)
+				{
+					flatButtons.Add(new FlatButton
+					{
+						Id = b.Id,
+						Name = b.Name,
+						Label = b.Label,
+						Sub = b.Sub,
+						ShowSub = b.ShowSub,
+						Kind = b.Kind,
+						Nx = b.Nx,
+						Ny = b.Ny,
+						Size = b.Size,
+						Shape = b.Shape,
+						Color = b.Color,
+						Resolved = b.Resolved,
+						CheckedResolve = b.CheckedResolve,
+					});
+				}
+				SelectedFlatId = flatButtons.Count > 0 ? flatButtons[0].Id : null;
+			}
+			SetFlatStyle(size, alpha, shape);
+			SetEnabled(wasEnabled);
+			SetMode(wasMode);
+			SaveFlatButtons();
+		}
+
+		private static void ComputeSubAndLabel(WheelKey key, out string defaultLabel, out string sub, out bool showSub)
+		{
+			sub = "";
+			showSub = false;
+			if (key.IsRaw)
+			{
+				sub = key.RawShown;
+				showSub = true;
+			}
+			else if (key.Def != null)
+			{
+				string kt = KeyText(key).Replace("\n", "");
+				sub = kt;
+				showSub = kt.Length > 0;
+			}
+			defaultLabel = ShortDefaultLabel(key);
+		}
+
+		internal static bool ReplaceFlatKey(string id, WheelKey key)
+		{
+			if (key == null || string.IsNullOrEmpty(id))
+			{
+				return false;
+			}
+			FlatButton target = flatButtons.FirstOrDefault(b => b.Id == id);
+			if (target == null)
+			{
+				return false;
+			}
+			ComputeSubAndLabel(key, out string defLabel, out string sub, out bool showSub);
+			target.Name = key.Name;
+			target.Kind = KindForName(key.Name);
+			target.Label = defLabel;
+			target.Sub = sub;
+			target.ShowSub = showSub;
+			target.Resolved = key;
+			target.CheckedResolve = true;
+			SaveFlatButtons();
+			return true;
+		}
+
+		internal static void EnsureGearButton()
+		{
+			if (HasGearButton)
+			{
+				return;
+			}
+			FlatButton gear = MakePreset("b" + (++flatNextSeq), GearName, "⚙", "", false, 833f, 24f, 28f);
+			flatButtons.Add(gear);
+			SelectedFlatId = gear.Id;
+			SaveFlatButtons();
+		}
+
+		internal static FlatButton AddFlatKey(WheelKey key, string customLabel = null)
+		{
+			if (key == null)
+			{
+				return null;
+			}
+			ComputeSubAndLabel(key, out string defLabel, out string sub, out bool showSub);
+			string label = !string.IsNullOrEmpty(customLabel) ? customLabel : defLabel;
+			int idx = flatButtons.Count;
+			float col = (idx % 5) * 0.065f;
+			float row = (idx / 5) * 0.095f;
+			var btn = new FlatButton
+			{
+				Id = "b" + (++flatNextSeq),
+				Name = key.Name,
+				Label = label,
+				Sub = sub,
+				ShowSub = showSub,
+				Kind = KindForName(key.Name),
+				Nx = Mathf.Clamp(0.38f + col, 0.06f, 0.94f),
+				Ny = Mathf.Clamp(0.32f + row, 0.08f, 0.86f),
+				Size = 0f,
+				Shape = "inherit",
+				Color = "default",
+				Resolved = key,
+				CheckedResolve = true,
+			};
+			flatButtons.Add(btn);
+			SelectedFlatId = btn.Id;
+			SaveFlatButtons();
+			return btn;
+		}
+
+		private static string ShortDefaultLabel(WheelKey key)
+		{
+			if (key.Name == GearName) return "⚙";
+			if (key.Name == ShiftName) return "Shift";
+			if (key.Name == CtrlName) return "Ctrl";
+			if (key.Name == AltName) return "Alt";
+			if (key.Name == MouseLeftName) return Texts.Chinese ? "左键" : "LMB";
+			if (key.Name == MouseRightName) return Texts.Chinese ? "右键" : "RMB";
+			if (key.Name == MouseMiddleName) return Texts.Chinese ? "中键" : "MMB";
+			if (key.Name == SquadTapName) return Texts.Chinese ? "征召点移" : "TapMove";
+			if (key.Name == ReportName) return Texts.Chinese ? "记录" : "Log";
+			if (key.Name == "@K:PageUp") return Texts.Chinese ? "放大" : "Zoom+";
+			if (key.Name == "@K:PageDown") return Texts.Chinese ? "缩小" : "Zoom-";
+			if (key.IsRaw) return key.RawShown;
+			string raw = key.Def != null ? key.Def.LabelCap.ToString() : key.Label;
+			if (raw.Length > 4)
+			{
+				int sp = raw.IndexOf(' ');
+				if (sp > 0 && sp <= 6) return raw.Substring(0, sp);
+				return raw.Substring(0, 4);
+			}
+			return raw;
+		}
+
+		internal static FlatButton DuplicateFlatButton(string id)
+		{
+			FlatButton src = flatButtons.FirstOrDefault(b => b.Id == id);
+			if (src == null)
+			{
+				return null;
+			}
+			var copy = new FlatButton
+			{
+				Id = "b" + (++flatNextSeq),
+				Name = src.Name,
+				Label = src.Label,
+				Sub = src.Sub,
+				ShowSub = src.ShowSub,
+				Kind = src.Kind,
+				Nx = Mathf.Clamp(src.Nx + 18f / 1024f, 0.03f, 0.97f),
+				Ny = Mathf.Clamp(src.Ny + 14f / 576f, 0.03f, 0.97f),
+				Size = src.Size,
+				Shape = src.Shape,
+				Color = src.Color,
+				Resolved = src.Resolved,
+				CheckedResolve = src.CheckedResolve,
+			};
+			flatButtons.Add(copy);
+			SelectedFlatId = copy.Id;
+			SaveFlatButtons();
+			return copy;
+		}
+
+		internal static void RemoveFlatButton(string id)
+		{
+			if (flatTouching >= 0 && flatTouching < flatButtons.Count && flatButtons[flatTouching].Id == id)
+			{
+				flatTouching = -1;
+				ReleaseKey();
+			}
+			flatButtons.RemoveAll(b => b.Id == id);
+			if (SelectedFlatId == id)
+			{
+				SelectedFlatId = flatButtons.Count > 0 ? flatButtons[0].Id : null;
+			}
+			SaveFlatButtons();
+		}
+
+		internal static void SaveFlatButtons()
+		{
+			try
+			{
+				string json = WriteButtonsJsonArray();
+				Settings.Set("flatButtonsJson", json);
+			}
+			catch (Exception e)
+			{
+				Console.WriteLine("[mobile] flat buttons not saved: " + e.Message);
+			}
+		}
+
+		private static void LoadFlatButtons()
+		{
+			string json = Settings.Get("flatButtonsJson", null);
+			if (string.IsNullOrWhiteSpace(json))
+			{
+				flatButtons = BuildDefaultFlatButtons();
+				SelectedFlatId = flatButtons[0].Id;
+				return;
+			}
+			try
+			{
+				using (JsonDocument doc = JsonDocument.Parse(json))
+				{
+					if (doc.RootElement.ValueKind == JsonValueKind.Array)
+					{
+						List<FlatButton> loaded = ParseButtonsArray(doc.RootElement);
+						if (loaded.Count > 0)
+						{
+							flatButtons = loaded;
+							if (Settings.Get("squadBtnSeeded", 0) == 0)
+							{
+								Settings.Set("squadBtnSeeded", "1");
+								if (!flatButtons.Any(b => b.Name == SquadTapName))
+								{
+									flatButtons.Add(MakePreset("b" + (++flatNextSeq), SquadTapName, "征召点移", "", false, 48f, 224f));
+									SaveFlatButtons();
+								}
+							}
+							SelectedFlatId = flatButtons[0].Id;
+							return;
+						}
+					}
+				}
+			}
+			catch (Exception e)
+			{
+				Console.WriteLine("[mobile] flatButtonsJson invalid, using default preset: " + e.Message);
+			}
+			flatButtons = BuildDefaultFlatButtons();
+			SelectedFlatId = flatButtons[0].Id;
+		}
+
+		private static string WriteButtonsJsonArray()
+		{
+			using (var buffer = new MemoryStream())
+			{
+				using (var w = new Utf8JsonWriter(buffer, new JsonWriterOptions
+				{
+					Indented = false,
+					Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+				}))
+				{
+					WriteButtonsArrayContent(w, normalizedOnly: true);
+				}
+				return Encoding.UTF8.GetString(buffer.ToArray());
+			}
+		}
+
+		private static void WriteButtonsArrayContent(Utf8JsonWriter w, bool normalizedOnly)
+		{
+			w.WriteStartArray();
+			foreach (FlatButton btn in flatButtons)
+			{
+				w.WriteStartObject();
+				w.WriteString("id", btn.Id ?? "b");
+				w.WriteString("name", btn.Name ?? "");
+				w.WriteString("label", btn.Label ?? "");
+				w.WriteString("sub", btn.Sub ?? "");
+				w.WriteBoolean("showSub", btn.ShowSub);
+				w.WriteString("kind", btn.Kind ?? KindForName(btn.Name));
+				if (normalizedOnly)
+				{
+					w.WriteNumber("nx", Math.Round(btn.Nx, 4));
+					w.WriteNumber("ny", Math.Round(btn.Ny, 4));
+				}
+				else
+				{
+					w.WriteNumber("x", Mathf.RoundToInt(btn.Nx * 1024f));
+					w.WriteNumber("y", Mathf.RoundToInt(btn.Ny * 576f));
+					w.WriteNumber("nx", Math.Round(btn.Nx, 4));
+					w.WriteNumber("ny", Math.Round(btn.Ny, 4));
+				}
+				if (btn.Size > 1f)
+				{
+					w.WriteNumber("size", Mathf.RoundToInt(btn.Size));
+				}
+				else
+				{
+					w.WriteNull("size");
+				}
+				w.WriteString("shape", string.IsNullOrEmpty(btn.Shape) ? "inherit" : btn.Shape);
+				w.WriteString("color", string.IsNullOrEmpty(btn.Color) ? "default" : btn.Color);
+				w.WriteEndObject();
+			}
+			w.WriteEndArray();
+		}
+
+		/// <summary>Exports HUD scale + style + virtual buttons in the exact JSON format shared with the HTML studio.</summary>
+		internal static string ExportFullLayoutJson()
+		{
+			using (var buffer = new MemoryStream())
+			{
+				using (var w = new Utf8JsonWriter(buffer, new JsonWriterOptions
+				{
+					Indented = true,
+					Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+				}))
+				{
+					w.WriteStartObject();
+					w.WriteStartObject("hudScale");
+					w.WriteBoolean("linkBr", HudScale.RightHudLink);
+					w.WriteNumber("brCtrl", Mathf.RoundToInt(HudScale.RightHudScale * 100f));
+					w.WriteNumber("brInfo", Mathf.RoundToInt(HudScale.RightHudInfoScale * 100f));
+					w.WriteNumber("bar", Mathf.RoundToInt(HudScale.MainBarScale * 100f));
+					w.WriteNumber("res", Mathf.RoundToInt(HudScale.ResourceScale * 100f));
+					w.WriteNumber("resH", Mathf.RoundToInt(HudScale.ResourceHeightFrac * 100f));
+					w.WriteNumber("resW", Mathf.RoundToInt(HudScale.ResourceWidthScale * 100f));
+					w.WriteNumber("bl", Mathf.RoundToInt(HudScale.BottomLeftScale * 100f));
+					w.WriteNumber("tr", Mathf.RoundToInt(HudScale.LearningHelperScale * 100f));
+					w.WriteEndObject();
+
+					w.WriteBoolean("brBacking", HudScale.RightHudBacking);
+
+					w.WriteStartObject("style");
+					w.WriteNumber("size", Mathf.RoundToInt(flatSize));
+					w.WriteNumber("alpha", Math.Round(flatAlpha, 2));
+					w.WriteString("shape", flatShape);
+					w.WriteEndObject();
+
+					w.WritePropertyName("buttons");
+					WriteButtonsArrayContent(w, normalizedOnly: false);
+					w.WriteEndObject();
+				}
+				return Encoding.UTF8.GetString(buffer.ToArray());
+			}
+		}
+
+		/// <summary>Imports JSON from HTML preview studio (supports both normalized nx/ny and 1024x576 x/y coordinates).</summary>
+		internal static bool TryImportFullLayoutJson(string json, out string error)
+		{
+			error = null;
+			if (string.IsNullOrWhiteSpace(json))
+			{
+				error = Texts.Chinese ? "剪贴板为空" : "Clipboard is empty";
+				return false;
+			}
+			try
+			{
+				using (JsonDocument doc = JsonDocument.Parse(json))
+				{
+					JsonElement root = doc.RootElement;
+					if (root.ValueKind == JsonValueKind.Array)
+					{
+						List<FlatButton> onlyButtons = ParseButtonsArray(root);
+						if (onlyButtons.Count == 0)
+						{
+							error = Texts.Chinese ? "未解析到有效按键" : "No valid buttons found";
+							return false;
+						}
+						flatButtons = onlyButtons;
+						SelectedFlatId = flatButtons[0].Id;
+						SaveFlatButtons();
+						return true;
+					}
+					if (root.ValueKind != JsonValueKind.Object)
+					{
+						error = Texts.Chinese ? "JSON 格式不正确" : "Invalid JSON root";
+						return false;
+					}
+					if (root.TryGetProperty("hudScale", out JsonElement hs) && hs.ValueKind == JsonValueKind.Object)
+					{
+						if (hs.TryGetProperty("linkBr", out JsonElement lb) && (lb.ValueKind == JsonValueKind.True || lb.ValueKind == JsonValueKind.False))
+							HudScale.SetRightHudLink(lb.GetBoolean());
+						if (TryNum(hs, "brCtrl", out float v)) HudScale.SetRightHudScale(v / 100f);
+						if (TryNum(hs, "brInfo", out v)) HudScale.SetRightHudInfoScale(v / 100f);
+						if (TryNum(hs, "bar", out v)) HudScale.SetMainBarScale(v / 100f);
+						if (TryNum(hs, "res", out v)) HudScale.SetResourceScale(v / 100f);
+						if (TryNum(hs, "resH", out v)) HudScale.SetResourceHeightFrac(v / 100f);
+						if (TryNum(hs, "resW", out v)) HudScale.SetResourceWidthScale(v / 100f);
+						if (TryNum(hs, "bl", out v)) HudScale.SetBottomLeftScale(v / 100f);
+						if (TryNum(hs, "tr", out v)) HudScale.SetLearningHelperScale(v / 100f);
+					}
+					if (root.TryGetProperty("brBacking", out JsonElement bb) && (bb.ValueKind == JsonValueKind.True || bb.ValueKind == JsonValueKind.False))
+					{
+						HudScale.SetRightHudBacking(bb.GetBoolean());
+					}
+					if (root.TryGetProperty("style", out JsonElement st) && st.ValueKind == JsonValueKind.Object)
+					{
+						float sz = TryNum(st, "size", out float sVal) ? sVal : flatSize;
+						float al = TryNum(st, "alpha", out float aVal) ? aVal : flatAlpha;
+						string sh = TryStr(st, "shape", flatShape);
+						SetFlatStyle(sz, al, sh);
+					}
+					if (root.TryGetProperty("buttons", out JsonElement btns) && btns.ValueKind == JsonValueKind.Array)
+					{
+						List<FlatButton> parsed = ParseButtonsArray(btns);
+						if (parsed.Count > 0)
+						{
+							flatButtons = parsed;
+							SelectedFlatId = flatButtons[0].Id;
+							SaveFlatButtons();
+						}
+					}
+					return true;
+				}
+			}
+			catch (Exception e)
+			{
+				error = e.Message;
+				return false;
+			}
+		}
+
+		private static List<FlatButton> ParseButtonsArray(JsonElement arr)
+		{
+			var result = new List<FlatButton>();
+			int i = 0;
+			foreach (JsonElement el in arr.EnumerateArray())
+			{
+				if (el.ValueKind != JsonValueKind.Object)
+				{
+					continue;
+				}
+				string name = TryStr(el, "name", "");
+				if (string.IsNullOrEmpty(name))
+				{
+					continue;
+				}
+				string id = TryStr(el, "id", "b" + (++flatNextSeq + i));
+				float nx = TryNum(el, "nx", out float vnx) ? vnx : (TryNum(el, "x", out float vx) ? vx / 1024f : 0.5f);
+				float ny = TryNum(el, "ny", out float vny) ? vny : (TryNum(el, "y", out float vy) ? vy / 576f : 0.5f);
+				float sz = TryNum(el, "size", out float vsz) ? vsz : 0f;
+				string label = TryStr(el, "label", name);
+				string sub = TryStr(el, "sub", "");
+				bool showSub = el.TryGetProperty("showSub", out JsonElement ss) && ss.ValueKind == JsonValueKind.True;
+				string kind = TryStr(el, "kind", KindForName(name));
+				string shape = TryStr(el, "shape", "inherit");
+				string color = TryStr(el, "color", "default");
+				result.Add(new FlatButton
+				{
+					Id = id,
+					Name = name,
+					Label = label,
+					Sub = sub,
+					ShowSub = showSub,
+					Kind = kind,
+					Nx = Mathf.Clamp(nx, 0.01f, 0.99f),
+					Ny = Mathf.Clamp(ny, 0.01f, 0.99f),
+					Size = sz > 1f ? Mathf.Clamp(sz, 18f, 96f) : 0f,
+					Shape = (shape == "circle" || shape == "rounded" || shape == "pill") ? shape : "inherit",
+					Color = (color == "accent" || color == "blue" || color == "green" || color == "red") ? color : "default",
+				});
+				i++;
+			}
+			return result;
+		}
+
+		private static bool TryNum(JsonElement obj, string prop, out float value)
+		{
+			value = 0f;
+			if (!obj.TryGetProperty(prop, out JsonElement el) || el.ValueKind != JsonValueKind.Number)
+			{
+				return false;
+			}
+			value = (float)el.GetDouble();
+			return true;
+		}
+
+		private static string TryStr(JsonElement obj, string prop, string fallback)
+		{
+			return obj.TryGetProperty(prop, out JsonElement el) && el.ValueKind == JsonValueKind.String ? (el.GetString() ?? fallback) : fallback;
 		}
 
 		/// <summary>A place kept in mobile.txt ("X,Y", interface units); false when there is none or it does not read.</summary>
@@ -186,8 +896,8 @@ namespace PortMobile
 				return false;
 			}
 			string[] parts = text.Split(',');
-			var inv = System.Globalization.CultureInfo.InvariantCulture;
-			if (parts.Length == 2 && float.TryParse(parts[0], System.Globalization.NumberStyles.Float, inv, out float x) && float.TryParse(parts[1], System.Globalization.NumberStyles.Float, inv, out float y))
+			var inv = CultureInfo.InvariantCulture;
+			if (parts.Length == 2 && float.TryParse(parts[0], NumberStyles.Float, inv, out float x) && float.TryParse(parts[1], NumberStyles.Float, inv, out float y))
 			{
 				place = new Vector2(x, y);
 				return true;
@@ -198,11 +908,11 @@ namespace PortMobile
 		/// <summary>A place as mobile.txt keeps it.</summary>
 		internal static string PlaceText(Vector2 place)
 		{
-			var inv = System.Globalization.CultureInfo.InvariantCulture;
+			var inv = CultureInfo.InvariantCulture;
 			return place.x.ToString("F0", inv) + "," + place.y.ToString("F0", inv);
 		}
 
-		// ---- the keys ----
+		// ---- the wheel's keys ----
 
 		internal static List<WheelKey> Keys
 		{
@@ -216,7 +926,6 @@ namespace PortMobile
 			}
 		}
 
-		/// <summary>The player's text for a key ("" when it has none).</summary>
 		internal static string CustomLabel(WheelKey key)
 		{
 			if (!labels.TryGetValue(key.Name, out string text))
@@ -226,7 +935,6 @@ namespace PortMobile
 			return text;
 		}
 
-		/// <summary>Sets the player's text for a key (empty: back to the key itself) and keeps it.</summary>
 		internal static void SetLabel(WheelKey key, string text)
 		{
 			text = (text ?? "").Replace('\n', ' ').Replace('\r', ' ').Trim();
@@ -241,31 +949,42 @@ namespace PortMobile
 			Settings.Set("keyWheelKeys", string.Join(",", names));
 		}
 
-		/// <summary>The wheel is on the screen: drawn in the last few frames (not in the screenshot mode, nor while the game loads).</summary>
+		/// <summary>The keys are on the screen: drawn in the last few frames.</summary>
 		internal static bool Drawn => Time.frameCount - drawnFrame <= 3;
 
-		/// <summary>Whether the wheel holds a 左键 or a 右键 of its own (MouseButtons keeps the right button on for them).</summary>
-		internal static bool HasMouseKeys => names.Contains(MouseLeftName) || names.Contains(MouseRightName);
+		/// <summary>Whether the wheel or flat pad holds a 左键 or a 右键 of its own.</summary>
+		internal static bool HasMouseKeys => IsFlatMode ? HandlesMouseButtons : (names.Contains(MouseLeftName) || names.Contains(MouseRightName));
 
-		/// <summary>Whether this point (interface units) is on the wheel as it was last drawn: its button, and its keys while it is open.</summary>
+		/// <summary>Whether this point (interface units) is on one of the virtual buttons.</summary>
 		internal static bool Covers(Vector2 ui)
 		{
 			return Drawn && OnWheel(ui);
 		}
 
-		/// <summary>Whether a finger at this point (window pixels) is on the wheel: its button, or a key of the open ring.</summary>
+		/// <summary>Whether a finger at this point (window pixels) is on one of the virtual buttons.</summary>
 		internal static bool At(Vector2 pixels)
 		{
 			return Enabled && Current.ProgramState == ProgramState.Playing && Time.frameCount - drawnFrame <= 3 && OnWheel(pixels / Prefs.UIScale);
 		}
 
-		/// <summary>
-		/// The windows' squares, not the discs drawn in them: a window takes every press on it, in its corners too. Told by
-		/// circles, a press in a corner of the button's window spent a right click waiting for the next touch on nothing,
-		/// and one just beside the window was a left click while the right one went on waiting.
-		/// </summary>
 		private static bool OnWheel(Vector2 ui)
 		{
+			if (IsFlatMode)
+			{
+				if (HudEditor.ModalSubDialogOpen || HudEditor.CoversUiPoint(ui))
+				{
+					return false;
+				}
+				int count = Math.Min(flatLastDrawnCount, flatButtons.Count);
+				for (int i = 0; i < count; i++)
+				{
+					if (flatButtons[i].ShownRect.width > 0.5f && flatButtons[i].ShownRect.Contains(ui))
+					{
+						return true;
+					}
+				}
+				return false;
+			}
 			if (Square(shownCenter, HubSize).Contains(ui))
 			{
 				return true;
@@ -283,13 +1002,13 @@ namespace PortMobile
 			return false;
 		}
 
-		/// <summary>
-		/// Whether the wheel's button lies on this rect (interface units) where it rests: as it was last drawn, or, while a
-		/// finger drags it, where the finger picked it up. The mouse buttons' first places make room for it there (it is
-		/// drawn above them), and they do not follow the finger.
-		/// </summary>
 		internal static bool RestsOn(Rect rect, out Rect hub)
 		{
+			if (IsFlatMode)
+			{
+				hub = default(Rect);
+				return false;
+			}
 			hub = Square(touching == HubTouch && dragged ? pickedUpAt : shownCenter, HubSize);
 			return Drawn && hub.Overlaps(rect);
 		}
@@ -299,9 +1018,9 @@ namespace PortMobile
 			return new Rect(center.x - size / 2f, center.y - size / 2f, size, size);
 		}
 
-		private static LatchedKey Latched(WheelKey key)
+		private static LatchedKey Latched(string keyName)
 		{
-			switch (key.Name)
+			switch (keyName)
 			{
 				case ShiftName: return LatchedKey.Shift;
 				case CtrlName: return LatchedKey.Ctrl;
@@ -310,29 +1029,46 @@ namespace PortMobile
 			}
 		}
 
-		private static bool IsOn(WheelKey key)
+		private static bool IsOn(string keyName)
 		{
-			LatchedKey latched = Latched(key);
+			if (keyName == SquadTapName)
+			{
+				return Squad.Enabled;
+			}
+			LatchedKey latched = Latched(keyName);
 			if (latched != null)
 			{
 				return latched.On;
 			}
-			return key.Name == MouseMiddleName && MouseButtons.Active == MouseButtons.Middle;
+			return keyName == MouseMiddleName && MouseButtons.Active == MouseButtons.Middle;
 		}
 
-		/// <summary>A tap on one of the phone's own keys: Ctrl, Shift or Alt on or off; the middle mouse button on (tapped again: back to the left one).</summary>
-		private static void Toggle(WheelKey key)
+		private static void Toggle(string keyName)
 		{
-			if (key.Name == ReportName)
+			if (keyName == SquadTapName)
 			{
-				// The ring closes first: the screenshot is of the game. Then the player may say what went wrong.
+				expanded = false;
+				bool next = !Squad.Enabled;
+				Squad.SetEnabled(next);
+				(next ? SoundDefOf.Checkbox_TurnedOn : SoundDefOf.Checkbox_TurnedOff).PlayOneShotOnCamera();
+				return;
+			}
+			if (keyName == ReportName)
+			{
 				expanded = false;
 				SoundDefOf.Tick_High.PlayOneShotOnCamera();
 				Recorder.Mark(askForWords: true);
 				return;
 			}
+			if (keyName == GearName)
+			{
+				expanded = false;
+				SoundDefOf.Tick_High.PlayOneShotOnCamera();
+				HudEditor.ToggleOpen();
+				return;
+			}
 			bool on;
-			LatchedKey latched = Latched(key);
+			LatchedKey latched = Latched(keyName);
 			if (latched != null)
 			{
 				on = !latched.On;
@@ -357,6 +1093,8 @@ namespace PortMobile
 			{
 				ReleaseKey();
 				expanded = false;
+				flatTouching = -1;
+				EditMode = false;
 			}
 		}
 
@@ -368,11 +1106,9 @@ namespace PortMobile
 
 		private static Vector2 DefaultCenter()
 		{
-			// The left edge, a little below the middle.
 			return new Vector2(14f + HubSize / 2f, Mathf.Round(UI.screenHeight * 0.55f));
 		}
 
-		/// <summary>What a key shows on the wheel: the key it is bound to ("" when none), the keyboard key or combination, or the phone key's name.</summary>
 		internal static string KeyText(WheelKey key)
 		{
 			if (key.IsRaw)
@@ -387,8 +1123,10 @@ namespace PortMobile
 					case CtrlName: return "Ctrl";
 					case AltName: return "Alt";
 					case ReportName: return Texts.Chinese ? "记录\n问题" : "Report";
+					case GearName: return "⚙";
 					case MouseLeftName: return MouseButtons.Name(MouseButtons.Left);
 					case MouseRightName: return MouseButtons.Name(MouseButtons.Right);
+					case SquadTapName: return Texts.Chinese ? "点移" : "TapMv";
 					default: return MouseButtons.Name(MouseButtons.Middle);
 				}
 			}
@@ -396,7 +1134,6 @@ namespace PortMobile
 			return bound == KeyCode.None ? "" : bound.ToStringReadable();
 		}
 
-		/// <summary>The modifiers' names in GLFW's mods, in the order they are written and pressed (Ctrl+Shift+Alt+).</summary>
 		internal static string ModifierText(int mods)
 		{
 			string text = "";
@@ -410,7 +1147,6 @@ namespace PortMobile
 			return text;
 		}
 
-		/// <summary>The key a binding answers to now (the player's first choice, else the second); None when it has none a finger can give.</summary>
 		internal static KeyCode BoundKey(KeyBindingDef def)
 		{
 			KeyCode key = KeyCode.None;
@@ -428,7 +1164,6 @@ namespace PortMobile
 			return GlfwKey(key) < 0 ? KeyCode.None : key;
 		}
 
-		/// <summary>The GLFW key code of a Unity key code (what the engine turns back into the same KeyCode); -1 for none (mouse buttons, keys GLFW does not have).</summary>
 		internal static int GlfwKey(KeyCode key)
 		{
 			int k = (int)key;
@@ -487,7 +1222,6 @@ namespace PortMobile
 			int glfw = GlfwKey(BoundKey(def));
 			if (glfw < 0)
 			{
-				// No key to press: the player picks one now (BindKeys), and the next tap presses it.
 				Messages.Message(Texts.Chinese ? "“" + def.LabelCap + "”还没有绑定键盘按键：先选一个，之后点这个键就会按它。" : "\"" + def.LabelCap + "\" has no key yet: choose one, then this button presses it.", MessageTypeDefOf.NeutralEvent, false);
 				BindKeys.Ask(def);
 				return;
@@ -495,10 +1229,6 @@ namespace PortMobile
 			HoldCombination(0, glfw);
 		}
 
-		/// <summary>
-		/// A key and its modifiers down: the modifiers first (Ctrl, Shift, Alt; those switched on in the wheel are down
-		/// already), then the key, as fingers on a keyboard do; the engine reads the modifiers from the keys it sees held.
-		/// </summary>
 		private static void HoldCombination(int mods, int key)
 		{
 			ReleaseKey();
@@ -518,7 +1248,6 @@ namespace PortMobile
 			traced = false;
 		}
 
-		/// <summary>A binding's key pressed and let go at once, for a button that stands in for it (LandingConfirm's rotate buttons).</summary>
 		internal static void TapKey(KeyBindingDef def)
 		{
 			int glfw = GlfwKey(BoundKey(def));
@@ -531,7 +1260,6 @@ namespace PortMobile
 			glfwAndroidInjectKey(glfw, Release, mods);
 		}
 
-		/// <summary>The keys of the last key up again, the other way round.</summary>
 		private static void ReleaseKey()
 		{
 			for (int i = held.Count - 1; i >= 0; i--)
@@ -543,12 +1271,15 @@ namespace PortMobile
 
 		// ---- every frame ----
 
-		/// <summary>Once a frame: the finger that holds a key or drags the button followed; everything let go when no game is played.</summary>
 		public static void Update()
 		{
+			if (IsFlatMode)
+			{
+				UpdateFlat();
+				return;
+			}
 			if (!Enabled && (expanded || touching != NoTouch))
 			{
-				// Put away (a keyboard came): what a finger held on it goes up.
 				expanded = false;
 				touching = NoTouch;
 				ReleaseKey();
@@ -579,19 +1310,16 @@ namespace PortMobile
 			{
 				if (!restedLong && IsMouseKey(touching, MouseRightName) && Time.realtimeSinceStartupAsDouble - touchTime >= Touch.HoldSeconds)
 				{
-					// As on the round 右键: the lock comes when the finger lifts, the sound now.
 					restedLong = true;
 					MouseButtons.HoldSound();
 				}
 				if (Touch.Verbose && held.Count > 0 && !traced && Time.frameCount > heldFrame + 2)
 				{
-					// What the engine sees of a key held from the wheel (touch-verbose.txt).
 					traced = true;
 					Console.WriteLine("[mobile] key wheel holds " + string.Join(",", held) + ": the engine sees Ctrl " + Input.GetKey(KeyCode.LeftControl) + ", Shift " + Input.GetKey(KeyCode.LeftShift) + ", Alt " + Input.GetKey(KeyCode.LeftAlt) + ", any key " + Input.anyKey);
 				}
 				return;
 			}
-			// The finger lifted.
 			int was = touching;
 			touching = NoTouch;
 			ReleaseKey();
@@ -609,7 +1337,6 @@ namespace PortMobile
 			}
 			else if (was == SetupSlot && Current.ProgramState == ProgramState.Playing)
 			{
-				// The ring closes: it would lie over the setup window (it is drawn above every window).
 				expanded = false;
 				Find.WindowStack.Add(new Dialog_KeyWheel());
 			}
@@ -630,25 +1357,192 @@ namespace PortMobile
 				}
 				if (on)
 				{
-					// The right click is for the map: the ring closes (its button says "右键" meanwhile), as for 记录问题.
 					expanded = false;
 				}
 			}
 		}
 
-		/// <summary>Whether this key of the ring (an index of Keys) is the wheel's 左键 or 右键 (MouseLeftName, MouseRightName).</summary>
+		private static void UpdateFlat()
+		{
+			if (!Enabled || Current.ProgramState != ProgramState.Playing)
+			{
+				HasGuideX = false;
+				HasGuideY = false;
+				if (flatTouching >= 0)
+				{
+					if (flatDragged)
+					{
+						SaveFlatButtons();
+					}
+					flatTouching = -1;
+					flatDragged = false;
+				}
+				if (held.Count > 0)
+				{
+					ReleaseKey();
+				}
+				return;
+			}
+			if (flatTouching < 0)
+			{
+				HasGuideX = false;
+				HasGuideY = false;
+				if (held.Count > 0)
+				{
+					ReleaseKey();
+				}
+				return;
+			}
+			bool down = Input.GetMouseButton(0);
+			if (down)
+			{
+				if (EditMode)
+				{
+					if (flatTouching < flatButtons.Count)
+					{
+						Vector2 at = UI.MousePositionOnUIInverted;
+						if (!flatDragged && (at - flatTouchStart).magnitude > 5f)
+						{
+							flatDragged = true;
+						}
+						if (flatDragged)
+						{
+							FlatButton btn = flatButtons[flatTouching];
+							Vector2 target = at + flatGrabOffset;
+							float w = UI.screenWidth > 0 ? UI.screenWidth : 1024f;
+							float h = UI.screenHeight > 0 ? UI.screenHeight : 576f;
+							if (HudEditor.SnapToGrid)
+							{
+								float gx = 8f * (w / 1024f);
+								float gy = 8f * (h / 576f);
+								target.x = Mathf.Round(target.x / gx) * gx;
+								target.y = Mathf.Round(target.y / gy) * gy;
+							}
+							float bestDx = 6f, bestDy = 6f;
+							float snapX = target.x, snapY = target.y;
+							bool gxHit = false, gyHit = false;
+							for (int j = 0; j < flatButtons.Count; j++)
+							{
+								if (j == flatTouching)
+								{
+									continue;
+								}
+								Vector2 c = flatButtons[j].ShownRect.center;
+								float dx = Mathf.Abs(c.x - target.x);
+								if (dx < bestDx)
+								{
+									bestDx = dx;
+									snapX = c.x;
+									gxHit = true;
+								}
+								float dy = Mathf.Abs(c.y - target.y);
+								if (dy < bestDy)
+								{
+									bestDy = dy;
+									snapY = c.y;
+									gyHit = true;
+								}
+							}
+							HasGuideX = gxHit;
+							HasGuideY = gyHit;
+							if (gxHit)
+							{
+								target.x = snapX;
+								GuideX = snapX;
+							}
+							if (gyHit)
+							{
+								target.y = snapY;
+								GuideY = snapY;
+							}
+							btn.Nx = Mathf.Clamp(target.x / w, 0.02f, 0.98f);
+							btn.Ny = Mathf.Clamp(target.y / h, 0.02f, 0.98f);
+						}
+						else
+						{
+							HasGuideX = false;
+							HasGuideY = false;
+						}
+					}
+					return;
+				}
+				HasGuideX = false;
+				HasGuideY = false;
+				if (!flatRestedLong && flatTouching < flatButtons.Count && flatButtons[flatTouching].Name == MouseRightName && Time.realtimeSinceStartupAsDouble - flatTouchTime >= Touch.HoldSeconds)
+				{
+					flatRestedLong = true;
+					MouseButtons.HoldSound();
+				}
+				return;
+			}
+
+			HasGuideX = false;
+			HasGuideY = false;
+			int was = flatTouching;
+			bool wasDragged = flatDragged;
+			bool wasRestedLong = flatRestedLong;
+			flatTouching = -1;
+			flatDragged = false;
+			flatRestedLong = false;
+			ReleaseKey();
+
+			if (was < 0 || was >= flatButtons.Count)
+			{
+				return;
+			}
+			FlatButton released = flatButtons[was];
+			if (EditMode)
+			{
+				if (wasDragged)
+				{
+					SaveFlatButtons();
+				}
+				else if (released.Name == GearName)
+				{
+					HudEditor.ToggleOpen();
+				}
+				return;
+			}
+			if (released.Name == GearName)
+			{
+				Toggle(GearName);
+			}
+			else if (released.Name == ReportName)
+			{
+				Toggle(ReportName);
+			}
+			else if (released.Name == MouseLeftName)
+			{
+				MouseButtons.TapLeft("a tap on direct 左键");
+			}
+			else if (released.Name == MouseRightName)
+			{
+				if (wasRestedLong)
+				{
+					MouseButtons.LockRight("a hold on direct 右键");
+				}
+				else
+				{
+					MouseButtons.TapRight("a tap on direct 右键");
+				}
+			}
+		}
+
 		private static bool IsMouseKey(int index, string name)
 		{
 			return index >= 0 && index < Keys.Count && Keys[index].Name == name;
 		}
 
-		/// <summary>A round button's centre kept on the screen (two units from its edges).</summary>
 		internal static Vector2 Clamp(Vector2 center, float radius)
 		{
-			return new Vector2(Mathf.Clamp(center.x, radius + 2f, UI.screenWidth - radius - 2f), Mathf.Clamp(center.y, radius + 2f, UI.screenHeight - radius - 2f));
+			return Clamp(center, radius, radius);
 		}
 
-		/// <summary>From the end of the play screen's interface, every frame: the button's window, and the keys' while it is open.</summary>
+		internal static Vector2 Clamp(Vector2 center, float halfW, float halfH)
+		{
+			return new Vector2(Mathf.Clamp(center.x, halfW + 2f, UI.screenWidth - halfW - 2f), Mathf.Clamp(center.y, halfH + 2f, UI.screenHeight - halfH - 2f));
+		}
+
 		public static void OnGui()
 		{
 			if (!Enabled || Current.ProgramState != ProgramState.Playing || Current.Game == null || Find.UIRoot == null || LongEventHandler.ShouldWaitForEvent)
@@ -657,6 +1551,11 @@ namespace PortMobile
 			}
 			if (Find.UIRoot.screenshotMode != null && Find.UIRoot.screenshotMode.FiltersCurrentEvent)
 			{
+				return;
+			}
+			if (IsFlatMode)
+			{
+				OnGuiFlat();
 				return;
 			}
 			if (hubCenter.x < 0f)
@@ -668,7 +1567,6 @@ namespace PortMobile
 			drawnFrame = Time.frameCount;
 			if (expanded)
 			{
-				// One window for each key: the gaps between them stay the map's.
 				List<WheelKey> defs = Keys;
 				Layout(defs.Count + 1);
 				for (int i = 0; i < slotCenters.Count; i++)
@@ -683,12 +1581,132 @@ namespace PortMobile
 			Find.WindowStack.ImmediateWindow(HubId, hubRect, WindowLayer.Super, DrawHub, doBackground: false, absorbInputAroundWindow: false, shadowAlpha: 0f);
 		}
 
-		/// <summary>
-		/// The keys' centres: on rings around the button, the first one beside the button and the rest alternately to
-		/// either side of the direction of the middle of the screen; places off the screen, over the camera's hole or on
-		/// the mouse buttons (MouseButtons: a key there would take their touches, or they the key's) are passed over, and a
-		/// ring that is full gives way to a wider one.
-		/// </summary>
+		private static readonly List<Rect> yieldFloatMenus = new List<Rect>();
+		private static readonly List<Rect> yieldDialogs = new List<Rect>();
+		private static readonly List<Rect> yieldMainTabs = new List<Rect>();
+
+		private static void CollectYieldRects()
+		{
+			yieldFloatMenus.Clear();
+			yieldDialogs.Clear();
+			yieldMainTabs.Clear();
+			if (EditMode || Find.WindowStack == null)
+			{
+				return;
+			}
+			var windows = Find.WindowStack.Windows;
+			for (int i = 0; i < windows.Count; i++)
+			{
+				Window w = windows[i];
+				if (w == null || !w.IsOpen || w is ImmediateWindow || w is Dialog_HudAndKeys)
+				{
+					continue;
+				}
+				Rect r = w.windowRect;
+				if (r.width < 1f || r.height < 1f)
+				{
+					continue;
+				}
+				if (HudScale.BottomBarExtra > 0.5f && w is MainTabWindow && !(w is MainTabWindow_Inspect) && Mathf.Abs(r.yMax - (UI.screenHeight - HudScale.VanillaBarHeight)) <= 2f)
+				{
+					r.y -= HudScale.BottomBarExtra;
+				}
+				if (!Compat.On && !(w is MainTabWindow_Inspect))
+				{
+					r = WindowFit.Drawn(r);
+				}
+				if (w is FloatMenu)
+				{
+					yieldFloatMenus.Add(r);
+				}
+				else if (w.layer == WindowLayer.Dialog)
+				{
+					yieldDialogs.Add(r);
+				}
+				else if (w is MainTabWindow && !(w is MainTabWindow_Inspect) && !(w is MainTabWindow_Architect))
+				{
+					yieldMainTabs.Add(r);
+				}
+			}
+		}
+
+		private static bool ShouldYieldFlatButton(FlatButton btn, Rect placed)
+		{
+			if (EditMode)
+			{
+				return false;
+			}
+			for (int i = 0; i < yieldFloatMenus.Count; i++)
+			{
+				if (placed.Overlaps(yieldFloatMenus[i]))
+				{
+					return true;
+				}
+			}
+			for (int i = 0; i < yieldDialogs.Count; i++)
+			{
+				if (placed.Overlaps(yieldDialogs[i]))
+				{
+					return true;
+				}
+			}
+			if (yieldMainTabs.Count > 0)
+			{
+				bool isMouseTool = btn.Kind == "lmb" || btn.Kind == "rmb" || btn.Name == MouseMiddleName;
+				if (!isMouseTool)
+				{
+					for (int i = 0; i < yieldMainTabs.Count; i++)
+					{
+						if (placed.Overlaps(yieldMainTabs[i]))
+						{
+							return true;
+						}
+					}
+				}
+			}
+			return false;
+		}
+
+		private static void OnGuiFlat()
+		{
+			if (HudEditor.ModalSubDialogOpen)
+			{
+				flatLastDrawnCount = 0;
+				return;
+			}
+			CollectYieldRects();
+			float unit = Mathf.Clamp(UI.screenHeight / 576f, 0.85f, 1.65f);
+			int count = flatButtons.Count;
+			flatLastDrawnCount = count;
+			for (int i = 0; i < count; i++)
+			{
+				FlatButton btn = flatButtons[i];
+				string shape = (btn.Shape == "circle" || btn.Shape == "rounded" || btn.Shape == "pill") ? btn.Shape : flatShape;
+				float baseSz = (btn.Size > 1f ? btn.Size : flatSize) * unit;
+				float w = shape == "pill" ? baseSz * 1.48f : baseSz;
+				float h = shape == "pill" ? baseSz * 0.84f : baseSz;
+				Vector2 rawCenter = new Vector2(btn.Nx * UI.screenWidth, btn.Ny * UI.screenHeight);
+				Vector2 clamped = Clamp(rawCenter, w / 2f, h / 2f);
+				Rect placed = Cutout.ClearOf(new Rect(clamped.x - w / 2f, clamped.y - h / 2f, w, h));
+				if (ShouldYieldFlatButton(btn, placed))
+				{
+					btn.ShownRect = default(Rect);
+					if (flatTouching == i)
+					{
+						flatTouching = -1;
+						flatDragged = false;
+						flatRestedLong = false;
+						ReleaseKey();
+					}
+					continue;
+				}
+				btn.ShownRect = placed;
+				int idx = i;
+				Find.WindowStack.ImmediateWindow(FlatIdBase + i, placed, WindowLayer.SubSuper, () => DrawFlatSlot(idx), doBackground: false, absorbInputAroundWindow: false, shadowAlpha: 0f);
+			}
+			drawnFrame = Time.frameCount;
+		}
+
 		private static void Layout(int count)
 		{
 			slotCenters.Clear();
@@ -716,7 +1734,7 @@ namespace PortMobile
 			}
 		}
 
-		// ---- drawing ----
+		// ---- drawing textures ----
 
 		private static Texture2D Disc
 		{
@@ -734,8 +1752,7 @@ namespace PortMobile
 						{
 							float d = new Vector2(x + 0.5f - size / 2f, y + 0.5f - size / 2f).magnitude;
 							float alpha = Mathf.Clamp01(r - d + 0.5f);
-							// A lighter rim, three pixels wide.
-							byte shade = (byte)(d > r - 3f ? 255 : 200);
+							byte shade = (byte)(d > r - 3f ? 255 : 205);
 							pixels[y * size + x] = new Color32(shade, shade, shade, (byte)(alpha * 255f));
 						}
 					}
@@ -746,7 +1763,69 @@ namespace PortMobile
 			}
 		}
 
-		/// <summary>A round key or button: the disc in its colour, the label in the middle (the mouse buttons are drawn so too).</summary>
+		private static Texture2D RoundedTex
+		{
+			get
+			{
+				if (roundedTex == null)
+				{
+					roundedTex = MakeRoundedRectTex(96, 96, 20f);
+				}
+				return roundedTex;
+			}
+		}
+
+		private static Texture2D PillTex
+		{
+			get
+			{
+				if (pillTex == null)
+				{
+					pillTex = MakeRoundedRectTex(128, 72, 34f);
+				}
+				return pillTex;
+			}
+		}
+
+		private static Texture2D MakeRoundedRectTex(int w, int h, float radius)
+		{
+			var tex = new Texture2D(w, h, TextureFormat.RGBA32, false);
+			var pixels = new Color32[w * h];
+			float halfW = w * 0.5f - 1f;
+			float halfH = h * 0.5f - 1f;
+			float r = Mathf.Min(radius, Mathf.Min(halfW, halfH));
+			float bx = halfW - r;
+			float by = halfH - r;
+			for (int y = 0; y < h; y++)
+			{
+				for (int x = 0; x < w; x++)
+				{
+					float px = Mathf.Abs(x + 0.5f - w * 0.5f) - bx;
+					float py = Mathf.Abs(y + 0.5f - h * 0.5f) - by;
+					float qx = Mathf.Max(px, 0f);
+					float qy = Mathf.Max(py, 0f);
+					float dist = Mathf.Sqrt(qx * qx + qy * qy) + Mathf.Min(Mathf.Max(px, py), 0f) - r;
+					float alpha = Mathf.Clamp01(0.5f - dist);
+					byte shade = (byte)(dist > -3.2f ? 255 : 205);
+					pixels[y * w + x] = new Color32(shade, shade, shade, (byte)(alpha * 255f));
+				}
+			}
+			tex.SetPixels32(pixels);
+			tex.Apply();
+			return tex;
+		}
+
+		private static Texture2D ShapeTex(string shape)
+		{
+			switch (shape)
+			{
+				case "circle": return Disc;
+				case "pill": return PillTex;
+				default: return RoundedTex;
+			}
+		}
+
+		/// <summary>A round key or button: the disc in its colour, the label in the middle (MouseButtons shares this).</summary>
 		internal static void DrawRound(Rect rect, Color fill, string label, GameFont font)
 		{
 			if (Event.current.type != EventType.Repaint)
@@ -770,12 +1849,156 @@ namespace PortMobile
 			GUI.color = colour;
 		}
 
+		private static void DrawFlatSlot(int idx)
+		{
+			if (idx < 0 || idx >= flatButtons.Count)
+			{
+				return;
+			}
+			FlatButton btn = flatButtons[idx];
+			Rect rect = new Rect(0f, 0f, btn.ShownRect.width, btn.ShownRect.height);
+			if (!btn.CheckedResolve)
+			{
+				btn.Resolved = WheelKey.Named(btn.Name);
+				btn.CheckedResolve = true;
+			}
+			WheelKey key = btn.Resolved;
+			bool heldNow = flatTouching == idx;
+			string shape = (btn.Shape == "circle" || btn.Shape == "rounded" || btn.Shape == "pill") ? btn.Shape : flatShape;
+
+			float a = heldNow ? Mathf.Min(1f, flatAlpha + 0.16f) : flatAlpha;
+			Color fill = FlatBaseColor(btn.Color, a);
+			string mainLabel = !string.IsNullOrEmpty(btn.Label) ? btn.Label : (key != null ? key.Label : btn.Name);
+			string subLabel = btn.ShowSub ? (btn.Sub ?? "") : "";
+
+			if (btn.Name == GearName)
+			{
+				fill = EditMode ? new Color(0.85f, 0.58f, 0.16f, 0.96f) : new Color(0.18f, 0.24f, 0.34f, a);
+			}
+			else if (btn.Name == SquadTapName)
+			{
+				if (Squad.Enabled)
+				{
+					fill = new Color(0.20f, 0.68f, 0.36f, Mathf.Max(a, 0.94f));
+					subLabel = Texts.Chinese ? "开" : "ON";
+				}
+			}
+			else if (btn.Name == MouseRightName && MouseButtons.RightLook(heldNow && flatRestedLong && !EditMode, Mathf.Max(a, 0.92f), out Color rightFill, out string word))
+			{
+				fill = rightFill;
+				subLabel = word;
+			}
+			else if (key != null && key.IsSwitch && btn.Name != ReportName && btn.Name != GearName && btn.Name != MouseLeftName && btn.Name != MouseRightName)
+			{
+				if (IsOn(btn.Name))
+				{
+					fill = new Color(0.85f, 0.65f, 0.20f, 0.98f);
+				}
+			}
+			else if (heldNow && !EditMode)
+			{
+				fill = new Color(0.85f, 0.65f, 0.20f, 0.98f);
+			}
+
+			if (Event.current.type == EventType.Repaint)
+			{
+				Color oldColor = GUI.color;
+				TextAnchor oldAnchor = Text.Anchor;
+				GameFont oldFont = Text.Font;
+				bool oldWrap = Text.WordWrap;
+
+				GUI.color = fill;
+				GUI.DrawTexture(rect, ShapeTex(shape));
+
+				if (EditMode)
+				{
+					bool isOverlap = HudEditor.IsButtonOverlapping(btn.Id);
+					bool isSel = SelectedFlatId == btn.Id;
+					Color border = isOverlap
+						? new Color(0.96f, 0.28f, 0.28f, 0.96f)
+						: (isSel ? new Color(1f, 0.85f, 0.2f, 0.98f) : new Color(0.45f, 0.82f, 1f, 0.60f));
+					DrawOutline(rect.ContractedBy(1f), (isOverlap || isSel) ? 2f : 1f, border);
+				}
+
+				GUI.color = Color.white;
+				Text.Anchor = TextAnchor.MiddleCenter;
+				Text.WordWrap = false;
+				bool compact = rect.height < 36f;
+				Rect labelRect = new Rect(0f, -1f, rect.width, rect.height + 2f);
+				if (!string.IsNullOrEmpty(subLabel))
+				{
+					string displayText = mainLabel + "\n<color=#b4becb>" + subLabel + "</color>";
+					Text.Font = compact ? GameFont.Tiny : (mainLabel.Length <= 2 ? GameFont.Small : GameFont.Tiny);
+					Widgets.Label(labelRect, displayText);
+				}
+				else
+				{
+					Text.Font = (mainLabel.Length <= 2 && rect.height >= 28f) ? GameFont.Small : GameFont.Tiny;
+					Widgets.Label(labelRect, mainLabel);
+				}
+
+				Text.WordWrap = oldWrap;
+				Text.Anchor = oldAnchor;
+				Text.Font = oldFont;
+				GUI.color = oldColor;
+			}
+
+			if (Event.current.type == EventType.MouseDown && Event.current.button == 0 && Mouse.IsOver(rect) && !HudEditor.ModalSubDialogOpen && !HudEditor.CoversUiPoint(UI.MousePositionOnUIInverted))
+			{
+				flatTouching = idx;
+				flatTouchStart = UI.MousePositionOnUIInverted;
+				flatGrabOffset = btn.ShownRect.center - flatTouchStart;
+				flatDragged = false;
+				flatRestedLong = false;
+				flatTouchTime = Time.realtimeSinceStartupAsDouble;
+
+				if (EditMode)
+				{
+					SelectedFlatId = btn.Id;
+				}
+				else if (key != null)
+				{
+					if (key.Def != null)
+					{
+						HoldKey(key.Def);
+					}
+					else if (key.IsRaw)
+					{
+						HoldCombination(key.RawMods, key.RawKey);
+					}
+					else if (btn.Name == ShiftName || btn.Name == CtrlName || btn.Name == AltName || btn.Name == MouseMiddleName || btn.Name == SquadTapName)
+					{
+						Toggle(btn.Name);
+					}
+				}
+				Event.current.Use();
+			}
+		}
+
+		private static void DrawOutline(Rect r, float t, Color c)
+		{
+			Widgets.DrawBoxSolid(new Rect(r.x, r.y, r.width, t), c);
+			Widgets.DrawBoxSolid(new Rect(r.x, r.yMax - t, r.width, t), c);
+			Widgets.DrawBoxSolid(new Rect(r.x, r.y, t, r.height), c);
+			Widgets.DrawBoxSolid(new Rect(r.xMax - t, r.y, t, r.height), c);
+		}
+
+		private static Color FlatBaseColor(string name, float a)
+		{
+			switch (name)
+			{
+				case "accent": return new Color(0.75f, 0.56f, 0.16f, a);
+				case "blue": return new Color(0.18f, 0.36f, 0.62f, a);
+				case "green": return new Color(0.18f, 0.45f, 0.28f, a);
+				case "red": return new Color(0.58f, 0.20f, 0.20f, a);
+				default: return new Color(0.15f, 0.18f, 0.23f, a);
+			}
+		}
+
 		private static void DrawHub()
 		{
 			var rect = new Rect(0f, 0f, HubSize, HubSize);
-			bool held = touching == HubTouch;
-			// Closed, it says what is switched on: Ctrl, Shift, Alt, a mouse button other than the left (the right one is the
-			// mouse buttons' own, MouseButtons).
+			bool heldNow = touching == HubTouch;
 			string status = "";
 			if (!expanded)
 			{
@@ -785,7 +2008,7 @@ namespace PortMobile
 					status += (status.Length > 0 ? "\n" : "") + MouseButtons.Name(MouseButtons.Active);
 				}
 			}
-			Color fill = expanded ? new Color(0.35f, 0.45f, 0.6f, held ? 1f : 0.95f) : status.Length > 0 ? new Color(0.85f, 0.65f, 0.2f, held ? 1f : 0.95f) : new Color(0.25f, 0.27f, 0.3f, held ? 0.95f : 0.75f);
+			Color fill = expanded ? new Color(0.35f, 0.45f, 0.6f, heldNow ? 1f : 0.95f) : status.Length > 0 ? new Color(0.85f, 0.65f, 0.2f, heldNow ? 1f : 0.95f) : new Color(0.25f, 0.27f, 0.3f, heldNow ? 0.95f : 0.75f);
 			DrawRound(rect, fill, expanded ? (Texts.Chinese ? "收起" : "Close") : status.Length > 0 ? status : (Texts.Chinese ? "按键" : "Keys"), status.Length > 0 ? GameFont.Tiny : GameFont.Small);
 			if (Event.current.type == EventType.MouseDown && Event.current.button == 0 && Mouse.IsOver(rect))
 			{
@@ -801,43 +2024,38 @@ namespace PortMobile
 		private static void DrawSlot(int index)
 		{
 			var rect = new Rect(0f, 0f, SlotSize, SlotSize);
-			bool held = touching == index;
+			bool heldNow = touching == index;
 			string label;
 			Color fill;
 			if (index == SetupSlot)
 			{
 				label = Texts.Chinese ? "设置" : "Setup";
-				fill = new Color(0.3f, 0.3f, 0.32f, held ? 1f : 0.85f);
+				fill = new Color(0.3f, 0.3f, 0.32f, heldNow ? 1f : 0.85f);
 			}
 			else
 			{
 				WheelKey key = Keys[index];
 				label = KeyText(key);
 				string custom = CustomLabel(key);
-				// 左键 and 右键 are not switches of the wheel (MouseButtons holds what they switch): they light up as they are pressed.
-				bool on = key.IsSwitch && key.Name != ReportName && key.Name != MouseLeftName && key.Name != MouseRightName ? IsOn(key) : held;
+				bool on = key.IsSwitch && key.Name != ReportName && key.Name != GearName && key.Name != MouseLeftName && key.Name != MouseRightName ? IsOn(key.Name) : heldNow;
 				fill = label.Length == 0 ? new Color(0.3f, 0.2f, 0.2f, 0.7f) : on ? new Color(0.85f, 0.65f, 0.2f, 1f) : new Color(0.18f, 0.2f, 0.22f, 0.88f);
 				if (label.Length == 0)
 				{
 					label = "—";
 				}
-				else if (key.Name == MouseRightName && MouseButtons.RightLook(held && restedLong, 1f, out Color rightFill, out string word))
+				else if (key.Name == MouseRightName && MouseButtons.RightLook(heldNow && restedLong, 1f, out Color rightFill, out string word))
 				{
-					// As the round 右键 shows it: for the next touch, or locked (a finger that has rested long enough shows the
-					// lock before it lifts); the player's text for it in place of its name.
 					fill = rightFill;
 					label = (custom.Length > 0 ? custom : label) + "\n" + word;
 					custom = "";
 				}
 				else if (key.IsRaw && key.RawMods != 0)
 				{
-					// A combination a line a key: "Ctrl", "Shift", "A" (written in one line it wraps anywhere in the round key).
 					string modifiers = ModifierText(key.RawMods);
 					label = modifiers.TrimEnd('+').Replace("+", "\n") + "\n" + key.RawShown.Substring(modifiers.Length);
 				}
 				if (custom.Length > 0)
 				{
-					// The player's text, and the key itself small and grey under it.
 					string keyText = key.IsRaw ? key.RawShown : KeyText(key).Replace("\n", "");
 					bool both = keyText.Length > 0 && keyText != custom;
 					DrawRound(rect, fill, both ? custom + "\n<color=#b4b4b4>" + keyText + "</color>" : custom, !both && custom.Length <= 3 ? GameFont.Small : GameFont.Tiny);
@@ -864,13 +2082,12 @@ namespace PortMobile
 					}
 					else if (key.Name == MouseLeftName || key.Name == MouseRightName)
 					{
-						// As on the round buttons, what they do comes as the finger lifts (Update): a hold on 右键 locks it.
 						touchTime = Time.realtimeSinceStartupAsDouble;
 						restedLong = false;
 					}
 					else
 					{
-						Toggle(key);
+						Toggle(key.Name);
 					}
 				}
 				Event.current.Use();
@@ -882,23 +2099,112 @@ namespace PortMobile
 		public static void OptionRow(Listing_Standard listing)
 		{
 			bool check = enabled;
-			listing.CheckboxLabeled(Texts.Chinese ? "显示自定义按键盘" : "Show the key wheel", ref check, Texts.Chinese
-				? "游戏中屏幕边上的圆形“按键”按钮：点一下展开一圈按键，每个按键上写着它对应的键盘按键或组合键（按住就是按住那个键），再点一下收起；拖动可以移动位置。Ctrl、Shift、Alt 和鼠标中键是开关，点一下打开、再点一下关闭：开着 Ctrl 时，点屏幕和按别的键都带着 Ctrl；开着中键时，在屏幕上点一下就是鼠标中键点击。鼠标左键、右键是屏幕上单独的两个圆钮（见下一项），也可以在“设置”里加到按键盘上，用法一样（点按键盘上的“右键”后这一圈会收起，好点地图）。展开后最后一个按键“设置”可以从游戏快捷键和键盘全部按键里增删按键，勾选 Ctrl / Shift / Alt 可以添加组合键，点“改名”给按键起个名字（比如“征召”），显示在按键上。接着实体键盘时不显示。"
-				: "The round \"Keys\" button at the edge of the screen in a game: a tap opens a ring of keys, each showing the keyboard key or combination it stands for (holding it holds the key); another tap closes it; drag it to move it. Ctrl, Shift, Alt and the middle mouse button are switches, on with a tap and off with another: with Ctrl on, taps on the screen and the other keys come with Ctrl; with the middle button on, a tap on the screen is a middle click. The left and right mouse buttons are two round buttons of their own (the next option); the setup can put them on the wheel too, where they work the same (the ring closes after RMB, to leave the map free). The last key, \"Setup\", adds and removes keys from the game's key bindings and the whole keyboard; with Ctrl / Shift / Alt ticked it adds combinations. Not shown while a hardware keyboard is connected.", 30f, 0.6f);
+			listing.CheckboxLabeled(Texts.Chinese ? "显示虚拟按键" : "Show virtual keys", ref check, Texts.Chinese
+				? "开启屏幕虚拟按键。可选择“一级直出”（无二级圆盘，按预设平铺所有按键并通过屏幕上的 ⚙ 实时拖动与调节）或传统的“二级圆盘”（按键盘）。"
+				: "Show on-screen virtual keys, either in direct 1st-level mode (no radial hub; edit live via the ⚙ button) or the traditional key wheel.", 30f, 0.6f);
 			SetEnabled(check);
+
+			if (enabled)
+			{
+				string modeLabel = mode == ModeFlat
+					? (Texts.Chinese ? "一级直出（无二级菜单）" : "Direct flat buttons")
+					: (Texts.Chinese ? "二级圆盘（传统按键盘）" : "Radial wheel");
+				if (listing.ButtonTextLabeledPct(Texts.Chinese ? "虚拟按键模式" : "Virtual key mode", modeLabel, 0.6f, TextAnchor.MiddleLeft))
+				{
+					var choices = new List<FloatMenuOption>
+					{
+						new FloatMenuOption(Texts.Chinese ? "一级直出（无二级菜单）" : "Direct flat buttons", () => SetMode(ModeFlat)),
+						new FloatMenuOption(Texts.Chinese ? "二级圆盘（传统按键盘）" : "Radial wheel", () => SetMode(ModeWheel)),
+					};
+					Find.WindowStack.Add(new FloatMenu(choices));
+				}
+			}
+		}
+
+		/// <summary>Full key catalog helper shared with Dialog_KeyWheel and Dialog_AddFlatKey.</summary>
+		internal struct Choice
+		{
+			public string Category, Text;
+			public WheelKey Key;
+		}
+
+		internal static IEnumerable<Choice> BuildChoices(int mods, bool chinese)
+		{
+			string grey(string s) => "  <color=#999999>" + s + "</color>";
+			if (mods == 0)
+			{
+				foreach (string name in Specials)
+				{
+					WheelKey key = WheelKey.Named(name);
+					yield return new Choice { Category = chinese ? "手机按键" : "Phone keys", Text = key.Label + grey(DescribeBound(key, chinese)), Key = key };
+				}
+			}
+			string keyboard = mods == 0 ? (chinese ? "键盘按键" : "Keyboard") : (chinese ? "组合键" : "Combinations");
+			for (int i = 0; i < Keyboard.Length; i++)
+			{
+				WheelKey key = WheelKey.Raw(mods, Keyboard[i]);
+				yield return new Choice { Category = keyboard, Text = key.RawShown, Key = key };
+			}
+			foreach (KeyBindingDef def in DefDatabase<KeyBindingDef>.AllDefsListForReading.OrderBy(d => d.category != null ? d.category.index : 0))
+			{
+				string category = def.category != null ? def.category.LabelCap.ToString() : "";
+				if (mods == 0)
+				{
+					var key = new WheelKey(def.defName, def);
+					yield return new Choice { Category = category, Text = def.LabelCap + grey(DescribeBound(key, chinese)), Key = key };
+					continue;
+				}
+				int code = GlfwKey(BoundKey(def));
+				int index = Array.FindIndex(Keyboard, k => k.Code == code);
+				if (index >= 0)
+				{
+					WheelKey key = WheelKey.Raw(mods, Keyboard[index]);
+					yield return new Choice { Category = category, Text = def.LabelCap + grey(key.RawShown), Key = key };
+				}
+			}
+		}
+
+		internal static string DescribeBound(WheelKey key, bool chinese)
+		{
+			if (key.IsRaw)
+			{
+				return chinese ? "按住就是按住 " + key.RawShown : "held: " + key.RawShown + " held";
+			}
+			if (key.Def == null)
+			{
+				switch (key.Name)
+				{
+					case ShiftName:
+					case CtrlName:
+					case AltName:
+						return chinese ? "开关，开着时一直按住" : "switch: held while on";
+					case ReportName:
+						return chinese ? "出问题时点一下：截图并保存运行数据" : "save screenshot and state";
+					case GearName:
+						return chinese ? "打开游戏内 HUD 缩放与按键调试面板" : "open HUD scale & key layout editor";
+					case MouseLeftName:
+						return chinese ? "回到鼠标左键" : "left click mode";
+					case MouseRightName:
+						return chinese ? "点一下用一次右键，按住半秒锁定" : "tap for once, hold to lock RMB";
+					default:
+						return chinese ? "开关，点屏幕即为鼠标中键" : "toggle middle mouse click";
+				}
+			}
+			string text = KeyText(key);
+			return text.Length == 0 ? (chinese ? "未绑定" : "unbound") : text;
 		}
 	}
 
-	/// <summary>The setup of the key wheel: its keys (moved, taken out), the keys to add from, the defaults, the round buttons' places.</summary>
+	/// <summary>Setup dialog for traditional radial Wheel mode.</summary>
 	internal sealed class Dialog_KeyWheel : Window
 	{
 		private Vector2 chosenScroll, allScroll;
 		private string search = "";
-		// Ticked: what is added from the list is a combination with these (GLFW's mods).
 		private bool withCtrl, withShift, withAlt;
 
 		public Dialog_KeyWheel()
 		{
+			layer = WindowLayer.Super;
 			doCloseX = true;
 			doCloseButton = false;
 			closeOnClickedOutside = true;
@@ -907,13 +2213,6 @@ namespace PortMobile
 		}
 
 		public override Vector2 InitialSize => new Vector2(900f, 620f);
-
-		/// <summary>A row of the list to add from: its heading, what it says, the key it adds (null: nothing to add).</summary>
-		private struct Choice
-		{
-			public string Category, Text;
-			public WheelKey Key;
-		}
 
 		public override void DoWindowContents(Rect inRect)
 		{
@@ -926,7 +2225,6 @@ namespace PortMobile
 			var left = new Rect(inRect.x, top, half, bottom - top);
 			var right = new Rect(inRect.x + half + 16f, top, half, bottom - top);
 
-			// The wheel's keys.
 			List<WheelKey> keys = KeyWheel.Keys.ToList();
 			Widgets.Label(new Rect(left.x, left.y, left.width, 26f), chinese ? "按键盘上的按键（按顺序从圆钮旁往两边排）" : "The wheel's keys (in order, from beside the button outwards)");
 			var listRect = new Rect(left.x, left.y + 28f, left.width, left.height - 28f);
@@ -943,7 +2241,7 @@ namespace PortMobile
 					Widgets.DrawLightHighlight(row);
 				}
 				string custom = KeyWheel.CustomLabel(keys[i]);
-				Widgets.Label(new Rect(row.x + 6f, row.y, row.width - 196f, rowH), (custom.Length > 0 ? "<color=#f2c14e>「" + custom + "」</color> " : "") + keys[i].Label + "  <color=#999999>" + Bound(keys[i], chinese) + "</color>");
+				Widgets.Label(new Rect(row.x + 6f, row.y, row.width - 196f, rowH), (custom.Length > 0 ? "<color=#f2c14e>「" + custom + "」</color> " : "") + keys[i].Label + "  <color=#999999>" + KeyWheel.DescribeBound(keys[i], chinese) + "</color>");
 				float x = row.xMax - 132f;
 				if (Widgets.ButtonText(new Rect(x - 56f, row.y + 4f, 52f, rowH - 8f), chinese ? "改名" : "Name"))
 				{
@@ -972,7 +2270,6 @@ namespace PortMobile
 			}
 			Widgets.EndScrollView();
 
-			// What can be added: the phone's own keys, the keyboard, the game's key bindings by category.
 			Widgets.Label(new Rect(right.x, right.y, 120f, 26f), chinese ? "点一项添加：" : "Tap one to add:");
 			search = Widgets.TextField(new Rect(right.x + 124f, right.y, right.width - 124f, 26f), search);
 			var comboRow = new Rect(right.x, right.y + 30f, right.width, 28f);
@@ -984,11 +2281,9 @@ namespace PortMobile
 			var allRect = new Rect(right.x, comboRow.yMax + 2f, right.width, right.yMax - comboRow.yMax - 2f);
 			string needle = search.Trim();
 			var chosen = new HashSet<string>(keys.Select(k => k.Name));
-			List<Choice> all = Choices(mods, chinese)
+			List<KeyWheel.Choice> all = KeyWheel.BuildChoices(mods, chinese)
 				.Where(c => c.Key != null && !chosen.Contains(c.Key.Name) && (needle.Length == 0 || c.Text.IndexOf(needle, StringComparison.OrdinalIgnoreCase) >= 0 || c.Key.Name.IndexOf(needle, StringComparison.OrdinalIgnoreCase) >= 0))
 				.ToList();
-			// The list's height as it is drawn below: a heading of 30 where the category changes, rows of 32 (with many mods
-			// there are dozens of categories, so an estimate leaves the end out of reach).
 			float allHeight = (mods != 0 ? 30f : 0f) + all.Count * 32f + 8f;
 			for (int i = 0; i < all.Count; i++)
 			{
@@ -1009,7 +2304,7 @@ namespace PortMobile
 				y += 30f;
 			}
 			string lastCategory = null;
-			foreach (Choice choice in all)
+			foreach (KeyWheel.Choice choice in all)
 			{
 				if (choice.Category != lastCategory)
 				{
@@ -1035,8 +2330,7 @@ namespace PortMobile
 				KeyWheel.SetKeys(keys);
 			}
 
-			// The buttons at the bottom.
-			float bw = 160f;
+			float bw = 155f;
 			if (Widgets.ButtonText(new Rect(inRect.x, inRect.yMax - 38f, bw, 36f), chinese ? "恢复默认按键" : "Default keys"))
 			{
 				KeyWheel.SetKeys(KeyWheel.Defaults.Select(WheelKey.Named).Where(k => k != null).ToList());
@@ -1044,92 +2338,22 @@ namespace PortMobile
 			var back = new Rect(inRect.x + bw + 10f, inRect.yMax - 38f, bw, 36f);
 			if (Widgets.ButtonText(back, chinese ? "圆钮放回原处" : "Buttons back"))
 			{
-				// The mouse buttons too: round buttons like the wheel's, and nothing else in a game puts them back.
 				KeyWheel.ResetPlace();
 				MouseButtons.ResetPlaces();
 			}
 			TooltipHandler.TipRegion(back, chinese ? "“按键”“左键”“右键”三个圆钮都放回最初的位置。" : "Puts the three round buttons, Keys, LMB and RMB, back where they first were.");
+			if (Widgets.ButtonText(new Rect(inRect.x + (bw + 10f) * 2f, inRect.yMax - 38f, 175f, 36f), chinese ? "界面与按键调控中心" : "HUD & Key Studio"))
+			{
+				Close();
+				HudEditor.Open(1, closeOptions: false);
+			}
 			if (Widgets.ButtonText(new Rect(inRect.xMax - bw, inRect.yMax - 38f, bw, 36f), chinese ? "完成" : "Done"))
 			{
 				Close();
 			}
 		}
-
-		/// <summary>
-		/// Every key that can be added. With modifiers ticked: no switches, the keyboard keys as combinations, and a key
-		/// binding as the combination of its key bound now (it is the key that is stored, not the binding).
-		/// </summary>
-		private static IEnumerable<Choice> Choices(int mods, bool chinese)
-		{
-			string grey(string s) => "  <color=#999999>" + s + "</color>";
-			if (mods == 0)
-			{
-				foreach (string name in KeyWheel.Specials)
-				{
-					WheelKey key = WheelKey.Named(name);
-					yield return new Choice { Category = chinese ? "手机按键" : "Phone keys", Text = key.Label + grey(Bound(key, chinese)), Key = key };
-				}
-			}
-			string keyboard = mods == 0 ? (chinese ? "键盘按键" : "Keyboard") : (chinese ? "组合键" : "Combinations");
-			for (int i = 0; i < KeyWheel.Keyboard.Length; i++)
-			{
-				WheelKey key = WheelKey.Raw(mods, KeyWheel.Keyboard[i]);
-				yield return new Choice { Category = keyboard, Text = key.RawShown, Key = key };
-			}
-			foreach (KeyBindingDef def in DefDatabase<KeyBindingDef>.AllDefsListForReading.OrderBy(d => d.category != null ? d.category.index : 0))
-			{
-				string category = def.category != null ? def.category.LabelCap.ToString() : "";
-				if (mods == 0)
-				{
-					var key = new WheelKey(def.defName, def);
-					yield return new Choice { Category = category, Text = def.LabelCap + grey(Bound(key, chinese)), Key = key };
-					continue;
-				}
-				int code = KeyWheel.GlfwKey(KeyWheel.BoundKey(def));
-				int index = Array.FindIndex(KeyWheel.Keyboard, k => k.Code == code);
-				if (index >= 0)
-				{
-					WheelKey key = WheelKey.Raw(mods, KeyWheel.Keyboard[index]);
-					yield return new Choice { Category = category, Text = def.LabelCap + grey(key.RawShown), Key = key };
-				}
-			}
-		}
-
-		/// <summary>The grey text after a key's name: the key it is bound to, or what one of the phone's own does.</summary>
-		private static string Bound(WheelKey key, bool chinese)
-		{
-			if (key.IsRaw)
-			{
-				return chinese ? "按住就是按住 " + key.RawShown : "held: " + key.RawShown + " held";
-			}
-			if (key.Def == null)
-			{
-				switch (key.Name)
-				{
-					case KeyWheel.ShiftName:
-					case KeyWheel.CtrlName:
-					case KeyWheel.AltName:
-						return chinese ? "开关，开着时一直按住" : "switch: held while on";
-					case KeyWheel.ReportName:
-						return chinese ? "出问题时点一下：截图并保存当时的运行数据，再写几句说明，随“导出日志”发出" : "a tap saves a screenshot and the game's state, then a few words on it, for the logs";
-					case KeyWheel.MouseLeftName:
-						return chinese ? "同“左键”圆钮：点一下回到左键" : "as the round LMB: back to left clicks";
-					case KeyWheel.MouseRightName:
-						return chinese ? "同“右键”圆钮：点一下用一次，按住半秒锁定" : "as the round RMB: a tap for one touch, a hold locks";
-					default:
-						return chinese ? "开关，点屏幕即为此键" : "switch: taps are this button";
-				}
-			}
-			string text = KeyWheel.KeyText(key);
-			return text.Length == 0 ? (chinese ? "未绑定" : "unbound") : text;
-		}
 	}
 
-	/// <summary>
-	/// A key of the wheel: one of the game's key bindings (Def), a keyboard key with its modifiers (RawKey, RawMods), or
-	/// one of the phone's own switches (KeyWheel.Specials).
-	/// </summary>
-	/// <summary>The text a key of the wheel shows: the player's own (KeyWheel.SetLabel).</summary>
 	internal sealed class Dialog_KeyLabel : Window
 	{
 		private const string FieldName = "KeyWheelLabelField";
@@ -1222,13 +2446,11 @@ namespace PortMobile
 
 		public bool IsSwitch => Def == null && !IsRaw;
 
-		/// <summary>A keyboard key with these modifiers (GLFW's mods).</summary>
 		public static WheelKey Raw(int mods, KeyWheel.KeyboardKey key)
 		{
 			return new WheelKey(KeyWheel.RawPrefix + KeyWheel.ModifierText(mods) + key.Name, mods, key);
 		}
 
-		/// <summary>The key of that name (a def's name, one of KeyWheel.Specials, "@K:..."); null when there is none (a mod's key, the mod gone).</summary>
 		public static WheelKey Named(string name)
 		{
 			if (KeyWheel.Specials.Contains(name))
@@ -1237,7 +2459,6 @@ namespace PortMobile
 			}
 			if (name.Length == 5 && name.StartsWith("@Key", StringComparison.Ordinal) && char.IsDigit(name[4]))
 			{
-				// The number keys as the first build that had them stored them.
 				return Raw(0, KeyWheel.Keyboard.First(k => k.Name == name.Substring(4)));
 			}
 			if (name.StartsWith(KeyWheel.RawPrefix, StringComparison.Ordinal))
@@ -1279,8 +2500,10 @@ namespace PortMobile
 					case KeyWheel.CtrlName: return "Ctrl";
 					case KeyWheel.AltName: return "Alt";
 					case KeyWheel.ReportName: return chinese ? "记录问题" : "Record a problem";
+					case KeyWheel.GearName: return chinese ? "界面与按键设置" : "HUD & Key Editor";
 					case KeyWheel.MouseLeftName: return chinese ? "鼠标左键" : "Left mouse button";
 					case KeyWheel.MouseRightName: return chinese ? "鼠标右键" : "Right mouse button";
+					case KeyWheel.SquadTapName: return chinese ? "征召点移模式（开启后已征召小人点地图直接移动/攻击，免长按）" : "Draft Tap-Move mode (tap map to move/attack while drafted)";
 					default: return chinese ? "鼠标中键" : "Middle mouse button";
 				}
 			}
