@@ -17,11 +17,31 @@ namespace PortMobile
 		private static readonly string FilePath = System.IO.Path.Combine(AppContext.BaseDirectory, "mobile.txt");
 		private static readonly Dictionary<string, string> values = new Dictionary<string, string>();
 		private static DateTime lastWriteUtc = DateTime.MinValue;
+		private static long lastFileSize = -1;
+		private static string lastRawContent;
 		private static float lastPollTime = -10f;
 
 		static Settings()
 		{
 			Load();
+		}
+
+		private static void ParseLines(string raw)
+		{
+			values.Clear();
+			if (string.IsNullOrEmpty(raw))
+			{
+				return;
+			}
+			foreach (string rawLine in raw.Split('\n'))
+			{
+				string line = rawLine.TrimEnd('\r');
+				int eq = line.IndexOf('=');
+				if (eq > 0 && !line.StartsWith("#"))
+				{
+					values[line.Substring(0, eq).Trim()] = line.Substring(eq + 1).Trim();
+				}
+			}
 		}
 
 		private static void Load()
@@ -30,15 +50,11 @@ namespace PortMobile
 			{
 				if (File.Exists(FilePath))
 				{
-					lastWriteUtc = File.GetLastWriteTimeUtc(FilePath);
-					foreach (string line in File.ReadAllLines(FilePath))
-					{
-						int eq = line.IndexOf('=');
-						if (eq > 0 && !line.StartsWith("#"))
-						{
-							values[line.Substring(0, eq).Trim()] = line.Substring(eq + 1).Trim();
-						}
-					}
+					var fi = new FileInfo(FilePath);
+					lastWriteUtc = fi.LastWriteTimeUtc;
+					lastFileSize = fi.Length;
+					lastRawContent = File.ReadAllText(FilePath);
+					ParseLines(lastRawContent);
 				}
 			}
 			catch (Exception e)
@@ -48,21 +64,46 @@ namespace PortMobile
 		}
 
 		/// <summary>Reloads mobile.txt into memory when another process (e.g. Launcher) updated it on disk.</summary>
-		public static bool ReloadIfChanged()
+		public static bool ReloadIfChanged() => ReloadIfChanged(false);
+
+		public static bool ReloadIfChanged(bool force)
 		{
 			try
 			{
 				if (!File.Exists(FilePath))
 				{
+					if (values.Count > 0 || lastRawContent != null)
+					{
+						values.Clear();
+						lastWriteUtc = DateTime.MinValue;
+						lastFileSize = -1;
+						lastRawContent = null;
+						return true;
+					}
 					return false;
 				}
-				DateTime writeUtc = File.GetLastWriteTimeUtc(FilePath);
-				if (writeUtc == lastWriteUtc)
+				var fi = new FileInfo(FilePath);
+				DateTime writeUtc = fi.LastWriteTimeUtc;
+				long size = fi.Length;
+				bool shouldRead = force
+					|| writeUtc != lastWriteUtc
+					|| size != lastFileSize
+					|| (DateTime.UtcNow - writeUtc).TotalSeconds <= 2.5;
+				if (!shouldRead)
 				{
 					return false;
 				}
-				values.Clear();
-				Load();
+				string raw = File.ReadAllText(FilePath);
+				if (raw == lastRawContent)
+				{
+					lastWriteUtc = writeUtc;
+					lastFileSize = size;
+					return false;
+				}
+				lastWriteUtc = writeUtc;
+				lastFileSize = size;
+				lastRawContent = raw;
+				ParseLines(raw);
 				return true;
 			}
 			catch (Exception)
@@ -80,7 +121,7 @@ namespace PortMobile
 				return;
 			}
 			lastPollTime = now;
-			if (!ReloadIfChanged())
+			if (!ReloadIfChanged(force))
 			{
 				return;
 			}
@@ -133,8 +174,22 @@ namespace PortMobile
 				{
 					lines.Add(key + "=" + value);
 				}
-				File.WriteAllLines(FilePath, lines.ToArray());
-				lastWriteUtc = File.GetLastWriteTimeUtc(FilePath);
+				string content = lines.Count > 0 ? (string.Join("\n", lines) + "\n") : "";
+				string tmpPath = FilePath + ".tmp";
+				try
+				{
+					File.WriteAllText(tmpPath, content);
+					File.Move(tmpPath, FilePath, true);
+				}
+				catch (Exception)
+				{
+					try { if (File.Exists(tmpPath)) File.Delete(tmpPath); } catch (Exception) { }
+					File.WriteAllText(FilePath, content);
+				}
+				var fi = new FileInfo(FilePath);
+				lastRawContent = content;
+				lastFileSize = fi.Exists ? fi.Length : -1;
+				lastWriteUtc = fi.Exists ? fi.LastWriteTimeUtc : DateTime.MinValue;
 			}
 			catch (Exception e)
 			{

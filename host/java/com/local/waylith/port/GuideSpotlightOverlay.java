@@ -314,6 +314,11 @@ final class GuideSpotlightOverlay extends FrameLayout
 
     void showStep(int stepIndex, int direction, StepSpec spec, RectF targetRectInParent)
     {
+        showStep(stepIndex, direction, spec, targetRectInParent, null);
+    }
+
+    void showStep(int stepIndex, int direction, StepSpec spec, RectF targetRectInParent, View extraView)
+    {
         this.curStep = stepIndex;
         this.showSwipeHint = spec.showSwipeHint;
         this.curMarkerLabel = spec.markerLabel != null ? spec.markerLabel : "";
@@ -385,6 +390,12 @@ final class GuideSpotlightOverlay extends FrameLayout
             }
             hsv.addView(chipRow);
             content.addView(hsv);
+        }
+
+        if (extraView != null)
+        {
+            content.addView(LauncherUi.vGap(getContext(), 10));
+            content.addView(extraView);
         }
 
         stepBodyWrap.addView(content);

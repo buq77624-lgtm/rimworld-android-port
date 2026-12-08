@@ -315,9 +315,26 @@ namespace PortMobile
 					float padX = 26f;
 					float w = Mathf.Clamp(Text.CalcSize(text).x + padX, 160f, Mathf.Max(200f, UI.screenWidth - 32f));
 					float h = 28f;
-					float x = Mathf.Round((UI.screenWidth - w) * 0.5f);
+					float x;
 					float y = 4f;
-					var bgRect = new Rect(x, y, w, h);
+					if (Prefs.DevMode)
+					{
+						// DevMode toolbar occupies top-center (y=4..28); park pill at top-right (or drop below on ultra-narrow widths)
+						x = Mathf.Round(UI.screenWidth - w - 12f);
+						float devRightEdge = UI.screenWidth * 0.5f + 155f;
+						if (x < devRightEdge)
+						{
+							x = Mathf.Round((UI.screenWidth - w) * 0.5f);
+							y = 34f;
+						}
+					}
+					else
+					{
+						x = Mathf.Round((UI.screenWidth - w) * 0.5f);
+					}
+					var bgRect = Cutout.ClearOf(new Rect(x, y, w, h));
+					x = bgRect.x;
+					y = bgRect.y;
 					Texture2D px = PixelTex;
 					GUI.color = new Color(0.05f, 0.07f, 0.11f, 0.84f);
 					GUI.DrawTexture(bgRect, px);

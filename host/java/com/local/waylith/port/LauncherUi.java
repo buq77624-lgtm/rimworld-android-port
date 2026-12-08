@@ -2,7 +2,10 @@ package com.local.waylith.port;
 
 import android.app.Dialog;
 import android.content.Context;
+import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.Paint;
+import android.graphics.Path;
 import android.graphics.Typeface;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.GradientDrawable;
@@ -557,16 +560,101 @@ final class LauncherUi
         return track;
     }
 
+    /**
+     * RimWorld-style vector protection badge (crimson circle + bold black '!' + bright green checkmark
+     * at upper-right, modeled on RimWorld's iconic red/green guard toggle icon).
+     */
+    static View rimworldGuardIcon(Context c, float sizeDp)
+    {
+        final int px = dp(c, sizeDp);
+        View icon = new View(c)
+        {
+            private final Paint circleFill = new Paint(Paint.ANTI_ALIAS_FLAG);
+            private final Paint circleStroke = new Paint(Paint.ANTI_ALIAS_FLAG);
+            private final Paint exclPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+            private final Paint checkOutline = new Paint(Paint.ANTI_ALIAS_FLAG);
+            private final Paint checkFill = new Paint(Paint.ANTI_ALIAS_FLAG);
+            private final Path checkPath = new Path();
+
+            {
+                circleFill.setStyle(Paint.Style.FILL);
+                circleFill.setColor(0xFFE01E1E);
+
+                circleStroke.setStyle(Paint.Style.STROKE);
+                circleStroke.setColor(0xFF3A0909);
+
+                exclPaint.setStyle(Paint.Style.FILL);
+                exclPaint.setColor(0xFF0E1014);
+
+                checkOutline.setStyle(Paint.Style.STROKE);
+                checkOutline.setStrokeCap(Paint.Cap.ROUND);
+                checkOutline.setStrokeJoin(Paint.Join.ROUND);
+                checkOutline.setColor(0xFF0A2B0E);
+
+                checkFill.setStyle(Paint.Style.STROKE);
+                checkFill.setStrokeCap(Paint.Cap.ROUND);
+                checkFill.setStrokeJoin(Paint.Join.ROUND);
+                checkFill.setColor(0xFF28E028);
+            }
+
+            @Override protected void onMeasure(int wSpec, int hSpec)
+            {
+                setMeasuredDimension(px, px);
+            }
+
+            @Override protected void onDraw(Canvas canvas)
+            {
+                float w = getWidth();
+                float h = getHeight();
+                if (w <= 0f || h <= 0f) return;
+
+                // Red circle shifted slightly bottom-left so green check sits crisply at upper-right
+                float cx = w * 0.44f;
+                float cy = h * 0.54f;
+                float r = Math.min(w, h) * 0.39f;
+
+                canvas.drawCircle(cx, cy, r, circleFill);
+                circleStroke.setStrokeWidth(Math.max(1f, w * 0.055f));
+                canvas.drawCircle(cx, cy, r, circleStroke);
+
+                // Bold black '!' centered inside the red circle
+                float barW = r * 0.34f;
+                float topY = cy - r * 0.56f;
+                float botY = cy + r * 0.08f;
+                canvas.drawRoundRect(cx - barW * 0.5f, topY, cx + barW * 0.5f, botY, barW * 0.45f, barW * 0.45f, exclPaint);
+                canvas.drawCircle(cx, cy + r * 0.43f, r * 0.19f, exclPaint);
+
+                // Bright green RimWorld checkmark at upper-right with crisp dark outline
+                checkPath.reset();
+                checkPath.moveTo(w * 0.47f, h * 0.31f);
+                checkPath.lineTo(w * 0.62f, h * 0.47f);
+                checkPath.lineTo(w * 0.91f, h * 0.13f);
+                checkOutline.setStrokeWidth(Math.max(2.4f, w * 0.17f));
+                canvas.drawPath(checkPath, checkOutline);
+                checkFill.setStrokeWidth(Math.max(1.5f, w * 0.105f));
+                canvas.drawPath(checkPath, checkFill);
+            }
+        };
+        icon.setLayoutParams(new ViewGroup.LayoutParams(px, px));
+        return icon;
+    }
+
     interface SegmentListener { void onSelect(String value); }
 
     /** Authentic Apple Segmented Control (rounded track + crisp elevated active thumb + tactile bounce). */
     static LinearLayout segmentedControl(Context c, Palette p, String[] labels, final String[] values, final String current, final SegmentListener listener)
     {
-        return segmentedControl(c, p, labels, values, current, false, listener);
+        return segmentedControl(c, p, labels, values, current, false, null, listener);
     }
 
     /** Equal-width or natural-width Apple Segmented Control overload for full-width phone strips and compact sheets. */
     static LinearLayout segmentedControl(Context c, Palette p, String[] labels, final String[] values, final String current, boolean equalWidth, final SegmentListener listener)
+    {
+        return segmentedControl(c, p, labels, values, current, equalWidth, null, listener);
+    }
+
+    /** Segmented Control overload with per-segment blocked markers (renders RimWorld guard icon on forbidden options). */
+    static LinearLayout segmentedControl(Context c, Palette p, String[] labels, final String[] values, final String current, boolean equalWidth, boolean[] blocked, final SegmentListener listener)
     {
         boolean phone = isPhone(c);
         LinearLayout track = new LinearLayout(c);
@@ -589,48 +677,95 @@ final class LauncherUi
         }
         else
         {
-            textSp = equalWidth ? 12.5f : 12.5f;
+            textSp = 12.5f;
             hPad = equalWidth ? dp(c, 10) : dp(c, 12);
         }
         int vPad = equalWidth ? dp(c, phone ? 7 : 6) : dp(c, 6);
+        boolean isNarrow5 = equalWidth && phone && labels.length >= 5;
 
         for (int i = 0; i < labels.length; i++)
         {
             final String val = values[i];
             boolean sel = val.equals(current);
-            final TextView seg = text(c, labels[i], textSp, sel ? p.label : p.secondary, sel);
-            seg.setGravity(Gravity.CENTER);
-            seg.setPadding(hPad, vPad, hPad, vPad);
-            if (equalWidth)
+            boolean isBlocked = blocked != null && i < blocked.length && blocked[i];
+            View segView;
+            if (!isBlocked)
             {
-                seg.setSingleLine(true);
-                seg.setEllipsize(TextUtils.TruncateAt.END);
-            }
-            if (sel)
-            {
-                seg.setBackground(roundRect(c, p.segThumb, 0, 11f));
-                seg.setElevation(dp(c, 1.2f));
-            }
-            seg.setClickable(true);
-            seg.setFocusable(true);
-            attachPressMotion(seg);
-            seg.setOnClickListener(new View.OnClickListener()
-            {
-                @Override public void onClick(View v)
+                final TextView seg = text(c, labels[i], textSp, sel ? p.label : p.secondary, sel);
+                seg.setGravity(Gravity.CENTER);
+                seg.setPadding(hPad, vPad, hPad, vPad);
+                if (equalWidth)
                 {
-                    if (val != null && !val.equals(current))
-                    {
-                        listener.onSelect(val);
-                    }
+                    seg.setSingleLine(true);
+                    seg.setEllipsize(TextUtils.TruncateAt.END);
                 }
-            });
-            if (equalWidth)
-            {
-                track.addView(seg, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+                if (sel)
+                {
+                    seg.setBackground(roundRect(c, p.segThumb, 0, 11f));
+                    seg.setElevation(dp(c, 1.2f));
+                }
+                seg.setClickable(true);
+                seg.setFocusable(true);
+                attachPressMotion(seg);
+                seg.setOnClickListener(new View.OnClickListener()
+                {
+                    @Override public void onClick(View v)
+                    {
+                        if (val != null && !val.equals(current))
+                        {
+                            listener.onSelect(val);
+                        }
+                    }
+                });
+                segView = seg;
             }
             else
             {
-                track.addView(seg);
+                LinearLayout segBox = new LinearLayout(c);
+                segBox.setOrientation(LinearLayout.HORIZONTAL);
+                segBox.setGravity(Gravity.CENTER);
+                int boxHPad = isNarrow5 ? dp(c, 2) : hPad;
+                segBox.setPadding(boxHPad, vPad, boxHPad, vPad);
+                float icDp = (labels.length >= 5 && phone) ? 11f : 13f;
+                int icPx = dp(c, icDp);
+                View ic = rimworldGuardIcon(c, icDp);
+                LinearLayout.LayoutParams ilp = new LinearLayout.LayoutParams(icPx, icPx);
+                ilp.rightMargin = dp(c, 3f);
+                segBox.addView(ic, ilp);
+
+                TextView lbl = text(c, labels[i], textSp, p.tertiary, false);
+                lbl.setSingleLine(true);
+                lbl.setEllipsize(TextUtils.TruncateAt.END);
+                lbl.setAlpha(0.72f);
+                segBox.addView(lbl);
+
+                if (sel)
+                {
+                    segBox.setBackground(roundRect(c, p.segThumb, 0, 11f));
+                    segBox.setElevation(dp(c, 1.2f));
+                }
+                segBox.setClickable(true);
+                segBox.setFocusable(true);
+                attachPressMotion(segBox);
+                segBox.setOnClickListener(new View.OnClickListener()
+                {
+                    @Override public void onClick(View v)
+                    {
+                        if (val != null)
+                        {
+                            listener.onSelect(val);
+                        }
+                    }
+                });
+                segView = segBox;
+            }
+            if (equalWidth)
+            {
+                track.addView(segView, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            }
+            else
+            {
+                track.addView(segView);
             }
         }
         return track;

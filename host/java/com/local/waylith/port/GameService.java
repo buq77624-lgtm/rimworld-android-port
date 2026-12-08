@@ -60,27 +60,33 @@ public final class GameService extends Service
         else stop(context);
     }
 
-    /** False when mobile.txt says keepAlive=0. */
+    /** False when mobile.txt last effective keepAlive= value is 0 or false. */
     private static boolean wanted(Context context)
     {
+        boolean result = true;
         File settings = new File(context.getExternalFilesDir(null), "game/mobile.txt");
         try (BufferedReader in = new BufferedReader(new InputStreamReader(new FileInputStream(settings), "UTF-8")))
         {
             String line;
             while ((line = in.readLine()) != null)
             {
+                String trimmed = line.trim();
+                if (trimmed.isEmpty() || trimmed.startsWith("#"))
+                {
+                    continue;
+                }
                 String[] parts = line.split("=", 2);
                 if (parts.length == 2 && parts[0].trim().equals("keepAlive"))
                 {
                     String value = parts[1].trim();
-                    return !value.equals("0") && !value.equalsIgnoreCase("false");
+                    result = !value.equals("0") && !value.equalsIgnoreCase("false");
                 }
             }
         }
         catch (Throwable ignored)
         {
         }
-        return true;
+        return result;
     }
 
     @Override

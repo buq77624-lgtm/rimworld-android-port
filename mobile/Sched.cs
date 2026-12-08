@@ -115,6 +115,10 @@ namespace PortMobile
 			if (nextPin != pin || nextClear != clear || nextWorkers != workers || nextRender != render
 				|| nextHintMs != hintMs || nextHintAuto != hintAuto || nextHintFlags != hintFlags || nextBatches != batches)
 			{
+				if (nextPin != pin)
+				{
+					affinityBackoff = false;
+				}
 				pin = nextPin;
 				clear = nextClear;
 				workers = nextWorkers;
@@ -633,6 +637,18 @@ namespace PortMobile
 					isMaliCached = 1;
 					return true;
 				}
+				if (Directory.Exists("/vendor/lib64/hw"))
+				{
+					foreach (string sub in Directory.GetDirectories("/vendor/lib64/hw"))
+					{
+						if (File.Exists(Path.Combine(sub, "vulkan.mali.so"))
+							|| File.Exists(Path.Combine(sub, "vulkan.mtk.so")))
+						{
+							isMaliCached = 1;
+							return true;
+						}
+					}
+				}
 			}
 			catch { }
 			isMaliCached = 0;
@@ -641,7 +657,9 @@ namespace PortMobile
 
 		private static bool IsDimensityGuardLocked()
 		{
-			if (!IsArmMaliDevice()) return false;
+			string chipMode = IsArmMaliDevice() ? "dimensity" : "snapdragon";
+			bool unlocked = false;
+			bool hasUnifiedUnlock = false;
 			try
 			{
 				DirectoryInfo parent = Directory.GetParent(AppContext.BaseDirectory.TrimEnd('/', '\\'));
@@ -653,16 +671,25 @@ namespace PortMobile
 						foreach (string line in File.ReadAllLines(uiCfg))
 						{
 							string t = line.Trim();
-							if (t.StartsWith("dimensity_guard_unlocked=", StringComparison.Ordinal))
+							if (t == "chip_mode=dimensity" || t == "chip_mode=snapdragon")
 							{
-								return !t.EndsWith("=1", StringComparison.Ordinal);
+								chipMode = t.Substring("chip_mode=".Length);
+							}
+							else if (t.StartsWith("chip_guard_unlocked=", StringComparison.Ordinal))
+							{
+								hasUnifiedUnlock = true;
+								unlocked = t.EndsWith("=1", StringComparison.Ordinal);
+							}
+							else if (!hasUnifiedUnlock && t.StartsWith("dimensity_guard_unlocked=", StringComparison.Ordinal))
+							{
+								unlocked = t.EndsWith("=1", StringComparison.Ordinal);
 							}
 						}
 					}
 				}
 			}
 			catch { }
-			return true;
+			return chipMode == "dimensity" && !unlocked;
 		}
 
 		private static int CurrentPreset()
@@ -687,18 +714,19 @@ namespace PortMobile
 			switch (preset)
 			{
 				case 1:
-					pin = 1; clear = 1; workers = "big"; hintAuto = false; hintMs = 0; hintFlags = 0;
+					pin = 1; clear = 1; workers = "big"; render = "sys"; hintAuto = false; hintMs = 0; hintFlags = 0;
 					break;
 				case 2:
-					pin = 1; clear = 1; workers = "big"; hintAuto = true; hintMs = -1; hintFlags = 0;
+					pin = 1; clear = 1; workers = "big"; render = "sys"; hintAuto = true; hintMs = -1; hintFlags = 0;
 					break;
 				default:
-					pin = 0; clear = 0; workers = "sys"; hintAuto = false; hintMs = 0; hintFlags = 0;
+					pin = 0; clear = 0; workers = "sys"; render = "sys"; hintAuto = false; hintMs = 0; hintFlags = 0;
 					break;
 			}
 			Settings.Set("schedPin", pin.ToString());
 			Settings.Set("schedClear", clear.ToString());
 			Settings.Set("schedWorkers", workers);
+			Settings.Set("schedRender", render);
 			Settings.Set("schedHintAuto", hintAuto ? "1" : "0");
 			Settings.Set("schedHintMs", hintMs.ToString());
 			Settings.Set("schedHintFlags", hintFlags.ToString());
@@ -714,15 +742,15 @@ namespace PortMobile
 				? "针对大小核手机/平板：默认交由系统调度，温控与续航最均衡；「大核专享」仅将模拟主线程钉在单颗超大核，其余线程隔离（无 ADPF 时系统调频器可能升频不及时或与温控/游戏助手对抗）；「大核专享 + ADPF」会自动按你设定的帧率上限（30/60/90/120+）动态匹配帧耗时目标，仅汇报纯 CPU 活跃工作时间并平滑过滤，同时在双超大核设备上将渲染线程错开到副超大核，大幅平抑频率上下拉锯。\n\n【绑大核的代价】\n1. 功耗和发热显著上升，续航缩短；\n2. 没有散热背夹时，长时高倍速游玩（尤其后期大基地）更快撞上温控墙被强行降频，降频后帧率反而不如「默认」稳；\n3. 少量机型系统自带的游戏调度服务仍可能强制接管线程亲和性。"
 				: "Default lets Android balance thermals and battery. Pin Fastest Core keeps the simulation main thread on a single prime core without frame-duration hints (so DVFS/thermals may fight it); +ADPF automatically scales its target budget to your FPS limit, reports smoothed active CPU work duration (excluding frame-wait sleep), and places RenderThread on the sibling prime core on dual-prime chips.\n\nCosts of pinning big cores:\n1. Higher battery drain and heat.\n2. Without external cooling, long sessions hit thermal throttling earlier (which can drop performance below Default).\n3. Vendor game-mode services may still override thread affinity.";
 			string btnLabel = guardLocked
-				? (cn ? "默认 (天玑护栏锁定)" : "Default (Dimensity Guard)")
+				? (cn ? "默认 (天玑模式锁定)" : "Default (Dimensity Mode)")
 				: PresetName(current, cn);
 			if (listing.ButtonTextLabeledPct(cn ? "CPU 调度策略" : "CPU Scheduling", btnLabel, 0.6f, TextAnchor.MiddleLeft, null, tip))
 			{
 				if (guardLocked)
 				{
 					Messages.Message(cn
-						? "天玑安全护栏已锁定系统调度（避免与天玑全大核/FPSGO 冲突）；如需微调请在启动器「引擎调优 → 天玑安全护栏」解锁。"
-						: "Dimensity safety guard keeps CPU scheduling at System Default. Unlock in Launcher -> Engine Tuning if needed.",
+						? "天玑模式已锁定系统调度（避免与天玑全大核/FPSGO 冲突）；如需微调请在启动器「引擎调优 → 芯片模式」切换或解锁。"
+						: "Dimensity mode keeps CPU scheduling at System Default. Switch mode or unlock in Launcher -> Engine Tuning if needed.",
 						MessageTypeDefOf.RejectInput, false);
 				}
 				else

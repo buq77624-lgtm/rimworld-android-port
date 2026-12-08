@@ -219,6 +219,34 @@ static int is_mediatek_or_mali_host(void)
         cached = 1;
         return 1;
     }
+    DIR* hwDir = opendir("/vendor/lib64/hw");
+    if (hwDir)
+    {
+        struct dirent* ent;
+        while ((ent = readdir(hwDir)) != NULL)
+        {
+            if (ent->d_name[0] == '.' && (ent->d_name[1] == '\0' || (ent->d_name[1] == '.' && ent->d_name[2] == '\0')))
+            {
+                continue;
+            }
+            char sub[1024];
+            snprintf(sub, sizeof sub, "/vendor/lib64/hw/%s/vulkan.mali.so", ent->d_name);
+            if (file_exists(sub))
+            {
+                closedir(hwDir);
+                cached = 1;
+                return 1;
+            }
+            snprintf(sub, sizeof sub, "/vendor/lib64/hw/%s/vulkan.mtk.so", ent->d_name);
+            if (file_exists(sub))
+            {
+                closedir(hwDir);
+                cached = 1;
+                return 1;
+            }
+        }
+        closedir(hwDir);
+    }
     const char* propKeys[] = {
         "ro.mediatek.platform", "ro.vendor.mediatek.platform", "ro.board.platform",
         "ro.hardware.chipname", "ro.soc.manufacturer", "ro.soc.model",
@@ -959,18 +987,21 @@ static void* run_runtime(void* arg)
         if (pages > 0 && pageSize > 0)
         {
             unsigned long long totalBytes = (unsigned long long)pages * (unsigned long long)pageSize;
-            unsigned long long threshold = mtkMali
-                ? (15ULL * 1024ULL * 1024ULL * 1024ULL)
-                : (10ULL * 1024ULL * 1024ULL * 1024ULL);
-            if (totalBytes >= threshold)
+            unsigned long long totalMb = totalBytes >> 20;
+            const char* gcDefault;
+            if (mtkMali)
             {
-                setenv("DOTNET_GCConserveMemory", "0", 1);
-                LOGI("high-RAM device (%llu MB, mtkMali=%d): DOTNET_GCConserveMemory=0", (unsigned long long)(totalBytes >> 20), mtkMali);
+                if (totalMb <= 10500ULL) gcDefault = "7";
+                else if (totalMb <= 18000ULL) gcDefault = "5";
+                else gcDefault = "0";
             }
-            else if (mtkMali)
+            else
             {
-                LOGI("MediaTek/Mali device (%llu MB): keeping default GC conservation for ASTC peak headroom", (unsigned long long)(totalBytes >> 20));
+                gcDefault = (totalMb <= 8500ULL) ? "7" : "0";
             }
+            setenv("DOTNET_GCConserveMemory", gcDefault, 1);
+            LOGI("device RAM %llu MB (mtkMali=%d): default DOTNET_GCConserveMemory=%s (overridable via runtime.env)",
+                 totalMb, mtkMali, gcDefault);
         }
     }
     // The tiered compiler's profile-guided optimisation stays on (the runtime's default, as on the PC). Weighed

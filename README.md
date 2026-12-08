@@ -4,7 +4,7 @@
 
 > 非官方玩家项目，基于上游开源项目 [samilry/rimworld-android-port](https://github.com/samilry/rimworld-android-port)（MIT）Fork 并二次开发，与 Ludeon Studios 无关，也未经其认可。本仓库不含 RimWorld 的任何代码、素材或二进制文件，给玩家用的安卓安装包里也没有；运行需要玩家自己拥有的正版游戏。见文末[免责声明](#免责声明)。
 
-## 本定制分支新增特性（当前版本 v0.7.8.1）
+## 本定制分支新增特性（当前版本 v0.7.8.2）
 
 在上游 Port17 核心移植的基础上，本分支重点扩展了**桌面级启动器工作台、模组生态管理、视觉与布局调控、显存/引擎调优**：
 
@@ -21,7 +21,9 @@
 - **高级引擎调优与实时监控（实装到引擎层）**：
   - CoreCLR JIT/GC/TieredPGO、多核 JIT（`startup.mcj`）、CPU 亲和与 ADPF 调度提示、帧率策略、ASTC 压缩、冷贴图卸载、内存裁剪等全部参数均直通 `runtime.env` / `mobile.txt` / `vram.txt`，并输出启动后实效自检报告（`logs/engine_audit.txt`）。
   - **Vulkan 显存预算调控与天玑 / ARM Mali 全链路防护（`mobile/VramBudget.cs` + `host/vulkan/vulkan_interpose.c` + `host/host.c` + `mobile/Sched.cs` + `LauncherBackend`）**：支持自定义显存预算档位或解除 4096 MB 限制（附风险提示）；提供 6 重硬件信号探测（含首次进游戏前无头 EGL GPU 探测与 Mali 驱动库探测，区分老款 Mali-G57/G68/G77 与全大核天玑）、**天玑防误触安全护栏**（自动校准并锁定 12 项高危开关，启动器与游戏内同步防护，支持开发者红字二次确认解锁）、Vulkan `VkDestroyDescriptorPool` 锁修复与 Swapchain 锁+FIFO/INHERIT 回退、CoreCLR 39 位虚拟地址默认免 W^X 保护与 ASTC 解码峰值 GC 内存护航，并在模组诊断中对 1.6 Mono 专用 `Prepatcher` 标红提示。
-  - **独立内存悬浮窗 & 界面 TPS/FPS 开关（`mobile/Counters.cs`）**：游戏内「设置 → 界面」与启动器高级设置独立控制右下角 TPS/FPS 与顶部居中内存悬浮窗（`RSS | VRAM`，自适应 `Prefs.UIScale` 缩放、不挡触控）。
+  - **统一芯片模式：骁龙 / 天玑一键切换 + 防误触保护（`LauncherBackend` / `LauncherActivity` / `mobile/Sched.cs` / `Setup`）**：启动器「引擎调优 → 芯片模式」与首启引导均可切换；按机型自动推荐并给出本机芯片标签。**天玑模式**锁定 ASTC 4×4、Vulkan 命令全屏障、禁 W^X、关管线缓存等 12 项防崩项；**骁龙模式**保留原生 BC7 与管线缓存，并新增 8G 以下省内存护栏（`GCConserveMemory ≥ 7`、`GCgen0size ≤ 32M`、显存预算 ≤ 3G、冷贴图 5 分钟、临时池/裁剪 Swap 上限收紧）。被锁定的开关在分段控件上显示 RimWorld 风格红色护栏图标，点击可跳转解锁（开发者红字二次确认）；`port17_ui.txt` 记录 `chip_mode` / `chip_guard_unlocked`，启动器与游戏内 `mobile/Sched.cs` 读取同一份状态。引擎默认 GC 也改为按内存分档（`host/host.c`：天玑 ≤10.5G→7 / ≤18G→5 / 其余 0；骁龙 ≤8.5G→7 / 其余 0），并可用 `runtime.env` 覆盖。芯片识别新增 `/vendor/lib64/hw/*/vulkan.mali.so`、`vulkan.mtk.so` 兜底探测，避免只靠属性漏判。
+  - **新版 8 步首启引导（`GuideSpotlightOverlay` / `LauncherActivity`）**：逐页高亮芯片模式、启动与性能档位、底栏导航与左右滑动、本体与版本、智能排序与 RML、独立工坊、AI 汉化与红字排错、顶部快捷栏；引导内可直接切换芯片模式，完成后可在「使用引导」随时重看。
+  - **独立内存悬浮窗 & 界面 TPS/FPS 开关（`mobile/Counters.cs`）**：游戏内「设置 → 界面」与启动器高级设置独立控制右下角 TPS/FPS 与顶部居中内存悬浮窗（`RSS | VRAM`，自适应 `Prefs.UIScale` 缩放、不挡触控）；开启开发者模式时自动避让顶部 DevMode 工具栏（移至右上，极窄屏下移到第二行），并避开刘海/挖孔区域。
 - **游戏内 HUD 布局与虚拟按键调控中心（`mobile/HudEditor.cs` / `HudScale.cs` / `KeyWheel.cs`）**：支持分区独立 HUD 缩放与可视化拖拽编辑虚拟按键栏。
 
 > 想基于本分支继续修改、定制界面或新增引擎参数？请阅读 **[二次开发与自定义修改指南（docs/CUSTOMIZING.md）](docs/CUSTOMIZING.md)**。
@@ -163,9 +165,9 @@ flowchart TB
 
 > An unofficial fan fork of [samilry/rimworld-android-port](https://github.com/samilry/rimworld-android-port) (MIT), not affiliated with or endorsed by Ludeon Studios. This repository contains no RimWorld code, assets or binaries, and neither does the APK made for players; you need your own copy of the game. See the [disclaimer](#disclaimer).
 
-### Custom Fork Additions & Inspirations (v0.7.8.1)
+### Custom Fork Additions & Inspirations (v0.7.8.2)
 
-Built on top of upstream Port17, this fork adds a desktop-style Android Launcher, dual-pane Mod Manager (multi-select, Shift-style range select, swipe-to-select, DLC auto-detection, directory-fingerprinted index cache, legacy Mono `Prepatcher` red diagnostic), offline `:modprep` (with Dimensity safe-mode `GC7/24M`, 4-mod/8 MB Cecil GC trim & WakeLock), headless `:workshop`, background `:aitranslate`, low-RAM 4×4-aligned offline Texture Optimizer (with `TextureCache/astc1` invalidation & live ASTC cache telemetry), Vulkan VRAM budget control, full MediaTek Dimensity / ARM Mali 6-signal auto-detection & safety guardrails (auto-locking risky Vulkan/ASTC/GC/CPU options in Launcher & in-game with optional developer unlock), HUD Studio, and an independent UIScale-aware memory overlay (`RSS | VRAM`).
+Built on top of upstream Port17, this fork adds a desktop-style Android Launcher, dual-pane Mod Manager (multi-select, Shift-style range select, swipe-to-select, DLC auto-detection, directory-fingerprinted index cache, legacy Mono `Prepatcher` red diagnostic), offline `:modprep` (with Dimensity safe-mode `GC7/24M`, 4-mod/8 MB Cecil GC trim & WakeLock), headless `:workshop`, background `:aitranslate`, low-RAM 4×4-aligned offline Texture Optimizer (with `TextureCache/astc1` invalidation & live ASTC cache telemetry), Vulkan VRAM budget control, full MediaTek Dimensity / ARM Mali 6-signal auto-detection & safety guardrails (auto-locking risky Vulkan/ASTC/GC/CPU options in Launcher & in-game with optional developer unlock), a unified **Snapdragon / Dimensity chip mode** switch (Dimensity keeps ASTC 4×4, full Vulkan barriers, W^X off; Snapdragon keeps native BC7 pipeline caches and adds an 8 GB low-RAM guard; locked options carry a RimWorld-style red guard icon and can be released from Engine Tuning), RAM-tiered default `GCConserveMemory` in `host/host.c`, a new 8-step first-run spotlight guide, HUD Studio, and an independent UIScale-aware memory overlay (`RSS | VRAM`) that steps aside for the DevMode toolbar.
 
 > Want to modify or build your own fork on top of this branch? See the **[Customization & Modding Guide (docs/CUSTOMIZING.md)](docs/CUSTOMIZING.md)**.
 

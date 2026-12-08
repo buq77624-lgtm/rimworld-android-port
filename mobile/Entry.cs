@@ -527,7 +527,7 @@ namespace PortMobile
 				sb.AppendLine("[1] CoreCLR 运行时与 JIT (启动期锁定)");
 				sb.AppendLine("  DOTNET_TieredPGO           = " + EnvVal("DOTNET_TieredPGO", "CoreCLR 默认开启 (1)"));
 				sb.AppendLine("  DOTNET_TC_QuickJitForLoops = " + EnvVal("DOTNET_TC_QuickJitForLoops", "CoreCLR 默认开启 (1)"));
-				sb.AppendLine("  DOTNET_GCConserveMemory    = " + EnvVal("DOTNET_GCConserveMemory", "host.c 自动(<10G默认/≥10G设0)"));
+				sb.AppendLine("  DOTNET_GCConserveMemory    = " + EnvVal("DOTNET_GCConserveMemory", "host.c 自动(天玑≤10G设7/≤18G设5, 骁龙≤8G设7/其余0)"));
 				sb.AppendLine("  DOTNET_GCgen0size          = " + EnvVal("DOTNET_GCgen0size", "0x2000000 (32M)"));
 				sb.AppendLine("  DOTNET_EnableWriteXorExec  = " + EnvVal("DOTNET_EnableWriteXorExecute", "1 (默认 W^X; 天玑/39位内核可设0)"));
 				sb.AppendLine("  DOTNET_PerfMapEnabled      = " + EnvVal("DOTNET_PerfMapEnabled", "0 (关闭)"));
@@ -536,7 +536,43 @@ namespace PortMobile
 				sb.AppendLine();
 				sb.AppendLine("[2] GPU 与贴图引擎");
 				bool isArmMali = vendorId == 0x13B5 || gpuName.IndexOf("Mali", StringComparison.OrdinalIgnoreCase) >= 0 || gpuName.IndexOf("Immortalis", StringComparison.OrdinalIgnoreCase) >= 0;
+				string uiChipMode = isArmMali ? "dimensity" : "snapdragon";
+				bool uiGuardUnlocked = false;
+				bool uiHasUnifiedUnlock = false;
+				try
+				{
+					System.IO.DirectoryInfo parentDir = System.IO.Directory.GetParent(AppContext.BaseDirectory.TrimEnd('/', '\\'));
+					if (parentDir != null)
+					{
+						string uiCfgPath = System.IO.Path.Combine(parentDir.FullName, "port17_ui.txt");
+						if (System.IO.File.Exists(uiCfgPath))
+						{
+							foreach (string rawLine in System.IO.File.ReadAllLines(uiCfgPath))
+							{
+								string t = rawLine.Trim();
+								if (t == "chip_mode=dimensity" || t == "chip_mode=snapdragon")
+								{
+									uiChipMode = t.Substring("chip_mode=".Length);
+								}
+								else if (t.StartsWith("chip_guard_unlocked=", StringComparison.Ordinal))
+								{
+									uiHasUnifiedUnlock = true;
+									uiGuardUnlocked = t.EndsWith("=1", StringComparison.Ordinal);
+								}
+								else if (!uiHasUnifiedUnlock && t.StartsWith("dimensity_guard_unlocked=", StringComparison.Ordinal))
+								{
+									uiGuardUnlocked = t.EndsWith("=1", StringComparison.Ordinal);
+								}
+							}
+						}
+					}
+				}
+				catch (Exception)
+				{
+				}
+				string chipModeAudit = (uiChipMode == "dimensity" ? "天玑模式" : "骁龙模式") + " (" + (uiGuardUnlocked ? "已解锁" : "防误触已开") + ")";
 				sb.AppendLine("  GPU 设备                   = " + gpuName + " (0x" + vendorId.ToString("X4") + ")" + (isArmMali ? " [ARM Mali / 天玑护航已激活]" : ""));
+				sb.AppendLine("  芯片模式 (port17_ui.txt)   = " + chipModeAudit);
 				sb.AppendLine("  Vulkan 选项 (vulkan.txt)   = " + EnvVal("PORT17_VULKAN", isArmMali ? "默认(Mali自动: pipelinecache=0, barriers=1)" : "默认(pipelinecache=1, barriers=0)"));
 				sb.AppendLine("  VRAM 显存预算上限          = " + vramNote);
 				sb.AppendLine("  ASTC 硬件贴图编码          = " + astcNote);
@@ -550,7 +586,7 @@ namespace PortMobile
 				sb.AppendLine("  FrameRate (目标帧率/策略)  = " + FrameRate.Describe());
 				sb.AppendLine("  Sched (CPU亲和与ADPF状态)  = " + Sched.Describe());
 				sb.AppendLine("  showCounters 右下角TPS/FPS = " + (Counters.IsOn ? "ON (实时时钟下方)" : "OFF"));
-				sb.AppendLine("  showMemOverlay 内存悬浮窗  = " + (Counters.IsMemOverlayOn ? "ON (顶部居中 RSS/VRAM)" : "OFF"));
+				sb.AppendLine("  showMemOverlay 内存悬浮窗  = " + (Counters.IsMemOverlayOn ? "ON (顶部居中 RSS/VRAM · DevMode自动避让)" : "OFF"));
 				sb.AppendLine("  trimAfterLoad 内存裁剪     = " + MemTrim.AuditSummary());
 				sb.AppendLine("  coldTextureMinutes 冷卸载  = " + ColdTextures.AuditSummary());
 				sb.AppendLine("  keepTemporaries 临时池上限 = " + (Temporaries.KeepLimit > 0 ? Temporaries.KeepLimit.ToString() : "0 (不限)"));

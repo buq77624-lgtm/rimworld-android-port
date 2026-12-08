@@ -221,18 +221,7 @@ namespace PortMobile
 
 		private static void Save()
 		{
-			try
-			{
-				string text = File.Exists(FilePath) ? File.ReadAllText(FilePath) : "";
-				var lines = new System.Collections.Generic.List<string>(text.Split('\n'));
-				lines.RemoveAll(l => l.TrimStart().StartsWith("uiScale=") || l.Trim().Length == 0);
-				lines.Add("uiScale=" + preferred.ToString("F2", System.Globalization.CultureInfo.InvariantCulture));
-				File.WriteAllText(FilePath, string.Join("\n", lines) + "\n");
-			}
-			catch (Exception e)
-			{
-				Console.WriteLine("[mobile] uiScale not saved: " + e.Message);
-			}
+			Settings.Set("uiScale", preferred.ToString("F2", System.Globalization.CultureInfo.InvariantCulture));
 		}
 	}
 
@@ -914,7 +903,7 @@ namespace PortMobile
 				: "When the commands take more rows than this, they are drawn smaller until they fit (down to 60%; beyond that they take more rows as usual)."))
 			{
 				var choices = new List<FloatMenuOption>();
-				foreach (int count in new[] { 0, 2, 3 })
+				foreach (int count in new[] { 0, 1, 2, 3 })
 				{
 					int chosen = count;
 					choices.Add(new FloatMenuOption(RowsName(chosen), delegate
@@ -933,7 +922,7 @@ namespace PortMobile
 			{
 				return Texts.Chinese ? "关" : "Off";
 			}
-			return Texts.Chinese ? "最多" + (rows == 2 ? "两" : rows == 3 ? "三" : rows.ToString()) + "行" : "At most " + rows + " rows";
+			return Texts.Chinese ? "最多" + (rows == 1 ? "一" : rows == 2 ? "两" : rows == 3 ? "三" : rows.ToString()) + "行" : "At most " + rows + " rows";
 		}
 	}
 }
