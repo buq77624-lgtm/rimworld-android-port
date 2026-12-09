@@ -14172,59 +14172,57 @@ public final class LauncherActivity extends Activity
             }));
         }
 
+        final java.util.LinkedHashMap<String, String> apps = new java.util.LinkedHashMap<String, String>();
+        // MT Manager is always offered: its launcher activity can be started by package even when Android 11 hides
+        // the app from queries, and when it is not installed the row just copies the path.
+        apps.put("bin.mt.plus", "MT 管理器");
+        // Other known file managers, added when their launcher activity resolves.
+        for (String[] known : KNOWN_FILE_MANAGERS)
+        {
+            if ("bin.mt.plus".equals(known[0])) continue;
+            if (resolveLauncherActivity(known[0]) != null)
+            {
+                apps.put(known[0], known[1]);
+            }
+        }
+        // Any other app that declares it opens folders, kept only when its name reads like a file manager — this
+        // drops media viewers and anything else that merely registered a folder type.
         if (extUri != null)
         {
-            java.util.LinkedHashMap<String, String> apps = new java.util.LinkedHashMap<String, String>();
             try
             {
                 PackageManager pm = getPackageManager();
-                // Apps that declare they open folders: these can be handed the folder URI directly.
                 String[] folderTypes = { "vnd.android.document/directory", "resource/folder" };
                 for (String mime : folderTypes)
                 {
                     Intent query = new Intent(Intent.ACTION_VIEW).setDataAndType(extUri, mime);
                     for (ResolveInfo ri : pm.queryIntentActivities(query, 0))
                     {
-                        addOpenWithApp(apps, ri);
-                    }
-                }
-                // File managers that hold "all files access" (MT Manager and the like): they can reach Android/data
-                // even when they do not register the folder MIME type. A bare */* query would also match contacts and
-                // mail, so the permission is what keeps this list about file managers only.
-                Intent anyFile = new Intent(Intent.ACTION_VIEW).setDataAndType(extUri, "*/*");
-                for (ResolveInfo ri : pm.queryIntentActivities(anyFile, 0))
-                {
-                    if (ri == null || ri.activityInfo == null) continue;
-                    String pkg = ri.activityInfo.packageName;
-                    if (pkg == null) continue;
-                    if (pm.checkPermission("android.permission.MANAGE_EXTERNAL_STORAGE", pkg) == PackageManager.PERMISSION_GRANTED)
-                    {
-                        addOpenWithApp(apps, ri);
+                        if (ri == null || ri.activityInfo == null) continue;
+                        String pkg = ri.activityInfo.packageName;
+                        if (pkg == null) continue;
+                        CharSequence label = ri.loadLabel(pm);
+                        if (looksLikeFileManager(label != null ? label.toString() : pkg))
+                        {
+                            addOpenWithApp(apps, ri);
+                        }
                     }
                 }
             }
             catch (Throwable ignored)
             {
             }
-            for (final java.util.Map.Entry<String, String> entry : apps.entrySet())
+        }
+        for (final java.util.Map.Entry<String, String> entry : apps.entrySet())
+        {
+            body.addView(openWithRow(entry.getValue(), entry.getKey() + " · 文件管理器", new View.OnClickListener()
             {
-                body.addView(openWithRow(entry.getValue(), entry.getKey() + " · 外部应用", new View.OnClickListener()
+                @Override public void onClick(View v)
                 {
-                    @Override public void onClick(View v)
-                    {
-                        if (holder[0] != null) holder[0].dismiss();
-                        launchFolderWith(extUri, entry.getKey(), path);
-                    }
-                }));
-            }
-            if (apps.isEmpty())
-            {
-                TextView none = LauncherUi.text(this,
-                    "没有找到声明「能打开文件夹」的外部应用；MT 管理器等可直接用下面的「复制文件夹路径」粘贴打开。",
-                    11.5f, pal.tertiary, false);
-                none.setPadding(0, LauncherUi.dp(this, 4), 0, LauncherUi.dp(this, 8));
-                body.addView(none);
-            }
+                    if (holder[0] != null) holder[0].dismiss();
+                    openWithFileManager(entry.getKey(), path);
+                }
+            }));
         }
 
         body.addView(openWithRow("复制文件夹路径", "在 MT 管理器等应用里粘贴路径打开", new View.OnClickListener()
@@ -14250,23 +14248,71 @@ public final class LauncherActivity extends Activity
         apps.put(pkg, label != null ? label.toString() : pkg);
     }
 
-    private void launchFolderWith(Uri uri, String pkg, String path)
+    /** The file managers this app knows how to call by package name (MT first). */
+    private static final String[][] KNOWN_FILE_MANAGERS = {
+        { "bin.mt.plus", "MT 管理器" },
+        { "bin.mt.plus.canary", "MT 管理器（Canary）" },
+        { "com.mixplorer", "MiXplorer" },
+        { "com.mixplorer.silver", "MiXplorer Silver" },
+        { "com.estrongs.android.pop", "ES 文件浏览器" },
+        { "nextapp.fx", "FX 文件管理器" },
+        { "com.solid.explorer", "Solid Explorer" },
+        { "com.ghisler.android.TotalCommander", "Total Commander" },
+        { "me.zhanghai.android.files", "Material Files" },
+        { "ru.zdevs.zarchiver", "ZArchiver" },
+        { "com.rarlab.rar", "RAR" },
+        { "com.mi.android.globalFileexplorer", "文件管理" },
+        { "com.coloros.filemanager", "文件管理" },
+        { "com.oplus.filemanager", "文件管理" },
+        { "com.huawei.hidisk", "文件管理" },
+        { "com.sec.android.app.myfiles", "我的文件" },
+        { "com.android.fileexplorer", "文件管理" },
+        { "com.ape.filemanager", "文件管理" },
+        { "com.jrdcom.filemanager", "文件管理" }
+    };
+
+    private ResolveInfo resolveLauncherActivity(String pkg)
     {
-        if (tryOpenFolder(uri, pkg, "vnd.android.document/directory")) return;
-        if (tryOpenFolder(uri, pkg, "*/*")) return;
-        // The app does not take a folder URI: open the app itself and put the path on the clipboard to paste.
         try
         {
-            Intent launch = getPackageManager().getLaunchIntentForPackage(pkg);
-            if (launch != null)
-            {
-                launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                startActivity(launch);
-            }
+            Intent launcher = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setPackage(pkg);
+            return getPackageManager().resolveActivity(launcher, 0);
         }
-        catch (Throwable ignored)
+        catch (Throwable e)
         {
+            return null;
         }
+    }
+
+    private static boolean looksLikeFileManager(String label)
+    {
+        if (label == null) return false;
+        String s = label.toLowerCase(Locale.US);
+        return s.contains("文件") || s.contains("目录") || s.contains("存储")
+            || s.contains("file") || s.contains("explorer") || s.contains("zarchiver")
+            || s.contains("total commander") || s.contains("solid") || s.contains("mixplorer")
+            || s.contains("mt管理器") || s.contains("mt manager");
+    }
+
+    /**
+     * Hands the folder to a file manager: folder document MIME first, then the legacy file:// form that Chinese file
+     * managers (MT Manager and the like) still take — StrictMode is parked around that call so exposing a file path
+     * cannot crash this app. If neither opens, the app is started and the path put on the clipboard to paste.
+     */
+    private void openWithFileManager(String pkg, String path)
+    {
+        File folder = new File(path);
+        folder.mkdirs();
+        Uri doc = FilesProvider.externalStorageUri(folder);
+        if (doc != null)
+        {
+            if (tryOpenFolder(doc, pkg, "vnd.android.document/directory")) return;
+            if (tryOpenFolder(doc, pkg, "resource/folder")) return;
+        }
+        Uri legacy = Uri.fromFile(folder);
+        if (tryOpenLegacyFolder(legacy, pkg, "resource/folder")) return;
+        if (tryOpenLegacyFolder(legacy, pkg, "*/*")) return;
+        launchApp(pkg);
         copyFolderPath(path);
         toast("该应用不接受目录链接：已打开它并复制路径，请在它里面粘贴");
     }
@@ -14283,6 +14329,39 @@ public final class LauncherActivity extends Activity
         catch (Throwable ignored)
         {
             return false;
+        }
+    }
+
+    private boolean tryOpenLegacyFolder(Uri fileUri, String pkg, String mime)
+    {
+        android.os.StrictMode.VmPolicy old = android.os.StrictMode.getVmPolicy();
+        try
+        {
+            android.os.StrictMode.setVmPolicy(new android.os.StrictMode.VmPolicy.Builder().build());
+            Intent open = new Intent(Intent.ACTION_VIEW).setDataAndType(fileUri, mime)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK).setPackage(pkg);
+            startActivity(open);
+            return true;
+        }
+        catch (Throwable ignored)
+        {
+            return false;
+        }
+        finally
+        {
+            try { android.os.StrictMode.setVmPolicy(old); } catch (Throwable ignored) { }
+        }
+    }
+
+    private void launchApp(String pkg)
+    {
+        try
+        {
+            startActivity(new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK).setPackage(pkg));
+        }
+        catch (Throwable ignored)
+        {
         }
     }
 
