@@ -25,8 +25,8 @@
   - **新版 8 步首启引导（`GuideSpotlightOverlay` / `LauncherActivity`）**：逐页高亮芯片模式、启动与性能档位、底栏导航与左右滑动、本体与版本、智能排序与 RML、独立工坊、AI 汉化与红字排错、顶部快捷栏；引导内可直接切换芯片模式，完成后可在「使用引导」随时重看。
   - **独立内存悬浮窗 & 界面 TPS/FPS 开关（`mobile/Counters.cs`）**：游戏内「设置 → 界面」与启动器高级设置独立控制右下角 TPS/FPS 与顶部居中内存悬浮窗（`RSS | VRAM`，自适应 `Prefs.UIScale` 缩放、不挡触控）；开启开发者模式时自动避让顶部 DevMode 工具栏（移至右上，极窄屏下移到第二行），并避开刘海/挖孔区域。
 - **Steam 加速变成单个开关（`LauncherActivity` / `LauncherBackend` / `workshop/Session.cs`）**：工坊页与「连接优化」对话框顶部只有一个「Steam 加速：已启用 / 已关闭」按钮。启用时按下面的协议（WS-443 优先）、区域节点、并发与代理策略连接；**关闭时是真正的直连**：`netMode=off`，服务改用 Steam 自己的服务器列表和 TCP 协议，不再并行竞速 12 个 WS-443 节点、不读缓存的最优 CM、不做 CDN 镜像测速排序、不走代理，后台服务按直连重连（`ws_accel` 偏好，默认关闭）。
-- **默认界面回到原版 Port17（`mobile/KeyWheel.cs` / `mobile/Fit.cs`）**：新装默认使用**二级圆盘按键盘**（原版按键 UI）与 **100% 界面缩放**，不再是定制分支的「一级直出 + 185%」；已有安装的 `mobile.txt` 设置不受影响，随时可在启动器或游戏内改回。
-- **目录管理「用其他应用打开」（`FilesProvider` / `LauncherActivity`）**：文件浏览页「外部打开」会检测已安装的文件管理器并弹出列表——系统文件、MT 管理器（始终列出，未安装时点击会提示并把路径复制到剪贴板）、常见的第三方/厂商文件管理器（MiXplorer、ES、FX、Solid、Total Commander、ZArchiver、小米/OPPO/华为/三星文件管理等），以及声明能打开文件夹且名称像文件管理器的应用；无效应用（联系人、邮件、媒体查看器）不再混入。选中后依次尝试目录 URI、`resource/folder`、旧式 `file://` 路径，文件管理器不接受时自动打开它并复制路径；另有「复制文件夹路径」。
+- **默认界面回到原版 Port17（`mobile/KeyWheel.cs` / `mobile/Fit.cs`）**：默认使用**二级圆盘按键盘**（原版按键 UI）与 **100% 界面缩放**，不再是定制分支的「一级直出 + 185%」。已显式保存过 `uiScale` / `keyWheelMode` 的安装保持原值；没有保存过这两项的安装会跟随新默认（所以升级后界面可能变回 100%，可在 选项 → 界面 或启动器里改回）。
+- **目录管理「用其他应用打开」（`FilesProvider` / `LauncherActivity`）**：文件浏览页「外部打开」会检测已安装的文件管理器并弹出列表——系统文件、MT 管理器（始终列出，未安装时点击会提示并把路径复制到剪贴板）、常见的第三方/厂商文件管理器（MiXplorer、ES、FX、Solid、Total Commander、ZArchiver、小米/OPPO/华为/三星文件管理等），以及声明能打开文件夹且名称像文件管理器的应用；无效应用（联系人、邮件、媒体查看器）不再混入。选中后依次尝试目录 URI、`resource/folder`、旧式 `file://` 路径，文件管理器不接受时自动打开它并复制路径；另有「复制文件夹路径」。MT 管理器要进 `Android/data` 需要它自己获得 Shizuku 或 Root 授权。
 - **游戏内 HUD 布局与虚拟按键调控中心（`mobile/HudEditor.cs` / `HudScale.cs` / `KeyWheel.cs`）**：支持分区独立 HUD 缩放与可视化拖拽编辑虚拟按键栏。
 
 > 想基于本分支继续修改、定制界面或新增引擎参数？请阅读 **[二次开发与自定义修改指南（docs/CUSTOMIZING.md）](docs/CUSTOMIZING.md)**。

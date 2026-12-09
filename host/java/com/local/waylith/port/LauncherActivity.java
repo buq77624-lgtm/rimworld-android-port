@@ -14180,7 +14180,7 @@ public final class LauncherActivity extends Activity
         for (String[] known : KNOWN_FILE_MANAGERS)
         {
             if ("bin.mt.plus".equals(known[0])) continue;
-            if (resolveLauncherActivity(known[0]) != null)
+            if (canLaunchPackage(known[0]))
             {
                 apps.put(known[0], known[1]);
             }
@@ -14230,6 +14230,7 @@ public final class LauncherActivity extends Activity
             @Override public void onClick(View v)
             {
                 copyFolderPath(path);
+                toast("已复制路径，可粘贴到文件管理器地址栏");
                 if (holder[0] != null) holder[0].dismiss();
             }
         }));
@@ -14271,16 +14272,18 @@ public final class LauncherActivity extends Activity
         { "com.jrdcom.filemanager", "文件管理" }
     };
 
-    private ResolveInfo resolveLauncherActivity(String pkg)
+    private boolean canLaunchPackage(String pkg)
     {
         try
         {
             Intent launcher = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER).setPackage(pkg);
-            return getPackageManager().resolveActivity(launcher, 0);
+            if (getPackageManager().resolveActivity(launcher, 0) != null) return true;
+            // Package visibility may hide the app from queries; the launch intent is a second, cheaper probe.
+            return getPackageManager().getLaunchIntentForPackage(pkg) != null;
         }
         catch (Throwable e)
         {
-            return null;
+            return false;
         }
     }
 
@@ -14289,9 +14292,11 @@ public final class LauncherActivity extends Activity
         if (label == null) return false;
         String s = label.toLowerCase(Locale.US);
         return s.contains("文件") || s.contains("目录") || s.contains("存储")
-            || s.contains("file") || s.contains("explorer") || s.contains("zarchiver")
-            || s.contains("total commander") || s.contains("solid") || s.contains("mixplorer")
-            || s.contains("mt管理器") || s.contains("mt manager");
+            || s.contains("file manager") || s.contains("filemanager")
+            || s.contains("file explorer") || s.contains("fileexplorer")
+            || s.contains("explorer") || s.contains("zarchiver")
+            || s.contains("total commander") || s.contains("solid")
+            || s.contains("mixplorer") || s.contains("mt管理器") || s.contains("mt manager");
     }
 
     /**
@@ -14311,10 +14316,13 @@ public final class LauncherActivity extends Activity
         }
         Uri legacy = Uri.fromFile(folder);
         if (tryOpenLegacyFolder(legacy, pkg, "resource/folder")) return;
+        if (tryOpenLegacyFolder(Uri.parse(legacy.toString() + "/"), pkg, "resource/folder")) return;
         if (tryOpenLegacyFolder(legacy, pkg, "*/*")) return;
-        launchApp(pkg);
+        boolean launched = launchApp(pkg);
         copyFolderPath(path);
-        toast("该应用不接受目录链接：已打开它并复制路径，请在它里面粘贴");
+        toast(launched
+            ? "该应用不接受目录链接：已打开它并复制路径，请在它里面粘贴"
+            : "未检测到该文件管理器，已复制路径，可粘贴到任意文件管理器");
     }
 
     private boolean tryOpenFolder(Uri uri, String pkg, String mime)
@@ -14353,15 +14361,17 @@ public final class LauncherActivity extends Activity
         }
     }
 
-    private void launchApp(String pkg)
+    private boolean launchApp(String pkg)
     {
         try
         {
             startActivity(new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
                 .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK).setPackage(pkg));
+            return true;
         }
         catch (Throwable ignored)
         {
+            return false;
         }
     }
 
@@ -14371,7 +14381,6 @@ public final class LauncherActivity extends Activity
         {
             ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
             cm.setPrimaryClip(ClipData.newPlainText("Port17 folder", path));
-            toast("已复制路径，可粘贴到文件管理器地址栏");
         }
         catch (Throwable e)
         {
@@ -14583,8 +14592,7 @@ public final class LauncherActivity extends Activity
                     }
                 }));
             }
-            final Intent extFolderIntent = FilesProvider.folderIntent(this, currentBrowseDir);
-            if (extFolderIntent != null)
+            if (currentBrowseDir != null)
             {
                 if (browseActs.getChildCount() > 0) browseActs.addView(LauncherUi.hGap(this, 6));
                 browseActs.addView(LauncherUi.neutralButton(this, pal, "外部打开", new View.OnClickListener()
