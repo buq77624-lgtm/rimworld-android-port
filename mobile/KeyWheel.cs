@@ -113,7 +113,7 @@ namespace PortMobile
 		}
 
 		private static bool enabled, expanded;
-		private static string mode = ModeFlat;
+		private static string mode = ModeWheel;
 		private static Vector2 hubCenter = new Vector2(-1f, -1f);
 		private static Vector2 shownCenter = new Vector2(-1f, -1f);
 		private static List<string> names = new List<string>();
@@ -182,7 +182,7 @@ namespace PortMobile
 					EditMode = false;
 				}
 			}
-			string rawMode = Settings.Get("keyWheelMode", ModeFlat);
+			string rawMode = Settings.Get("keyWheelMode", ModeWheel);
 			string nextMode = rawMode == ModeWheel ? ModeWheel : ModeFlat;
 			if (mode != nextMode)
 			{
@@ -199,7 +199,7 @@ namespace PortMobile
 		{
 			Settings.Changed += ReloadFromSettings;
 			enabled = Settings.Get("keyWheel", true);
-			string rawMode = Settings.Get("keyWheelMode", ModeFlat);
+			string rawMode = Settings.Get("keyWheelMode", ModeWheel);
 			mode = rawMode == ModeWheel ? ModeWheel : ModeFlat;
 
 			// Wheel settings

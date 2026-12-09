@@ -2787,7 +2787,7 @@ public final class LauncherActivity extends Activity
         }
         catch (Throwable ignored)
         {
-            return "0.7.8.2";
+            return "0.7.8.3";
         }
     }
 
@@ -5176,7 +5176,7 @@ public final class LauncherActivity extends Activity
             })));
         touchCard.addView(LauncherUi.insetDivider(this, pal));
 
-        String rawKwMode = LauncherBackend.getKv(mob, "keyWheelMode", "flat");
+        String rawKwMode = LauncherBackend.getKv(mob, "keyWheelMode", "wheel");
         String curKwMode = "wheel".equals(rawKwMode) ? "wheel" : "flat";
         touchCard.addView(advSegRow("虚拟按键模式 (keyWheelMode)",
             "一级直出平铺所有按键（通过 ⚙ 实时拖动）；二级圆盘为传统按键盘",
@@ -9720,19 +9720,27 @@ public final class LauncherActivity extends Activity
         return Math.max(2, Math.min(12, c));
     }
 
+    /** The one switch the Steam page shows: on = connect with the strategy below, off = direct, nothing else applied. */
+    private boolean getWsAccelPref()
+    {
+        return getSharedPreferences(PREFS, MODE_PRIVATE).getBoolean("ws_accel", false);
+    }
+
     private String getEffectiveWorkshopProxy()
     {
+        if (!getWsAccelPref()) return "";
         return LauncherBackend.resolveEffectiveWorkshopProxy(this, getWsProxyModePref(), getWsManualProxyPref());
     }
 
     private void syncWorkshopNetConfigToDisk()
     {
+        boolean accel = getWsAccelPref();
         LauncherBackend.writeWorkshopNetConfig(
             this,
-            getWsNetModePref(),
-            getWsCellIdPref(),
+            accel ? getWsNetModePref() : "auto",
+            accel ? getWsCellIdPref() : 0,
             getEffectiveWorkshopProxy(),
-            getWsConcurrencyPref()
+            accel ? getWsConcurrencyPref() : 8
         );
     }
 
@@ -10798,7 +10806,8 @@ public final class LauncherActivity extends Activity
             }
             else
             {
-                bTxt = wsNetModeLabel(activeMode); bBg = pal.inputBg; bFg = pal.secondary;
+                bTxt = getWsAccelPref() ? ("加速 · " + wsNetModeLabel(activeMode)) : "加速关 · 直连";
+                bBg = pal.inputBg; bFg = pal.secondary;
             }
             wsNetBadge.setText(bTxt);
             wsNetBadge.setTextColor(bFg);
@@ -10827,8 +10836,9 @@ public final class LauncherActivity extends Activity
         nodeTv.setLineSpacing(LauncherUi.dp(this, 3), 1f);
         wsNetBodySlot.addView(nodeTv);
 
-        String proxyDesc = effProxy.isEmpty() ? "直连" : effProxy;
-        String cfgLine = "策略：" + wsNetModeLabel(activeMode)
+        String proxyDesc = getWsAccelPref() ? (effProxy.isEmpty() ? "直连" : effProxy) : "直连（加速关闭）";
+        String cfgLine = "加速：" + (getWsAccelPref() ? "开" : "关")
+            + " · 策略：" + wsNetModeLabel(activeMode)
             + " · 区域：" + wsCellIdLabel(activeCell)
             + " · " + activeConc + " 并发"
             + "\n网络：" + proxyDesc;
@@ -10836,6 +10846,17 @@ public final class LauncherActivity extends Activity
         cfgTv.setLineSpacing(LauncherUi.dp(this, 3), 1f);
         cfgTv.setPadding(0, LauncherUi.dp(this, 6), 0, LauncherUi.dp(this, 10));
         wsNetBodySlot.addView(cfgTv);
+
+        final boolean accelNow = getWsAccelPref();
+        LinearLayout accelRow = LauncherUi.row(this);
+        accelRow.setPadding(0, 0, 0, LauncherUi.dp(this, 10));
+        accelRow.addView(LauncherUi.tintedButton(this, pal,
+            accelNow ? "Steam 加速：已启用 · 点此关闭" : "Steam 加速：已关闭 · 点此启用",
+            new View.OnClickListener()
+            {
+                @Override public void onClick(View v) { toggleWsAccel(!accelNow); }
+            }));
+        wsNetBodySlot.addView(accelRow);
 
         LinearLayout btnRow = LauncherUi.row(this);
         btnRow.addView(LauncherUi.tintedButton(this, pal, svcRunning ? "换节点重连" : "立即连接", new View.OnClickListener()
@@ -11666,39 +11687,70 @@ public final class LauncherActivity extends Activity
         final String[] selCell = { String.valueOf(getWsCellIdPref()) };
         final String[] selConc = { String.valueOf(getWsConcurrencyPref()) };
         final String[] selProxyMode = { getWsProxyModePref() };
+        final boolean[] selAccel = { getWsAccelPref() };
 
-        body.addView(LauncherUi.text(this, "1. 连接协议策略（推荐国内优先 WS-443 端口）", 12.5f, pal.label, true));
-        body.addView(LauncherUi.vGap(this, 6));
-        body.addView(buildNetChoiceWrapRow(
+        // The one switch this feature needs: on = connect with the strategy below, off = direct, nothing applied.
+        final LinearLayout optionsBox = new LinearLayout(this);
+        optionsBox.setOrientation(LinearLayout.VERTICAL);
+        final TextView accelHint = LauncherUi.text(this,
+            "加速已关闭：直连 Steam，不走代理、不指定区域节点、不调整并发（下面的策略暂不生效）。",
+            11.5f, pal.secondary, false);
+        accelHint.setPadding(0, LauncherUi.dp(this, 4), 0, LauncherUi.dp(this, 10));
+        final TextView[] accelBtnHolder = new TextView[1];
+        accelBtnHolder[0] = LauncherUi.neutralButton(this, pal,
+            selAccel[0] ? "加速：已启用（点此关闭）" : "加速：已关闭（点此启用）",
+            new View.OnClickListener()
+            {
+                @Override public void onClick(View v)
+                {
+                    selAccel[0] = !selAccel[0];
+                    if (accelBtnHolder[0] != null)
+                    {
+                        accelBtnHolder[0].setText(selAccel[0] ? "加速：已启用（点此关闭）" : "加速：已关闭（点此启用）");
+                    }
+                    optionsBox.setVisibility(selAccel[0] ? View.VISIBLE : View.GONE);
+                    accelHint.setVisibility(selAccel[0] ? View.GONE : View.VISIBLE);
+                }
+            });
+        body.addView(accelBtnHolder[0]);
+        body.addView(LauncherUi.vGap(this, 8));
+        body.addView(accelHint);
+        body.addView(optionsBox);
+        optionsBox.setVisibility(selAccel[0] ? View.VISIBLE : View.GONE);
+        accelHint.setVisibility(selAccel[0] ? View.GONE : View.VISIBLE);
+
+        optionsBox.addView(LauncherUi.text(this, "1. 连接协议策略（推荐国内优先 WS-443 端口）", 12.5f, pal.label, true));
+        optionsBox.addView(LauncherUi.vGap(this, 6));
+        optionsBox.addView(buildNetChoiceWrapRow(
             new String[] { "WS-443 优先", "仅 WS-443", "WS + TCP" },
             new String[] { "auto", "ws", "all" },
             selMode, null
         ));
-        body.addView(LauncherUi.vGap(this, 12));
+        optionsBox.addView(LauncherUi.vGap(this, 12));
 
-        body.addView(LauncherUi.text(this, "2. 下载区域节点偏好（CellID）", 12.5f, pal.label, true));
-        body.addView(LauncherUi.vGap(this, 6));
-        body.addView(buildNetChoiceWrapRow(
+        optionsBox.addView(LauncherUi.text(this, "2. 下载区域节点偏好（CellID）", 12.5f, pal.label, true));
+        optionsBox.addView(LauncherUi.vGap(this, 6));
+        optionsBox.addView(buildNetChoiceWrapRow(
             new String[] { "自动最近", "上海", "北京", "广州", "香港", "东京", "新加坡", "洛杉矶" },
             new String[] { "0", "140", "141", "142", "46", "32", "29", "62" },
             selCell, null
         ));
-        body.addView(LauncherUi.vGap(this, 12));
+        optionsBox.addView(LauncherUi.vGap(this, 12));
 
-        body.addView(LauncherUi.text(this, "3. 分块下载并发线程", 12.5f, pal.label, true));
-        body.addView(LauncherUi.vGap(this, 6));
-        body.addView(buildNetChoiceWrapRow(
+        optionsBox.addView(LauncherUi.text(this, "3. 分块下载并发线程", 12.5f, pal.label, true));
+        optionsBox.addView(LauncherUi.vGap(this, 6));
+        optionsBox.addView(buildNetChoiceWrapRow(
             new String[] { "4 线程", "6 线程", "8 线程", "12 线程" },
             new String[] { "4", "6", "8", "12" },
             selConc, null
         ));
-        body.addView(LauncherUi.vGap(this, 12));
+        optionsBox.addView(LauncherUi.vGap(this, 12));
 
-        body.addView(LauncherUi.text(this, "4. HTTP / SOCKS5 代理设置", 12.5f, pal.label, true));
-        body.addView(LauncherUi.vGap(this, 6));
+        optionsBox.addView(LauncherUi.text(this, "4. HTTP / SOCKS5 代理设置", 12.5f, pal.label, true));
+        optionsBox.addView(LauncherUi.vGap(this, 6));
         final EditText etManualProxy = LauncherUi.input(this, pal, "http://127.0.0.1:7890 或 socks5://127.0.0.1:7891", getWsManualProxyPref(), false);
         etManualProxy.setVisibility("manual".equals(selProxyMode[0]) ? View.VISIBLE : View.GONE);
-        body.addView(buildNetChoiceWrapRow(
+        optionsBox.addView(buildNetChoiceWrapRow(
             new String[] { "跟随系统代理", "强制直连", "手动指定" },
             new String[] { "auto", "none", "manual" },
             selProxyMode,
@@ -11712,7 +11764,7 @@ public final class LauncherActivity extends Activity
         ));
         LinearLayout.LayoutParams mplp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         mplp.topMargin = LauncherUi.dp(this, 8);
-        body.addView(etManualProxy, mplp);
+        optionsBox.addView(etManualProxy, mplp);
 
         sv.addView(body);
         card.addView(sv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
@@ -11724,7 +11776,7 @@ public final class LauncherActivity extends Activity
         {
             @Override public void onClick(View v)
             {
-                applyAndSaveWorkshopNetPrefs("auto", 0, "auto", "", 8, d);
+                applyAndSaveWorkshopNetPrefs("auto", 0, "auto", "", 8, selAccel[0], d);
             }
         }));
         footer.addView(LauncherUi.flexSpacer(this));
@@ -11748,7 +11800,7 @@ public final class LauncherActivity extends Activity
                     toast("代理格式无效，示例：http://127.0.0.1:7890");
                     return;
                 }
-                applyAndSaveWorkshopNetPrefs(selMode[0], cellVal, selProxyMode[0], manual, concVal, d);
+                applyAndSaveWorkshopNetPrefs(selMode[0], cellVal, selProxyMode[0], manual, concVal, selAccel[0], d);
             }
         }));
         card.addView(scrollWrap(footer));
@@ -11762,7 +11814,7 @@ public final class LauncherActivity extends Activity
         d.show();
     }
 
-    private void applyAndSaveWorkshopNetPrefs(String netMode, int cellId, String proxyMode, String manualProxy, int concurrency, Dialog dialog)
+    private void applyAndSaveWorkshopNetPrefs(String netMode, int cellId, String proxyMode, String manualProxy, int concurrency, boolean accelEnabled, Dialog dialog)
     {
         getSharedPreferences(PREFS, MODE_PRIVATE).edit()
             .putString("ws_net_mode", netMode)
@@ -11770,9 +11822,14 @@ public final class LauncherActivity extends Activity
             .putString("ws_proxy_mode", proxyMode)
             .putString("ws_manual_proxy", manualProxy)
             .putInt("ws_concurrency", concurrency)
+            .putBoolean("ws_accel", accelEnabled)
             .apply();
-        String effectiveProxy = LauncherBackend.resolveEffectiveWorkshopProxy(this, proxyMode, manualProxy);
-        LauncherBackend.writeWorkshopNetConfig(this, netMode, cellId, effectiveProxy, concurrency);
+        String appliedMode = accelEnabled ? netMode : "auto";
+        int appliedCell = accelEnabled ? cellId : 0;
+        int appliedConc = accelEnabled ? concurrency : 8;
+        String effectiveProxy = accelEnabled
+            ? LauncherBackend.resolveEffectiveWorkshopProxy(this, proxyMode, manualProxy) : "";
+        LauncherBackend.writeWorkshopNetConfig(this, appliedMode, appliedCell, effectiveProxy, appliedConc);
         wsThumbFailedSet.clear();
         if (isProcessRunning(":workshop"))
         {
@@ -11780,22 +11837,57 @@ public final class LauncherActivity extends Activity
             {
                 org.json.JSONObject o = new org.json.JSONObject();
                 o.put("cmd", "apply_net_config");
-                o.put("netMode", netMode);
-                o.put("cellId", cellId);
+                o.put("netMode", appliedMode);
+                o.put("cellId", appliedCell);
                 o.put("proxyUrl", effectiveProxy);
-                o.put("concurrency", concurrency);
+                o.put("concurrency", appliedConc);
                 o.put("reconnect", true);
                 LauncherBackend.sendWorkshopCommand(this, o);
             }
             catch (Throwable ignored) {}
-            toast("已应用网络配置，后台服务正在重连…");
+            toast(accelEnabled ? "已应用网络配置，后台服务正在重连…" : "已关闭加速：直连 Steam，后台服务正在重连…");
         }
         else
         {
-            toast("已保存连接优化配置");
+            toast(accelEnabled ? "已保存连接优化配置" : "已保存：加速关闭，直连 Steam");
         }
         if (dialog != null && dialog.isShowing()) dialog.dismiss();
         updateWorkshopTabInPlace();
+    }
+
+    /** Applies the stored preferences as they are now (the page's one acceleration switch uses this). */
+    private void applyWorkshopNetPrefsNow()
+    {
+        boolean accel = getWsAccelPref();
+        String appliedMode = accel ? getWsNetModePref() : "auto";
+        int appliedCell = accel ? getWsCellIdPref() : 0;
+        int appliedConc = accel ? getWsConcurrencyPref() : 8;
+        String effectiveProxy = getEffectiveWorkshopProxy();
+        LauncherBackend.writeWorkshopNetConfig(this, appliedMode, appliedCell, effectiveProxy, appliedConc);
+        wsThumbFailedSet.clear();
+        if (isProcessRunning(":workshop"))
+        {
+            try
+            {
+                org.json.JSONObject o = new org.json.JSONObject();
+                o.put("cmd", "apply_net_config");
+                o.put("netMode", appliedMode);
+                o.put("cellId", appliedCell);
+                o.put("proxyUrl", effectiveProxy);
+                o.put("concurrency", appliedConc);
+                o.put("reconnect", true);
+                LauncherBackend.sendWorkshopCommand(this, o);
+            }
+            catch (Throwable ignored) {}
+        }
+        updateWorkshopTabInPlace();
+    }
+
+    private void toggleWsAccel(boolean enable)
+    {
+        getSharedPreferences(PREFS, MODE_PRIVATE).edit().putBoolean("ws_accel", enable).apply();
+        applyWorkshopNetPrefsNow();
+        toast(enable ? "已启用 Steam 加速：按下面的策略连接" : "已关闭加速：直连 Steam，不做任何加速");
     }
 
     private static String workshopStateLabel(LauncherBackend.WorkshopItemInfo it)
@@ -14210,6 +14302,23 @@ public final class LauncherActivity extends Activity
                     {
                         try { startActivity(sysFolderIntent); }
                         catch (Throwable e) { toast("系统文件应用暂不支持直开此目录"); }
+                    }
+                }));
+            }
+            final Intent extFolderIntent = FilesProvider.externalFolderIntent(this, currentBrowseDir);
+            if (extFolderIntent != null)
+            {
+                if (browseActs.getChildCount() > 0) browseActs.addView(LauncherUi.hGap(this, 6));
+                browseActs.addView(LauncherUi.neutralButton(this, pal, "外部管理器", new View.OnClickListener()
+                {
+                    @Override public void onClick(View v)
+                    {
+                        try
+                        {
+                            startActivity(extFolderIntent);
+                            toast("已交给外部文件管理器；若只弹出系统文件，说明本机没有能接管该目录的管理器");
+                        }
+                        catch (Throwable e) { toast("没有可用的外部文件管理器"); }
                     }
                 }));
             }

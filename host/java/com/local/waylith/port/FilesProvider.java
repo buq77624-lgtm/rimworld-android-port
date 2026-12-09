@@ -942,6 +942,45 @@ public final class FilesProvider extends DocumentsProvider
     }
 
     /**
+     * A chooser that hands the folder to whatever else opens folders: the file managers that register for the system's
+     * external-storage document provider (MT Manager and the like, when they do). Only a path under the shared storage
+     * can be handed over that way; Android/data itself is still refused to apps without all-files access, which is the
+     * file manager's own limit. Falls back to the system Files app (this app's provider), or null when neither is there.
+     */
+    static Intent externalFolderIntent(Context context, File path)
+    {
+        File folder = path != null && path.isDirectory() ? path : path != null && path.isFile() ? path.getParentFile() : null;
+        if (folder == null)
+        {
+            return null;
+        }
+        try
+        {
+            File shared = android.os.Environment.getExternalStorageDirectory();
+            String absolute = folder.getAbsolutePath();
+            String base = shared != null ? shared.getAbsolutePath() : null;
+            if (base != null && absolute.startsWith(base + "/"))
+            {
+                String relative = absolute.substring(base.length() + 1);
+                Uri uri = DocumentsContract.buildDocumentUri("com.android.externalstorage.documents", "primary:" + relative);
+                Intent view = new Intent(Intent.ACTION_VIEW)
+                    .setDataAndType(uri, Document.MIME_TYPE_DIR)
+                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                if (view.resolveActivity(context.getPackageManager()) != null)
+                {
+                    Intent chooser = Intent.createChooser(view, "用外部文件管理器打开");
+                    chooser.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    return chooser;
+                }
+            }
+        }
+        catch (Throwable ignored)
+        {
+        }
+        return folderIntent(context, folder);
+    }
+
+    /**
      * The system's own Files app, which is the document chooser's app (its package differs: Google's or the maker's
      * build of DocumentsUI), asked to show a folder. Only it may read the provider (MANAGE_DOCUMENTS); another app that
      * opens folders could not, so none is asked.

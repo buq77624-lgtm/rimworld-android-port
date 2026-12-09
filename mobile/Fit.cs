@@ -11,8 +11,8 @@ using Verse;
 namespace PortMobile
 {
 	/// <summary>
-	/// The interface scale on the phone: fixed, from mobile.txt ("uiScale=1.85"; 1.85 is where the Architect menu
-	/// just fits the screen height). The game's options dialog can still change it: the new value is kept and
+	/// The interface scale on the phone: fixed, from mobile.txt ("uiScale=1.0"; 100% is the original Port17 default,
+	/// and the player can raise it where the Architect menu needs it). The game's options dialog can still change it: the new value is kept and
 	/// written back. Nothing rescales by itself while playing (the user wants the interface to hold still);
 	/// a window that does not fit is drawn smaller on its own (WindowFit).
 	/// No limits (the user's choice, 2026-10-20, after testers still could not change it): every scale of the list is
@@ -22,7 +22,7 @@ namespace PortMobile
 	internal static class UiScale
 	{
 		private static readonly string FilePath = System.IO.Path.Combine(AppContext.BaseDirectory, "mobile.txt");
-		private static float preferred = 1.85f;
+		private static float preferred = 1.0f;
 		private static float lastSet;
 
 		public static void Start(Harmony harmony)
@@ -48,7 +48,7 @@ namespace PortMobile
 			OfferInOptions();
 			// 1.7.4980 caps the scale at what keeps a 1024 x 768 window on the screen (ResolutionUtility.ResolveUIScale:
 			// at most the larger of the smallest choice and min(width / 1024, height / 768)), 1.66 on this screen: the
-			// phone's 1.85 was cut down, and Update below would have taken that for the player's choice and saved it.
+			// phone's scale was cut down, and Update below would have taken that for the player's choice and saved it.
 			// Here the windows that do not fit are made smaller one by one (WindowFit), so the scale is the one set.
 			MethodInfo resolve = AccessTools.Method(typeof(ResolutionUtility), "ResolveUIScale");
 			if (resolve != null)
@@ -84,8 +84,8 @@ namespace PortMobile
 			Console.WriteLine("[mobile] UI scale " + preferred.ToString("F2") + " (" + Screen.width + "x" + Screen.height + " -> " + Mathf.RoundToInt(Screen.width / preferred) + "x" + Mathf.RoundToInt(Screen.height / preferred) + ")");
 		}
 
-		/// <summary>The phone's default scale.</summary>
-		private const float PhoneDefault = 1.85f;
+		/// <summary>The phone's default scale (100%, the original Port17 interface).</summary>
+		private const float PhoneDefault = 1.0f;
 
 		/// <summary>Only against nonsense (0, a typo in mobile.txt): the scale itself is the player's.</summary>
 		private const float MinScale = 0.5f, MaxScale = 5f;
@@ -94,8 +94,8 @@ namespace PortMobile
 		private static readonly float[] FinerSteps = { 0.5f, 0.6f, 0.7f, 0.8f, 0.9f, 1.1f, 1.2f, 1.3f, 1.4f, 1.6f, 1.7f, 1.8f, 1.9f, 2.1f, 2.2f, 2.25f, 2.3f, 2.4f, 2.75f };
 
 		/// <summary>
-		/// The choices of the options dialog: the game's, the finer steps above, the phone's default (1.85) and the scale in
-		/// use, whatever was chosen since (once a smaller scale was chosen, 1.85 was no longer in the list: it was put in
+		/// The choices of the options dialog: the game's, the finer steps above, the phone's default (100%) and the scale in
+		/// use, whatever was chosen since (once a smaller scale was chosen, the default was no longer in the list: it was put in
 		/// only while it was the scale in use).
 		/// </summary>
 		private static void OfferInOptions()
