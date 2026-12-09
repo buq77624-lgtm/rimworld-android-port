@@ -4802,7 +4802,7 @@ final class LauncherBackend
 
             ModTranslationStatus st = new ModTranslationStatus();
             st.mod = m;
-            st.aiFileCount = countAiFiles(m.dir);
+            st.aiFileCount = countAiFilesInMod(m.dir);
             Set<String> seenModKeys = new HashSet<String>();
 
             // 1. Active English Keyed XMLs missing from globalCnKeyed / skipSet
@@ -5729,7 +5729,7 @@ final class LauncherBackend
                 }
             }
             modStatus.missingEntriesCount = modStatus.missingEntries.size();
-            modStatus.aiFileCount = countAiFiles(modStatus.mod.dir);
+            modStatus.aiFileCount = countAiFilesInMod(modStatus.mod.dir);
         }
 
         out.translatedEntries = done;
@@ -5815,12 +5815,17 @@ final class LauncherBackend
             if (m == null || !m.dir.getAbsolutePath().startsWith(modsRoot.getAbsolutePath())) continue;
             if (seen.add(m.dir.getAbsolutePath())) out.add(m);
         }
+        final Map<File, Integer> aiCounts = new HashMap<File, Integer>();
+        for (ModMeta m : out)
+        {
+            aiCounts.put(m.dir, Integer.valueOf(countAiFilesInMod(m.dir)));
+        }
         Collections.sort(out, new Comparator<ModMeta>()
         {
             @Override public int compare(ModMeta a, ModMeta b)
             {
-                int aiA = countAiFiles(a.dir);
-                int aiB = countAiFiles(b.dir);
+                int aiA = aiCounts.containsKey(a.dir) ? aiCounts.get(a.dir).intValue() : 0;
+                int aiB = aiCounts.containsKey(b.dir) ? aiCounts.get(b.dir).intValue() : 0;
                 if (aiA != aiB) return Integer.compare(aiB, aiA);
                 return String.CASE_INSENSITIVE_ORDER.compare(a.name != null ? a.name : "", b.name != null ? b.name : "");
             }
@@ -5830,12 +5835,21 @@ final class LauncherBackend
 
     static List<EditableTranslationItem> loadModTranslationEntries(Context c, File modDir, String modId, String modName, String query, boolean aiOnly, int maxResults)
     {
+        return loadModTranslationEntries(c, modDir, modId, modName, query, aiOnly, maxResults, true);
+    }
+
+    /**
+     * @param withDefSource also index Defs label/description as the English source. Parsing every Defs file of a large
+     *                      mod is expensive, so the cross-mod search passes false and only the single-mod view pays it.
+     */
+    static List<EditableTranslationItem> loadModTranslationEntries(Context c, File modDir, String modId, String modName, String query, boolean aiOnly, int maxResults, boolean withDefSource)
+    {
         List<EditableTranslationItem> out = new ArrayList<EditableTranslationItem>();
-        if (modDir == null || !modDir.isDirectory()) return out;
+        if (modDir == null || !modDir.isDirectory() || maxResults <= 0) return out;
         String q = query != null ? query.trim().toLowerCase(Locale.US) : "";
         Set<String> skipSet = loadAiSkipSet(c);
 
-        // 1. Index source English Keyed + Defs for reference comparison
+        // 1. Index source English Keyed (cheap) and, when asked, Defs (expensive) for reference comparison
         Map<String, String> sourceMap = new HashMap<String, String>();
         for (File f : findVersionedSubfiles(modDir, "Languages/English/Keyed", ".xml"))
         {
@@ -5844,11 +5858,14 @@ final class LauncherBackend
                 sourceMap.put(("Keyed|" + e.getKey()).toLowerCase(Locale.US), e.getValue());
             }
         }
-        for (File f : findVersionedSubfiles(modDir, "Defs", ".xml"))
+        if (withDefSource)
         {
-            for (MissingTranslationEntry d : parseDefLabelsAndDescs(f))
+            for (File f : findVersionedSubfiles(modDir, "Defs", ".xml"))
             {
-                sourceMap.put((d.scope + "|" + d.key).toLowerCase(Locale.US), d.sourceText);
+                for (MissingTranslationEntry d : parseDefLabelsAndDescs(f))
+                {
+                    sourceMap.put((d.scope + "|" + d.key).toLowerCase(Locale.US), d.sourceText);
+                }
             }
         }
 
@@ -5940,25 +5957,58 @@ final class LauncherBackend
 
     static List<EditableTranslationItem> searchGlobalAiTranslations(Context c, String query, int maxResults)
     {
+        return searchGlobalAiTranslations(c, query, maxResults, null);
+    }
+
+    static List<EditableTranslationItem> searchGlobalAiTranslations(Context c, String query, int maxResults, ProgressCallback cb)
+    {
         List<EditableTranslationItem> out = new ArrayList<EditableTranslationItem>();
         String q = query != null ? query.trim().toLowerCase(Locale.US) : "";
-        for (ModMeta m : listModsWithTranslations(c))
+        List<ModMeta> mods = listModsWithTranslations(c);
+        int scanned = 0;
+        int total = 0;
+        for (ModMeta m : mods)
         {
-            if (countAiFiles(m.dir) <= 0) continue;
-            List<EditableTranslationItem> part = loadModTranslationEntries(c, m.dir, m.packageId, m.name, q, true, maxResults - out.size());
+            if (countAiFilesInMod(m.dir) > 0) total++;
+        }
+        for (ModMeta m : mods)
+        {
+            if (countAiFilesInMod(m.dir) <= 0) continue;
+            scanned++;
+            if (cb != null)
+            {
+                int pct = total > 0 ? (scanned * 100) / total : 0;
+                cb.onProgress(pct, "正在扫描 " + scanned + "/" + total + "：" + (m.name != null ? m.name : m.packageId));
+            }
+            // The cross-mod search shows only the shortlist: no Defs parsing, and stop as soon as it is full.
+            List<EditableTranslationItem> part = loadModTranslationEntries(c, m.dir, m.packageId, m.name, q, true, maxResults - out.size(), false);
             out.addAll(part);
             if (out.size() >= maxResults) break;
         }
+        if (cb != null) cb.onProgress(100, "扫描完成");
         return out;
     }
 
     private static boolean matchesEditorQuery(EditableTranslationItem it, String qLower)
     {
         if (qLower == null || qLower.isEmpty()) return true;
-        return (it.key != null && it.key.toLowerCase(Locale.US).contains(qLower))
-            || (it.translatedText != null && it.translatedText.toLowerCase(Locale.US).contains(qLower))
-            || (it.sourceText != null && it.sourceText.toLowerCase(Locale.US).contains(qLower))
-            || (it.modName != null && it.modName.toLowerCase(Locale.US).contains(qLower));
+        // Several words narrow the result: every word must appear in one of the fields.
+        String[] tokens = qLower.split("\\s+");
+        for (String token : tokens)
+        {
+            if (token.isEmpty()) continue;
+            if (!matchesEditorToken(it, token)) return false;
+        }
+        return true;
+    }
+
+    private static boolean matchesEditorToken(EditableTranslationItem it, String token)
+    {
+        return (it.key != null && it.key.toLowerCase(Locale.US).contains(token))
+            || (it.translatedText != null && it.translatedText.toLowerCase(Locale.US).contains(token))
+            || (it.sourceText != null && it.sourceText.toLowerCase(Locale.US).contains(token))
+            || (it.scope != null && it.scope.toLowerCase(Locale.US).contains(token))
+            || (it.modName != null && it.modName.toLowerCase(Locale.US).contains(token));
     }
 
     static boolean saveManualTranslationOverride(Context c, File modDir, String scope, String key, String newValue)
@@ -6179,6 +6229,40 @@ final class LauncherBackend
         for (File f : ch)
         {
             if (f.isDirectory()) n += countAiFiles(f);
+            else if (f.isFile() && f.getName().startsWith(AI_FILE_PREFIX)) n++;
+        }
+        return n;
+    }
+
+    /**
+     * Counts the AI files of a mod by looking only where they can be: Languages/ under each load root. The generic
+     * {@link #countAiFiles(File)} walks the whole mod (textures, sounds, assemblies) and is far too slow to sort a
+     * 100-mod list with.
+     */
+    static int countAiFilesInMod(File modDir)
+    {
+        if (modDir == null || !modDir.isDirectory()) return 0;
+        Set<String> seen = new HashSet<String>();
+        int n = 0;
+        List<File> roots = resolveActiveModLoadRoots(modDir);
+        if (roots.isEmpty()) roots.add(modDir);
+        for (File root : roots)
+        {
+            File languages = new File(root, "Languages");
+            if (languages.isDirectory()) n += countAiFilesHere(languages, seen);
+        }
+        return n;
+    }
+
+    private static int countAiFilesHere(File dir, Set<String> seen)
+    {
+        if (!seen.add(dir.getAbsolutePath())) return 0;
+        int n = 0;
+        File[] ch = dir.listFiles();
+        if (ch == null) return 0;
+        for (File f : ch)
+        {
+            if (f.isDirectory()) n += countAiFilesHere(f, seen);
             else if (f.isFile() && f.getName().startsWith(AI_FILE_PREFIX)) n++;
         }
         return n;

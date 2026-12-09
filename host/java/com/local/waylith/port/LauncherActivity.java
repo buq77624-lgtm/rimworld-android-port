@@ -245,6 +245,12 @@ public final class LauncherActivity extends Activity
     private boolean aiEditorDirty = true;
     private boolean aiEditorLoading = false;
     private int aiEditorGen = 0;
+    private final ExecutorService aiEditorWorker = Executors.newSingleThreadExecutor();
+    private String aiEditorError = "";
+    private String aiEditorProgress = "";
+    private int aiEditorShowLimit = 80;
+    private String aiEditorFallbackFor = "";
+    private TextView aiEditorStatusTv;
     private List<LauncherBackend.ModMeta> aiEditorModsCache = new ArrayList<LauncherBackend.ModMeta>();
     private List<LauncherBackend.EditableTranslationItem> aiEditorResults = new ArrayList<LauncherBackend.EditableTranslationItem>();
     private static LauncherBackend.LogErrorDigest lastLogDigest;
@@ -648,6 +654,7 @@ public final class LauncherActivity extends Activity
         uiHandler.removeCallbacks(workshopPollTicker);
         uiHandler.removeCallbacks(wsMetaFlushRunnable);
         statsWorker.shutdownNow();
+        aiEditorWorker.shutdownNow();
         thumbLoader.shutdownNow();
         wsThumbLoader.shutdownNow();
         wsMetaLoader.shutdownNow();
@@ -12914,48 +12921,122 @@ public final class LauncherActivity extends Activity
     {
         aiEditorDirty = false;
         aiEditorLoading = true;
+        aiEditorError = "";
+        aiEditorProgress = "";
         final int gen = ++aiEditorGen;
         final String targetModId = aiEditorModId != null ? aiEditorModId : "";
         final String query = aiEditorQuery != null ? aiEditorQuery : "";
         final boolean aiOnly = aiEditorAiOnly;
         final Context appCtx = getApplicationContext();
-        statsWorker.execute(new Runnable()
+        aiEditorWorker.execute(new Runnable()
         {
             @Override public void run()
             {
-                final List<LauncherBackend.ModMeta> mods = LauncherBackend.listModsWithTranslations(appCtx);
-                LauncherBackend.ModMeta matched = null;
-                if (!targetModId.isEmpty())
+                try
                 {
-                    for (int i = 0; i < mods.size(); i++)
+                    final List<LauncherBackend.ModMeta> mods = LauncherBackend.listModsWithTranslations(appCtx);
+                    LauncherBackend.ModMeta matched = null;
+                    if (!targetModId.isEmpty())
                     {
-                        LauncherBackend.ModMeta m = mods.get(i);
-                        if (m.packageId != null && m.packageId.equalsIgnoreCase(targetModId))
+                        for (int i = 0; i < mods.size(); i++)
                         {
-                            matched = m;
-                            break;
+                            LauncherBackend.ModMeta m = mods.get(i);
+                            if (m.packageId != null && m.packageId.equalsIgnoreCase(targetModId))
+                            {
+                                matched = m;
+                                break;
+                            }
                         }
                     }
-                }
-                final String nextModId = matched != null && matched.packageId != null ? matched.packageId : "";
-                final List<LauncherBackend.EditableTranslationItem> items = matched != null
-                    ? LauncherBackend.loadModTranslationEntries(appCtx, matched.dir, matched.packageId, matched.name, query, aiOnly, 120)
-                    : LauncherBackend.searchGlobalAiTranslations(appCtx, query, 120);
-
-                uiHandler.post(new Runnable()
-                {
-                    @Override public void run()
+                    final String nextModId = matched != null && matched.packageId != null ? matched.packageId : "";
+                    final List<LauncherBackend.EditableTranslationItem> items;
+                    if (matched != null)
                     {
-                        if (isFinishing() || isDestroyed() || gen != aiEditorGen) return;
-                        aiEditorLoading = false;
-                        aiEditorModsCache = mods;
-                        aiEditorModId = nextModId;
-                        aiEditorResults = items;
-                        if (activeTab == TAB_AI && "editor".equals(aiSubMode)) renderActiveTab();
+                        // The single-mod view also indexes Defs, so its rows can show the English source.
+                        items = LauncherBackend.loadModTranslationEntries(
+                            appCtx, matched.dir, matched.packageId, matched.name, query, aiOnly, 240, true);
                     }
-                });
+                    else
+                    {
+                        items = LauncherBackend.searchGlobalAiTranslations(appCtx, query, 240, new LauncherBackend.ProgressCallback()
+                        {
+                            @Override public void onProgress(int percent, String logLine)
+                            {
+                                final String line = logLine != null ? logLine : "";
+                                uiHandler.post(new Runnable()
+                                {
+                                    @Override public void run()
+                                    {
+                                        if (gen != aiEditorGen) return;
+                                        aiEditorProgress = line;
+                                        if (aiEditorStatusTv != null) aiEditorStatusTv.setText(buildAiEditorStatusLine());
+                                    }
+                                });
+                            }
+                        });
+                    }
+
+                    uiHandler.post(new Runnable()
+                    {
+                        @Override public void run()
+                        {
+                            if (isFinishing() || isDestroyed() || gen != aiEditorGen) return;
+                            aiEditorLoading = false;
+                            aiEditorProgress = "";
+                            aiEditorModsCache = mods;
+                            aiEditorModId = nextModId;
+                            aiEditorResults = items;
+                            autoIncludeBuiltInIfEmpty();
+                            if (activeTab == TAB_AI && "editor".equals(aiSubMode)) renderActiveTab();
+                        }
+                    });
+                }
+                catch (final Throwable t)
+                {
+                    uiHandler.post(new Runnable()
+                    {
+                        @Override public void run()
+                        {
+                            if (isFinishing() || isDestroyed() || gen != aiEditorGen) return;
+                            aiEditorLoading = false;
+                            aiEditorProgress = "";
+                            String message = t.getMessage();
+                            aiEditorError = (message != null && !message.isEmpty()) ? message : t.getClass().getSimpleName();
+                            if (activeTab == TAB_AI && "editor".equals(aiSubMode)) renderActiveTab();
+                        }
+                    });
+                }
             }
         });
+    }
+
+    /** When the AI-only view is empty for a chosen mod, show its built-in Chinese instead of an empty page. */
+    private void autoIncludeBuiltInIfEmpty()
+    {
+        if (!aiEditorAiOnly || aiEditorLoading || !aiEditorResults.isEmpty()) return;
+        if (aiEditorModId == null || aiEditorModId.isEmpty()) return;
+        if (aiEditorModId.equals(aiEditorFallbackFor)) return;
+        aiEditorFallbackFor = aiEditorModId;
+        aiEditorAiOnly = false;
+        aiEditorDirty = true;
+    }
+
+    private String buildAiEditorStatusLine()
+    {
+        if (aiEditorError != null && !aiEditorError.isEmpty())
+        {
+            return "检索失败：" + aiEditorError;
+        }
+        if (aiEditorLoading)
+        {
+            return aiEditorProgress != null && !aiEditorProgress.isEmpty()
+                ? ("正在检索… · " + aiEditorProgress)
+                : "正在检索汉化 XML 词条…（模组多时首次会稍久）";
+        }
+        String scope = aiEditorModId == null || aiEditorModId.isEmpty() ? "跨模组" : "当前模组";
+        return "已找到 " + aiEditorResults.size() + (aiEditorResults.size() >= aiEditorShowLimit ? "+" : "")
+            + " 条 · " + scope + " · " + (aiEditorAiOnly ? "仅 AI 补充" : "含内置中文")
+            + (aiEditorQuery != null && !aiEditorQuery.isEmpty() ? (" · 关键词：" + aiEditorQuery) : "");
     }
 
     private void renderAiWorkbenchView()
@@ -12990,6 +13071,9 @@ public final class LauncherActivity extends Activity
         btnGlossary.setTextSize(11.5f);
         ctrlCard.addView(cardHeader("01 // WORKBENCH", "译文精修与术语", btnGlossary));
         ctrlCard.addView(LauncherUi.fullDivider(this, pal));
+        aiEditorStatusTv = LauncherUi.text(this, buildAiEditorStatusLine(), 11.5f, pal.secondary, false);
+        aiEditorStatusTv.setPadding(LauncherUi.dp(this, 16), LauncherUi.dp(this, 8), LauncherUi.dp(this, 16), LauncherUi.dp(this, 2));
+        ctrlCard.addView(aiEditorStatusTv);
 
         String scopeLabel = selectedMod != null
             ? selectedMod.name
@@ -13018,6 +13102,8 @@ public final class LauncherActivity extends Activity
                         {
                             if (idx < 0 || idx >= ids.size()) return;
                             aiEditorModId = ids.get(idx);
+                            aiEditorFallbackFor = "";
+                            aiEditorShowLimit = 80;
                             aiEditorDirty = true;
                             renderActiveTab();
                         }
@@ -13041,6 +13127,8 @@ public final class LauncherActivity extends Activity
                             if (next != aiEditorAiOnly)
                             {
                                 aiEditorAiOnly = next;
+                                aiEditorFallbackFor = "";
+                                aiEditorShowLimit = 80;
                                 aiEditorDirty = true;
                                 renderActiveTab();
                             }
@@ -13052,7 +13140,7 @@ public final class LauncherActivity extends Activity
         LinearLayout searchBox = new LinearLayout(this);
         searchBox.setOrientation(LinearLayout.VERTICAL);
         searchBox.setPadding(LauncherUi.dp(this, 16), LauncherUi.dp(this, 12), LauncherUi.dp(this, 16), LauncherUi.dp(this, 14));
-        final EditText etQuery = LauncherUi.input(this, pal, "搜 Key、中文译文或英文文本（例如 Weapon / Steel）", aiEditorQuery, false);
+        final EditText etQuery = LauncherUi.input(this, pal, "搜 Key / 中文译文 / 英文原文 / 模组名，多个词用空格（例：weapon 武器）", aiEditorQuery, false);
         searchBox.addView(etQuery, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         searchBox.addView(LauncherUi.vGap(this, 10));
 
@@ -13062,6 +13150,8 @@ public final class LauncherActivity extends Activity
             @Override public void onClick(View v)
             {
                 aiEditorQuery = etQuery.getText().toString().trim();
+                aiEditorFallbackFor = "";
+                aiEditorShowLimit = 80;
                 aiEditorDirty = true;
                 renderActiveTab();
             }
@@ -13073,6 +13163,8 @@ public final class LauncherActivity extends Activity
             {
                 aiEditorQuery = "";
                 aiEditorModId = "";
+                aiEditorFallbackFor = "";
+                aiEditorShowLimit = 80;
                 aiEditorDirty = true;
                 renderActiveTab();
             }
@@ -13104,12 +13196,30 @@ public final class LauncherActivity extends Activity
             }
         });
         btnRef.setTextSize(11.5f);
-        listCard.addView(cardHeader("02 // ENTRIES", "匹配词条（" + aiEditorResults.size() + (aiEditorResults.size() >= 120 ? "+" : "") + "）", btnRef));
+        String entriesTitle = aiEditorLoading
+            ? "正在检索…"
+            : ("匹配词条（" + aiEditorResults.size() + (aiEditorResults.size() >= aiEditorShowLimit ? "+" : "") + "）");
+        listCard.addView(cardHeader("02 // ENTRIES", entriesTitle, btnRef));
         listCard.addView(LauncherUi.fullDivider(this, pal));
 
         if (aiEditorLoading)
         {
-            listCard.addView(LauncherUi.settingRow(this, pal, "正在检索汉化 XML 词条…", "扫描当前模组的 Keyed 与 DefInjected 文件夹", null));
+            String progress = aiEditorProgress != null && !aiEditorProgress.isEmpty()
+                ? aiEditorProgress
+                : "首次扫描会索引启用模组的语言与 Defs 文件，模组多时需要一点时间";
+            listCard.addView(LauncherUi.settingRow(this, pal, "正在检索汉化 XML 词条…", progress, null));
+        }
+        else if (aiEditorError != null && !aiEditorError.isEmpty())
+        {
+            listCard.addView(LauncherUi.settingRow(this, pal, "检索失败", aiEditorError,
+                LauncherUi.tintedButton(this, pal, "重试", new View.OnClickListener()
+                {
+                    @Override public void onClick(View v)
+                    {
+                        aiEditorDirty = true;
+                        renderActiveTab();
+                    }
+                })));
         }
         else if (aiEditorResults.isEmpty())
         {
@@ -13117,17 +13227,42 @@ public final class LauncherActivity extends Activity
                 ? "暂未检测到 Port17_AI_*.xml 译文"
                 : "当前条件下未找到匹配词条";
             String emptySub = selectedMod != null && aiEditorAiOnly
-                ? "该模组可能主要含内置中文，可上方切换为「含内置中文」查看全部条目，或点「+ 手动词条」新增。"
+                ? "该模组主要含内置中文，可切到「含内置中文」查看全部条目，或新增手动词条。"
                 : "请先在「智能汉化」页执行一次模组补全，或换一个模组 / 关键词重试。";
-            listCard.addView(LauncherUi.settingRow(this, pal, emptyTitle, emptySub,
-                LauncherUi.tintedButton(this, pal, "+ 新增词条", new View.OnClickListener()
+            LinearLayout emptyActs = LauncherUi.row(this);
+            if (selectedMod != null && aiEditorAiOnly)
+            {
+                emptyActs.addView(LauncherUi.tintedButton(this, pal, "切到含内置中文", new View.OnClickListener()
                 {
-                    @Override public void onClick(View v) { showAddManualTranslationDialog(); }
-                })));
+                    @Override public void onClick(View v)
+                    {
+                        aiEditorAiOnly = false;
+                        aiEditorFallbackFor = "";
+                        aiEditorShowLimit = 80;
+                        aiEditorDirty = true;
+                        renderActiveTab();
+                    }
+                }));
+                emptyActs.addView(LauncherUi.hGap(this, 8));
+            }
+            emptyActs.addView(LauncherUi.neutralButton(this, pal, "重试", new View.OnClickListener()
+            {
+                @Override public void onClick(View v)
+                {
+                    aiEditorDirty = true;
+                    renderActiveTab();
+                }
+            }));
+            emptyActs.addView(LauncherUi.hGap(this, 8));
+            emptyActs.addView(LauncherUi.goldButton(this, pal, "+ 新增词条", new View.OnClickListener()
+            {
+                @Override public void onClick(View v) { showAddManualTranslationDialog(); }
+            }));
+            listCard.addView(LauncherUi.settingRow(this, pal, emptyTitle, emptySub, emptyActs));
         }
         else
         {
-            int maxShow = Math.min(80, aiEditorResults.size());
+            int maxShow = Math.min(aiEditorShowLimit, aiEditorResults.size());
             for (int i = 0; i < maxShow; i++)
             {
                 final LauncherBackend.EditableTranslationItem item = aiEditorResults.get(i);
@@ -13160,7 +13295,7 @@ public final class LauncherActivity extends Activity
                     : LauncherUi.tag(this, "内置中文", pal.greenTint, pal.green));
                 rowBox.addView(top);
 
-                String metaText = (aiEditorModId.isEmpty() && item.modName != null && !item.modName.isEmpty() ? (item.modName + " · ") : "")
+                String metaText = (item.modName != null && !item.modName.isEmpty() ? (item.modName + " · ") : "")
                     + item.scope;
                 TextView tvMeta = LauncherUi.text(this, metaText, 11f, pal.tertiary, false);
                 tvMeta.setSingleLine(true);
@@ -13189,8 +13324,17 @@ public final class LauncherActivity extends Activity
             if (aiEditorResults.size() > maxShow)
             {
                 listCard.addView(LauncherUi.insetDivider(this, pal));
-                listCard.addView(LauncherUi.settingRow(this, pal, "已展示前 " + maxShow + " 条匹配项",
-                    "请通过左侧关键词或选定单个模组来缩小查找范围", null));
+                listCard.addView(LauncherUi.settingRow(this, pal,
+                    "已显示 " + maxShow + " / " + aiEditorResults.size() + " 条",
+                    "可继续加载，或用关键词 / 选定单个模组缩小范围",
+                    LauncherUi.tintedButton(this, pal, "再显示 80 条", new View.OnClickListener()
+                    {
+                        @Override public void onClick(View v)
+                        {
+                            aiEditorShowLimit += 80;
+                            renderActiveTab();
+                        }
+                    })));
             }
         }
 
