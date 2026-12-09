@@ -5,11 +5,14 @@ import android.app.Activity;
 import android.app.ActivityManager;
 import android.app.Dialog;
 import android.content.ClipData;
+import android.content.ClipboardManager;
 import android.content.ComponentName;
 import android.content.Context;
 import android.content.DialogInterface;
 import android.content.Intent;
 import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
+import android.content.pm.ResolveInfo;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.Drawable;
 import android.net.Uri;
@@ -2787,7 +2790,7 @@ public final class LauncherActivity extends Activity
         }
         catch (Throwable ignored)
         {
-            return "0.7.8.3";
+            return "0.7.8.4";
         }
     }
 
@@ -9737,7 +9740,7 @@ public final class LauncherActivity extends Activity
         boolean accel = getWsAccelPref();
         LauncherBackend.writeWorkshopNetConfig(
             this,
-            accel ? getWsNetModePref() : "auto",
+            accel ? getWsNetModePref() : "off",
             accel ? getWsCellIdPref() : 0,
             getEffectiveWorkshopProxy(),
             accel ? getWsConcurrencyPref() : 8
@@ -9746,6 +9749,7 @@ public final class LauncherActivity extends Activity
 
     private static String wsNetModeLabel(String mode)
     {
+        if ("off".equals(mode)) return "直连（不加速）";
         if ("ws".equals(mode)) return "仅 WS-443";
         if ("all".equals(mode)) return "WS + TCP";
         return "WS-443 优先";
@@ -10618,9 +10622,13 @@ public final class LauncherActivity extends Activity
                 @Override public void onClick(View v) { sendWsSimpleCmd("restart_auth"); }
             }));
             ar.addView(LauncherUi.hGap(this, 8));
-            ar.addView(LauncherUi.tintedButton(this, pal, "换节点重连", new View.OnClickListener()
+            ar.addView(LauncherUi.tintedButton(this, pal, getWsAccelPref() ? "换节点重连" : "重新连接", new View.OnClickListener()
             {
-                @Override public void onClick(View v) { sendWsSimpleCmd("switch_node"); toast("正在切换至下一个高速节点…"); }
+                @Override public void onClick(View v)
+                {
+                    sendWsSimpleCmd("switch_node");
+                    toast(getWsAccelPref() ? "正在切换至下一个高速节点…" : "正在重新连接 Steam（未启用加速）…");
+                }
             }));
             authBody.addView(scrollWrap(ar));
         }
@@ -10752,13 +10760,17 @@ public final class LauncherActivity extends Activity
         {
             String phaseTxt = !snap.connectPhase.isEmpty() ? snap.connectPhase : ("LoggingOn".equals(st)
                 ? ("正在使用已保存凭据登录 " + snap.account + "…")
-                : "正在竞速测速并连接最优 Steam WS-443 节点…");
+                : (getWsAccelPref() ? "正在竞速测速并连接最优 Steam WS-443 节点…" : "正在连接 Steam（未启用加速，不做节点测速）…"));
             authBody.addView(LauncherUi.text(this, phaseTxt, 13f, pal.label, true));
             authBody.addView(LauncherUi.vGap(this, 10));
             LinearLayout cr = LauncherUi.row(this);
-            cr.addView(LauncherUi.tintedButton(this, pal, "换节点重连", new View.OnClickListener()
+            cr.addView(LauncherUi.tintedButton(this, pal, getWsAccelPref() ? "换节点重连" : "重新连接", new View.OnClickListener()
             {
-                @Override public void onClick(View v) { sendWsSimpleCmd("switch_node"); toast("正在切换至下一个高速节点…"); }
+                @Override public void onClick(View v)
+                {
+                    sendWsSimpleCmd("switch_node");
+                    toast(getWsAccelPref() ? "正在切换至下一个高速节点…" : "正在重新连接 Steam（未启用加速）…");
+                }
             }));
             cr.addView(LauncherUi.hGap(this, 8));
             cr.addView(LauncherUi.destructiveButton(this, pal, "停止服务", new View.OnClickListener()
@@ -10779,9 +10791,10 @@ public final class LauncherActivity extends Activity
     private void populateWorkshopNetBody(final boolean svcRunning, LauncherBackend.WorkshopStateSnapshot snap, String st)
     {
         if (wsNetBodySlot == null) return;
-        String activeMode = getWsNetModePref();
-        int activeCell = getWsCellIdPref();
-        int activeConc = getWsConcurrencyPref();
+        final boolean accelOn = getWsAccelPref();
+        String activeMode = accelOn ? getWsNetModePref() : "off";
+        int activeCell = accelOn ? getWsCellIdPref() : 0;
+        int activeConc = accelOn ? getWsConcurrencyPref() : 8;
         String effProxy = getEffectiveWorkshopProxy();
 
         if (wsNetBadge != null)
@@ -10802,7 +10815,7 @@ public final class LauncherActivity extends Activity
             }
             else if (svcRunning)
             {
-                bTxt = "测速中"; bBg = pal.orangeTint; bFg = pal.orange;
+                bTxt = getWsAccelPref() ? "测速中" : "连接中"; bBg = pal.orangeTint; bFg = pal.orange;
             }
             else
             {
@@ -10826,7 +10839,9 @@ public final class LauncherActivity extends Activity
         }
         else
         {
-            cmLine = "CM 节点：等待连接（多节点 TCP 测速优选）";
+            cmLine = getWsAccelPref()
+                ? "CM 节点：等待连接（多节点 TCP 测速优选）"
+                : "CM 节点：直连 Steam（未启用加速，不测速选节点）";
         }
         if (svcRunning && snap.valid && !snap.cdnHost.isEmpty())
         {
@@ -10859,7 +10874,9 @@ public final class LauncherActivity extends Activity
         wsNetBodySlot.addView(accelRow);
 
         LinearLayout btnRow = LauncherUi.row(this);
-        btnRow.addView(LauncherUi.tintedButton(this, pal, svcRunning ? "换节点重连" : "立即连接", new View.OnClickListener()
+        btnRow.addView(LauncherUi.tintedButton(this, pal,
+            !svcRunning ? "立即连接" : (getWsAccelPref() ? "换节点重连" : "重新连接"),
+            new View.OnClickListener()
         {
             @Override public void onClick(View v)
             {
@@ -10870,7 +10887,7 @@ public final class LauncherActivity extends Activity
                 else
                 {
                     sendWsSimpleCmd("switch_node");
-                    toast("正在切换 Steam CM 节点并测速重连…");
+                    toast(getWsAccelPref() ? "正在切换 Steam CM 节点并测速重连…" : "正在重新连接 Steam（未启用加速）…");
                 }
             }
         }));
@@ -11824,7 +11841,7 @@ public final class LauncherActivity extends Activity
             .putInt("ws_concurrency", concurrency)
             .putBoolean("ws_accel", accelEnabled)
             .apply();
-        String appliedMode = accelEnabled ? netMode : "auto";
+        String appliedMode = accelEnabled ? netMode : "off";
         int appliedCell = accelEnabled ? cellId : 0;
         int appliedConc = accelEnabled ? concurrency : 8;
         String effectiveProxy = accelEnabled
@@ -11859,7 +11876,7 @@ public final class LauncherActivity extends Activity
     private void applyWorkshopNetPrefsNow()
     {
         boolean accel = getWsAccelPref();
-        String appliedMode = accel ? getWsNetModePref() : "auto";
+        String appliedMode = accel ? getWsNetModePref() : "off";
         int appliedCell = accel ? getWsCellIdPref() : 0;
         int appliedConc = accel ? getWsConcurrencyPref() : 8;
         String effectiveProxy = getEffectiveWorkshopProxy();
@@ -14123,6 +14140,149 @@ public final class LauncherActivity extends Activity
     // TAB 5: 目录管理 — 高对比简洁目录栏 + 持久化零重扫缓存 + RimCrow 模组展示与备份查看
     // =========================================================================
 
+    // =========================================================================
+    // "用其他应用打开" — QQ-style list: the system Files app, every app that claims folders, and the path to copy
+    // =========================================================================
+
+    private void showOpenWithDialog(final File folder)
+    {
+        if (folder == null)
+        {
+            return;
+        }
+        folder.mkdirs();
+        final String path = folder.getAbsolutePath();
+        final Uri extUri = FilesProvider.externalStorageUri(folder);
+        final Intent sysIntent = FilesProvider.folderIntent(this, folder);
+        final Dialog[] holder = new Dialog[1];
+
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.VERTICAL);
+
+        if (sysIntent != null)
+        {
+            body.addView(openWithRow("系统文件（Port17 目录）", "系统 Files 应用，能读 Port17 的文档目录", new View.OnClickListener()
+            {
+                @Override public void onClick(View v)
+                {
+                    if (holder[0] != null) holder[0].dismiss();
+                    try { startActivity(sysIntent); }
+                    catch (Throwable e) { toast("系统文件应用打不开这个目录"); }
+                }
+            }));
+        }
+
+        if (extUri != null)
+        {
+            java.util.LinkedHashMap<String, String> apps = new java.util.LinkedHashMap<String, String>();
+            try
+            {
+                PackageManager pm = getPackageManager();
+                Intent byDir = new Intent(Intent.ACTION_VIEW).setDataAndType(extUri, "vnd.android.document/directory");
+                for (ResolveInfo ri : pm.queryIntentActivities(byDir, 0))
+                {
+                    addOpenWithApp(apps, ri);
+                }
+                Intent byAny = new Intent(Intent.ACTION_VIEW).setDataAndType(extUri, "*/*");
+                for (ResolveInfo ri : pm.queryIntentActivities(byAny, 0))
+                {
+                    addOpenWithApp(apps, ri);
+                }
+            }
+            catch (Throwable ignored)
+            {
+            }
+            for (final java.util.Map.Entry<String, String> entry : apps.entrySet())
+            {
+                body.addView(openWithRow(entry.getValue(), entry.getKey() + " · 外部应用", new View.OnClickListener()
+                {
+                    @Override public void onClick(View v)
+                    {
+                        if (holder[0] != null) holder[0].dismiss();
+                        launchFolderWith(extUri, entry.getKey());
+                    }
+                }));
+            }
+        }
+
+        body.addView(openWithRow("复制文件夹路径", "在 MT 管理器等应用里粘贴路径打开", new View.OnClickListener()
+        {
+            @Override public void onClick(View v)
+            {
+                try
+                {
+                    ClipboardManager cm = (ClipboardManager) getSystemService(CLIPBOARD_SERVICE);
+                    cm.setPrimaryClip(ClipData.newPlainText("Port17 folder", path));
+                    toast("已复制路径，可粘贴到 MT 管理器地址栏");
+                }
+                catch (Throwable e)
+                {
+                    toast("复制失败");
+                }
+                if (holder[0] != null) holder[0].dismiss();
+            }
+        }));
+
+        holder[0] = LauncherUi.showAppleDialog(this, "用其他应用打开", path, body, null, false, null, "关闭", null);
+    }
+
+    private void addOpenWithApp(java.util.LinkedHashMap<String, String> apps, ResolveInfo ri)
+    {
+        if (ri == null || ri.activityInfo == null) return;
+        String pkg = ri.activityInfo.packageName;
+        if (pkg == null || pkg.equals(getPackageName()) || apps.containsKey(pkg)) return;
+        // The system Files app is offered as its own row (through this app's document provider) above.
+        if ("com.android.documentsui".equals(pkg) || "com.google.android.documentsui".equals(pkg)) return;
+        CharSequence label = ri.loadLabel(getPackageManager());
+        apps.put(pkg, label != null ? label.toString() : pkg);
+    }
+
+    private void launchFolderWith(Uri uri, String pkg)
+    {
+        try
+        {
+            Intent dir = new Intent(Intent.ACTION_VIEW).setDataAndType(uri, "vnd.android.document/directory")
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK).setPackage(pkg);
+            startActivity(dir);
+            return;
+        }
+        catch (Throwable ignored)
+        {
+        }
+        try
+        {
+            Intent any = new Intent(Intent.ACTION_VIEW).setDataAndType(uri, "*/*")
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_ACTIVITY_NEW_TASK).setPackage(pkg);
+            startActivity(any);
+        }
+        catch (Throwable e)
+        {
+            toast("该应用打不开这个目录，可改用「复制文件夹路径」");
+        }
+    }
+
+    private View openWithRow(String title, String subtitle, View.OnClickListener click)
+    {
+        LinearLayout row = LauncherUi.row(this);
+        row.setBackground(LauncherUi.tapBg(this, 0x00000000, pal.rowPressed, 0, 0f));
+        row.setPadding(LauncherUi.dp(this, 4), LauncherUi.dp(this, 10), LauncherUi.dp(this, 4), LauncherUi.dp(this, 10));
+        row.setClickable(true);
+        row.setFocusable(true);
+        row.setOnClickListener(click);
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.addView(LauncherUi.text(this, title, 13.5f, pal.label, true));
+        if (subtitle != null && !subtitle.isEmpty())
+        {
+            TextView sub = LauncherUi.text(this, subtitle, 10.5f, pal.tertiary, false);
+            sub.setPadding(0, LauncherUi.dp(this, 2), 0, 0);
+            col.addView(sub);
+        }
+        row.addView(col, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        row.addView(LauncherUi.text(this, "打开 ›", 11.5f, pal.accent, true));
+        return row;
+    }
+
     private void renderFilesTab()
     {
         final File extRoot = LauncherBackend.extDir(this);
@@ -14305,21 +14465,13 @@ public final class LauncherActivity extends Activity
                     }
                 }));
             }
-            final Intent extFolderIntent = FilesProvider.externalFolderIntent(this, currentBrowseDir);
+            final Intent extFolderIntent = FilesProvider.folderIntent(this, currentBrowseDir);
             if (extFolderIntent != null)
             {
                 if (browseActs.getChildCount() > 0) browseActs.addView(LauncherUi.hGap(this, 6));
-                browseActs.addView(LauncherUi.neutralButton(this, pal, "外部管理器", new View.OnClickListener()
+                browseActs.addView(LauncherUi.neutralButton(this, pal, "外部打开", new View.OnClickListener()
                 {
-                    @Override public void onClick(View v)
-                    {
-                        try
-                        {
-                            startActivity(extFolderIntent);
-                            toast("已交给外部文件管理器；若只弹出系统文件，说明本机没有能接管该目录的管理器");
-                        }
-                        catch (Throwable e) { toast("没有可用的外部文件管理器"); }
-                    }
+                    @Override public void onClick(View v) { showOpenWithDialog(currentBrowseDir); }
                 }));
             }
             if (browseActs.getChildCount() > 0)

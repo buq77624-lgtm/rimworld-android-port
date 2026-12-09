@@ -941,6 +941,30 @@ public final class FilesProvider extends DocumentsProvider
         return inFilesApp(context, DATA);
     }
 
+    /** The system's external-storage document URI for a folder under the shared storage, or null for any other path. */
+    static Uri externalStorageUri(File folder)
+    {
+        if (folder == null)
+        {
+            return null;
+        }
+        try
+        {
+            File shared = android.os.Environment.getExternalStorageDirectory();
+            String absolute = folder.getAbsolutePath();
+            String base = shared != null ? shared.getAbsolutePath() : null;
+            if (base != null && absolute.startsWith(base + "/"))
+            {
+                String relative = absolute.substring(base.length() + 1);
+                return DocumentsContract.buildDocumentUri("com.android.externalstorage.documents", "primary:" + relative);
+            }
+        }
+        catch (Throwable ignored)
+        {
+        }
+        return null;
+    }
+
     /**
      * A chooser that hands the folder to whatever else opens folders: the file managers that register for the system's
      * external-storage document provider (MT Manager and the like, when they do). Only a path under the shared storage
@@ -956,13 +980,9 @@ public final class FilesProvider extends DocumentsProvider
         }
         try
         {
-            File shared = android.os.Environment.getExternalStorageDirectory();
-            String absolute = folder.getAbsolutePath();
-            String base = shared != null ? shared.getAbsolutePath() : null;
-            if (base != null && absolute.startsWith(base + "/"))
+            Uri uri = externalStorageUri(folder);
+            if (uri != null)
             {
-                String relative = absolute.substring(base.length() + 1);
-                Uri uri = DocumentsContract.buildDocumentUri("com.android.externalstorage.documents", "primary:" + relative);
                 Intent view = new Intent(Intent.ACTION_VIEW)
                     .setDataAndType(uri, Document.MIME_TYPE_DIR)
                     .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_GRANT_READ_URI_PERMISSION);

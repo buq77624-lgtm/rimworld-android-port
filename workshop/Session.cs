@@ -83,7 +83,7 @@ namespace PortWorkshop
 		public static volatile string QrUrl = "";
 
 		// Network optimization settings & live connection telemetry
-		public static volatile string NetMode = "auto"; // "auto" | "ws" | "all"
+		public static volatile string NetMode = "auto"; // "off" (no acceleration: Steam's own servers, TCP) | "auto" | "ws" | "all"
 		public static volatile uint PreferredCellId = 0; // 0 = auto, 132 = Shanghai, 47 = HK, 45 = Singapore, 35 = Tokyo
 		public static volatile string ActiveProxyUrl = "";
 		public static volatile int ChunkConcurrency = 8;
@@ -290,6 +290,7 @@ namespace PortWorkshop
 		private static ProtocolTypes DesiredProtocols()
 		{
 			string m = NetMode ?? "auto";
+			if ("off".Equals(m, StringComparison.OrdinalIgnoreCase)) return ProtocolTypes.Tcp;
 			if ("ws".Equals(m, StringComparison.OrdinalIgnoreCase)) return ProtocolTypes.WebSocket;
 			if ("all".Equals(m, StringComparison.OrdinalIgnoreCase)) return ProtocolTypes.WebSocket | ProtocolTypes.Tcp;
 			return wsConsecutiveFailures >= 2 ? (ProtocolTypes.WebSocket | ProtocolTypes.Tcp) : ProtocolTypes.WebSocket;
@@ -312,7 +313,7 @@ namespace PortWorkshop
 		public static void ApplyNetworkConfig(string netMode, uint cellIdVal, string proxyUrl, int concurrency, bool reconnect)
 		{
 			string cleanMode = string.IsNullOrWhiteSpace(netMode) ? "auto" : netMode.Trim().ToLowerInvariant();
-			if (cleanMode != "auto" && cleanMode != "ws" && cleanMode != "all") cleanMode = "auto";
+			if (cleanMode != "auto" && cleanMode != "ws" && cleanMode != "all" && cleanMode != "off") cleanMode = "auto";
 			string cleanProxy = (proxyUrl ?? "").Trim();
 			int cleanConc = Math.Max(2, Math.Min(12, concurrency <= 0 ? 8 : concurrency));
 
@@ -530,6 +531,15 @@ namespace PortWorkshop
 						return;
 					}
 
+					// No acceleration: let SteamKit use Steam's own server list, no candidate racing, no nodes.
+					if ("off".Equals(NetMode, StringComparison.OrdinalIgnoreCase))
+					{
+						ConnectPhase = "直连 Steam（未启用加速）…";
+						ArmConnectWatchdog(targetClient, myAttempt);
+						targetClient.Connect();
+						return;
+					}
+
 					// Direct path: race up to 12 WebSocket-443 (plus TCP fallback after failures) candidates in parallel
 					var candidates = new List<(ServerRecord rec, string host, int port, bool isWs)>();
 					var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
@@ -666,6 +676,13 @@ namespace PortWorkshop
 
 		public static void SwitchNodeAndReconnect()
 		{
+			if ("off".Equals(NetMode, StringComparison.OrdinalIgnoreCase))
+			{
+				// Acceleration is off: there is no selected node; just reconnect through Steam's own servers.
+				Log("reconnect requested; acceleration is off, no node to switch");
+				RebuildAndReconnect();
+				return;
+			}
 			Log("user requested node switch");
 			if (!string.IsNullOrEmpty(ConnectedHost))
 			{
@@ -1419,7 +1436,8 @@ namespace PortWorkshop
 			if (usable.Count == 0) usable = found.ToList();
 
 			// Probe top 10 mirrors in parallel (~1.8s max) when direct so highest-speed CDN mirror goes first
-			if (string.IsNullOrEmpty(ActiveProxyUrl) && usable.Count > 1)
+			if (string.IsNullOrEmpty(ActiveProxyUrl) && usable.Count > 1
+				&& !"off".Equals(NetMode, StringComparison.OrdinalIgnoreCase))
 			{
 				try
 				{
