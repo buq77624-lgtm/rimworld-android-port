@@ -251,6 +251,9 @@ public final class LauncherActivity extends Activity
     private int aiEditorShowLimit = 80;
     private String aiEditorFallbackFor = "";
     private TextView aiEditorStatusTv;
+    private ProgressBar aiEditorProgressBar;
+    private int aiEditorProgressPct = -1;
+    private final java.util.LinkedHashMap<String, Integer> aiEditorModCounts = new java.util.LinkedHashMap<String, Integer>();
     private List<LauncherBackend.ModMeta> aiEditorModsCache = new ArrayList<LauncherBackend.ModMeta>();
     private List<LauncherBackend.EditableTranslationItem> aiEditorResults = new ArrayList<LauncherBackend.EditableTranslationItem>();
     private static LauncherBackend.LogErrorDigest lastLogDigest;
@@ -12923,6 +12926,7 @@ public final class LauncherActivity extends Activity
         aiEditorLoading = true;
         aiEditorError = "";
         aiEditorProgress = "";
+        aiEditorProgressPct = -1;
         final int gen = ++aiEditorGen;
         final String targetModId = aiEditorModId != null ? aiEditorModId : "";
         final String query = aiEditorQuery != null ? aiEditorQuery : "";
@@ -12935,6 +12939,13 @@ public final class LauncherActivity extends Activity
                 try
                 {
                     final List<LauncherBackend.ModMeta> mods = LauncherBackend.listModsWithTranslations(appCtx);
+                    final java.util.LinkedHashMap<String, Integer> counts = new java.util.LinkedHashMap<String, Integer>();
+                    for (int i = 0; i < mods.size(); i++)
+                    {
+                        LauncherBackend.ModMeta m = mods.get(i);
+                        String pid = m.packageId != null ? m.packageId : "";
+                        counts.put(pid, Integer.valueOf(LauncherBackend.countAiFilesInMod(m.dir)));
+                    }
                     LauncherBackend.ModMeta matched = null;
                     if (!targetModId.isEmpty())
                     {
@@ -12960,7 +12971,7 @@ public final class LauncherActivity extends Activity
                     {
                         items = LauncherBackend.searchGlobalAiTranslations(appCtx, query, 240, new LauncherBackend.ProgressCallback()
                         {
-                            @Override public void onProgress(int percent, String logLine)
+                            @Override public void onProgress(final int percent, String logLine)
                             {
                                 final String line = logLine != null ? logLine : "";
                                 uiHandler.post(new Runnable()
@@ -12969,7 +12980,13 @@ public final class LauncherActivity extends Activity
                                     {
                                         if (gen != aiEditorGen) return;
                                         aiEditorProgress = line;
+                                        aiEditorProgressPct = Math.max(0, Math.min(100, percent));
                                         if (aiEditorStatusTv != null) aiEditorStatusTv.setText(buildAiEditorStatusLine());
+                                        if (aiEditorProgressBar != null)
+                                        {
+                                            aiEditorProgressBar.setIndeterminate(false);
+                                            aiEditorProgressBar.setProgress(aiEditorProgressPct);
+                                        }
                                     }
                                 });
                             }
@@ -12983,7 +13000,10 @@ public final class LauncherActivity extends Activity
                             if (isFinishing() || isDestroyed() || gen != aiEditorGen) return;
                             aiEditorLoading = false;
                             aiEditorProgress = "";
+                            aiEditorProgressPct = -1;
                             aiEditorModsCache = mods;
+                            aiEditorModCounts.clear();
+                            aiEditorModCounts.putAll(counts);
                             aiEditorModId = nextModId;
                             aiEditorResults = items;
                             autoIncludeBuiltInIfEmpty();
@@ -13000,6 +13020,7 @@ public final class LauncherActivity extends Activity
                             if (isFinishing() || isDestroyed() || gen != aiEditorGen) return;
                             aiEditorLoading = false;
                             aiEditorProgress = "";
+                            aiEditorProgressPct = -1;
                             String message = t.getMessage();
                             aiEditorError = (message != null && !message.isEmpty()) ? message : t.getClass().getSimpleName();
                             if (activeTab == TAB_AI && "editor".equals(aiSubMode)) renderActiveTab();
@@ -13074,6 +13095,27 @@ public final class LauncherActivity extends Activity
         aiEditorStatusTv = LauncherUi.text(this, buildAiEditorStatusLine(), 11.5f, pal.secondary, false);
         aiEditorStatusTv.setPadding(LauncherUi.dp(this, 16), LauncherUi.dp(this, 8), LauncherUi.dp(this, 16), LauncherUi.dp(this, 2));
         ctrlCard.addView(aiEditorStatusTv);
+        if (aiEditorLoading)
+        {
+            aiEditorProgressBar = LauncherUi.appleProgressBar(this, pal);
+            if (aiEditorProgressPct >= 0)
+            {
+                aiEditorProgressBar.setIndeterminate(false);
+                aiEditorProgressBar.setProgress(aiEditorProgressPct);
+            }
+            else
+            {
+                aiEditorProgressBar.setIndeterminate(true);
+            }
+            LinearLayout.LayoutParams pbLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            pbLp.leftMargin = LauncherUi.dp(this, 16);
+            pbLp.rightMargin = LauncherUi.dp(this, 16);
+            ctrlCard.addView(aiEditorProgressBar, pbLp);
+        }
+        else
+        {
+            aiEditorProgressBar = null;
+        }
 
         String scopeLabel = selectedMod != null
             ? selectedMod.name
@@ -13081,34 +13123,7 @@ public final class LauncherActivity extends Activity
         ctrlCard.addView(LauncherUi.settingRow(this, pal, "筛选模组", scopeLabel,
             LauncherUi.tintedButton(this, pal, selectedMod != null ? "切换模组" : "选定模组", new View.OnClickListener()
             {
-                @Override public void onClick(View v)
-                {
-                    final List<String> names = new ArrayList<String>();
-                    final List<String> ids = new ArrayList<String>();
-                    names.add("全部 AI 译文（跨模组最新）");
-                    ids.add("");
-                    int selIdx = 0;
-                    for (int i = 0; i < aiEditorModsCache.size(); i++)
-                    {
-                        LauncherBackend.ModMeta m = aiEditorModsCache.get(i);
-                        names.add(m.name + (m.packageId != null && !m.packageId.isEmpty() ? (" [" + m.packageId + "]") : ""));
-                        String pid = m.packageId != null ? m.packageId : "";
-                        ids.add(pid);
-                        if (!aiEditorModId.isEmpty() && pid.equalsIgnoreCase(aiEditorModId)) selIdx = names.size() - 1;
-                    }
-                    LauncherUi.showAppleChoiceListDialog(LauncherActivity.this, "选择要查看的模组", "支持浏览内置中文或启动器生成的 AI 汉化", names, selIdx, new LauncherUi.ChoiceListener()
-                    {
-                        @Override public void onPick(int idx)
-                        {
-                            if (idx < 0 || idx >= ids.size()) return;
-                            aiEditorModId = ids.get(idx);
-                            aiEditorFallbackFor = "";
-                            aiEditorShowLimit = 80;
-                            aiEditorDirty = true;
-                            renderActiveTab();
-                        }
-                    });
-                }
+                @Override public void onClick(View v) { showAiModPickerDialog(); }
             })));
 
         if (selectedMod != null)
@@ -13339,6 +13354,164 @@ public final class LauncherActivity extends Activity
         }
 
         contentContainer.addView(twoColRow(ctrlCard, 0.90f, listCard, 1.10f, 14f));
+    }
+
+    /**
+     * The mod picker: search as you type over name / packageId, the AI file count on each row, the current choice
+     * marked, and "all mods" first. The old plain list needed scrolling through a hundred entries.
+     */
+    private void showAiModPickerDialog()
+    {
+        final Dialog dlg = new Dialog(this);
+        dlg.requestWindowFeature(Window.FEATURE_NO_TITLE);
+        dlg.setCancelable(true);
+
+        LinearLayout sheet = new LinearLayout(this);
+        sheet.setOrientation(LinearLayout.VERTICAL);
+        sheet.setBackground(LauncherUi.roundRect(this, pal.card, pal.cardBorder, 20f));
+        int hPad = LauncherUi.dp(this, isPhoneDevice() ? 14 : 20);
+        sheet.setPadding(hPad, LauncherUi.dp(this, 16), hPad, LauncherUi.dp(this, 14));
+
+        sheet.addView(LauncherUi.text(this, "选择要查看的模组", 17f, pal.label, true));
+        TextView sub = LauncherUi.text(this,
+            "输入关键词即时筛选（模组名或 packageId）；右侧数字是该模组的 AI 译文文件数", 11.5f, pal.secondary, false);
+        sub.setPadding(0, LauncherUi.dp(this, 2), 0, LauncherUi.dp(this, 8));
+        sheet.addView(sub);
+
+        final EditText filter = LauncherUi.input(this, pal, "搜索模组，例：Vanilla / 中文名 / 作者包名", "", false);
+        sheet.addView(filter, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        final int maxH = Math.round(getResources().getDisplayMetrics().heightPixels * 0.52f);
+        final ScrollView sv = new ScrollView(this)
+        {
+            @Override protected void onMeasure(int wSpec, int hSpec)
+            {
+                super.onMeasure(wSpec, MeasureSpec.makeMeasureSpec(maxH, MeasureSpec.AT_MOST));
+            }
+        };
+        sv.setVerticalScrollBarEnabled(true);
+        final LinearLayout listBox = new LinearLayout(this);
+        listBox.setOrientation(LinearLayout.VERTICAL);
+        sv.addView(listBox, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        LinearLayout.LayoutParams svLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        svLp.topMargin = LauncherUi.dp(this, 10);
+        sheet.addView(sv, svLp);
+
+        final Runnable[] rebuild = new Runnable[1];
+        rebuild[0] = new Runnable()
+        {
+            @Override public void run()
+            {
+                listBox.removeAllViews();
+                String q = filter.getText().toString().trim().toLowerCase(Locale.US);
+                boolean hasQuery = !q.isEmpty();
+                addAiModPickerRow(listBox, "全部 AI 译文（跨模组）", "跨所有启用模组检索最新 AI 译文", "",
+                    aiEditorModId == null || aiEditorModId.isEmpty(), dlg);
+                int shown = 0;
+                for (int i = 0; i < aiEditorModsCache.size(); i++)
+                {
+                    LauncherBackend.ModMeta m = aiEditorModsCache.get(i);
+                    String pid = m.packageId != null ? m.packageId : "";
+                    String name = m.name != null && !m.name.isEmpty() ? m.name : pid;
+                    if (hasQuery
+                        && !name.toLowerCase(Locale.US).contains(q)
+                        && !pid.toLowerCase(Locale.US).contains(q))
+                    {
+                        continue;
+                    }
+                    int aiFiles = aiEditorModCounts.containsKey(pid) ? aiEditorModCounts.get(pid).intValue() : 0;
+                    String rowSub = (pid.isEmpty() ? "" : pid)
+                        + (aiFiles > 0 ? (" · AI " + aiFiles + " 个文件") : " · 暂无 AI 译文（可看内置中文）");
+                    addAiModPickerRow(listBox, name, rowSub, pid, pid.equalsIgnoreCase(aiEditorModId), dlg);
+                    shown++;
+                }
+                if (shown == 0 && aiEditorModsCache.isEmpty())
+                {
+                    TextView none = LauncherUi.text(LauncherActivity.this,
+                        "还没有可选的启用模组：请先在「模组」页启用模组并启动过一次游戏。", 12f, pal.tertiary, false);
+                    none.setPadding(0, LauncherUi.dp(LauncherActivity.this, 10), 0, LauncherUi.dp(LauncherActivity.this, 6));
+                    listBox.addView(none);
+                }
+                else if (shown == 0)
+                {
+                    TextView none = LauncherUi.text(LauncherActivity.this,
+                        "没有匹配「" + filter.getText().toString().trim() + "」的模组", 12f, pal.tertiary, false);
+                    none.setPadding(0, LauncherUi.dp(LauncherActivity.this, 10), 0, LauncherUi.dp(LauncherActivity.this, 6));
+                    listBox.addView(none);
+                }
+            }
+        };
+        filter.addTextChangedListener(new TextWatcher()
+        {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) { }
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) { }
+            @Override public void afterTextChanged(Editable s) { rebuild[0].run(); }
+        });
+        rebuild[0].run();
+
+        LinearLayout footer = LauncherUi.row(this);
+        footer.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+        footer.setPadding(0, LauncherUi.dp(this, 12), 0, 0);
+        footer.addView(LauncherUi.neutralButton(this, pal, "关闭", new View.OnClickListener()
+        {
+            @Override public void onClick(View v) { dlg.dismiss(); }
+        }));
+        sheet.addView(footer);
+
+        dlg.setContentView(sheet);
+        Window w = dlg.getWindow();
+        if (w != null)
+        {
+            w.setBackgroundDrawable(new ColorDrawable(0));
+            WindowManager.LayoutParams lp = w.getAttributes();
+            lp.width = (int) (getResources().getDisplayMetrics().widthPixels * (isPhonePortrait() ? 0.94f : 0.72f));
+            lp.height = ViewGroup.LayoutParams.WRAP_CONTENT;
+            lp.dimAmount = 0.42f;
+            w.setAttributes(lp);
+            w.addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+        }
+        dlg.show();
+        LauncherUi.animateSheetEnter(sheet);
+    }
+
+    private void addAiModPickerRow(LinearLayout parent, String title, String subtitle, final String modId,
+                                   boolean selected, final Dialog dlg)
+    {
+        if (parent.getChildCount() > 0) parent.addView(LauncherUi.insetDivider(this, pal));
+        LinearLayout row = LauncherUi.row(this);
+        row.setBackground(LauncherUi.tapBg(this, selected ? pal.accentTint : 0x00000000, pal.inputBg, 0, 0f));
+        row.setPadding(LauncherUi.dp(this, 12), LauncherUi.dp(this, 10), LauncherUi.dp(this, 12), LauncherUi.dp(this, 10));
+        row.setClickable(true);
+        row.setFocusable(true);
+        row.setOnClickListener(new View.OnClickListener()
+        {
+            @Override public void onClick(View v)
+            {
+                aiEditorModId = modId;
+                aiEditorFallbackFor = "";
+                aiEditorShowLimit = 80;
+                aiEditorDirty = true;
+                dlg.dismiss();
+                renderActiveTab();
+            }
+        });
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        TextView tvTitle = LauncherUi.text(this, title, 13.5f, selected ? pal.accent : pal.label, selected);
+        tvTitle.setSingleLine(true);
+        tvTitle.setEllipsize(TextUtils.TruncateAt.END);
+        col.addView(tvTitle);
+        if (subtitle != null && !subtitle.isEmpty())
+        {
+            TextView tvSub = LauncherUi.text(this, subtitle, 10.5f, pal.tertiary, false);
+            tvSub.setSingleLine(true);
+            tvSub.setEllipsize(TextUtils.TruncateAt.END);
+            tvSub.setPadding(0, LauncherUi.dp(this, 2), 0, 0);
+            col.addView(tvSub);
+        }
+        row.addView(col, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        row.addView(LauncherUi.text(this, selected ? "当前" : "选择 ›", 11.5f, selected ? pal.accent : pal.secondary, true));
+        parent.addView(row);
     }
 
     private void showEditTranslationEntryDialog(final LauncherBackend.EditableTranslationItem item)
