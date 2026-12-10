@@ -592,7 +592,7 @@ final class LaunchSplashOverlay extends View
             monoPaint.setAlpha((int) (115 * hudP * masterAlpha));
 
             monoPaint.setTextAlign(Paint.Align.LEFT);
-            canvas.drawText("Port17 启动器", padX, topPadY + 12f * density, monoPaint);
+            canvas.drawText("RimeGua 启动器", padX, topPadY + 12f * density, monoPaint);
             canvas.drawText("BUILD " + versionLabel.toUpperCase(java.util.Locale.US), padX, h - botPadY, monoPaint);
 
             monoPaint.setTextAlign(Paint.Align.RIGHT);

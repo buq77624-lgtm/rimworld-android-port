@@ -1,7 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.local.waylith.port.custom"
-    android:versionCode="17"
+    android:versionCode="18"
     android:versionName="0.7.8.3">
     <uses-sdk android:minSdkVersion="26" android:targetSdkVersion="34" />
     <uses-permission android:name="android.permission.INTERNET" />
@@ -45,7 +45,7 @@
         android:gwpAsanMode="always"
         android:appCategory="game"
         android:isGame="true"
-        android:label="Port17 定制版"
+        android:label="RimeGua"
         android:hasCode="true"
         android:extractNativeLibs="true"
         android:allowBackup="false"
@@ -53,7 +53,7 @@
         android:largeHeap="true">
         <activity
             android:name="com.local.waylith.port.LauncherActivity"
-            android:label="Port17 定制版"
+            android:label="RimeGua"
             android:process=":launcher"
             android:exported="true"
             android:launchMode="singleTop"

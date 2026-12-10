@@ -334,7 +334,7 @@ public final class AiTranslateService extends Service
             PendingIntent pi = PendingIntent.getActivity(this, 20, openIntent, pFlags);
             Notification.Builder b = new Notification.Builder(this, CHANNEL)
                 .setSmallIcon(android.R.drawable.stat_sys_download)
-                .setContentTitle("Port17 后台智能汉化")
+                .setContentTitle("RimeGua 后台智能汉化")
                 .setContentText(text)
                 .setContentIntent(pi)
                 .setOngoing(true);

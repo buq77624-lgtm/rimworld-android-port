@@ -62,7 +62,7 @@ public final class ImportService extends Service
         }
         return new Notification.Builder(context, channel)
             .setSmallIcon(icon)
-            .setContentTitle("Port17")
+            .setContentTitle("RimeGua")
             .setContentText(text)
             .setOngoing(true)
             .build();

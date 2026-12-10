@@ -1,8 +1,10 @@
-# Port17 定制分支（`buq77624-lgtm/rimworld-android-port`）
+# RimeGua（Port17 定制分支，`buq77624-lgtm/rimworld-android-port`）
 
 **中文** · [English](#english)
 
 > 非官方玩家项目，基于上游开源项目 [samilry/rimworld-android-port](https://github.com/samilry/rimworld-android-port)（MIT）Fork 并二次开发，与 Ludeon Studios 无关，也未经其认可。本仓库不含 RimWorld 的任何代码、素材或二进制文件，给玩家用的安卓安装包里也没有；运行需要玩家自己拥有的正版游戏。见文末[免责声明](#免责声明)。
+>
+> 应用显示名为 **RimeGua**；包名仍为 `com.local.waylith.port.custom`，数据目录与偏好键保持 `port17*`，因此可以直接覆盖更新、保留存档与设置。
 
 ## 本定制分支新增特性（当前版本 v0.7.8.3）
 
@@ -26,7 +28,7 @@
   - **独立内存悬浮窗 & 界面 TPS/FPS 开关（`mobile/Counters.cs`）**：游戏内「设置 → 界面」与启动器高级设置独立控制右下角 TPS/FPS 与顶部居中内存悬浮窗（`RSS | VRAM`，自适应 `Prefs.UIScale` 缩放、不挡触控）；开启开发者模式时自动避让顶部 DevMode 工具栏（移至右上，极窄屏下移到第二行），并避开刘海/挖孔区域。
 - **Steam 加速变成单个开关（`LauncherActivity` / `LauncherBackend` / `workshop/Session.cs`）**：工坊页与「连接优化」对话框顶部只有一个「Steam 加速：已启用 / 已关闭」按钮。启用时按下面的协议（WS-443 优先）、区域节点、并发与代理策略连接；**关闭时是真正的直连**：`netMode=off`，服务改用 Steam 自己的服务器列表和 TCP 协议，不再并行竞速 12 个 WS-443 节点、不读缓存的最优 CM、不做 CDN 镜像测速排序、不走代理，后台服务按直连重连（`ws_accel` 偏好，默认关闭）。
 - **默认界面回到原版 Port17（`mobile/KeyWheel.cs` / `mobile/Fit.cs`）**：默认使用**二级圆盘按键盘**（原版按键 UI）与 **100% 界面缩放**，不再是定制分支的「一级直出 + 185%」。已显式保存过 `uiScale` / `keyWheelMode` 的安装保持原值；没有保存过这两项的安装会跟随新默认（所以升级后界面可能变回 100%，可在 选项 → 界面 或启动器里改回）。
-- **目录管理「用其他应用打开」（`FilesProvider` / `LauncherActivity`）**：文件浏览页「外部打开」会检测已安装的文件管理器并弹出列表——系统文件、MT 管理器（始终列出，未安装时点击会提示并把路径复制到剪贴板）、常见的第三方/厂商文件管理器（MiXplorer、ES、FX、Solid、Total Commander、ZArchiver、小米/OPPO/华为/三星文件管理等），以及声明能打开文件夹且名称像文件管理器的应用；无效应用（联系人、邮件、媒体查看器）不再混入。选中后依次尝试目录 URI、`resource/folder`、旧式 `file://` 路径，文件管理器不接受时自动打开它并复制路径；另有「复制文件夹路径」。MT 管理器要进 `Android/data` 需要它自己获得 Shizuku 或 Root 授权。
+- **目录管理**：文件浏览页保留「系统打开」；不再内置“外部文件管理器打开”入口。
 - **AI 汉化译文精修 / 术语（`LauncherActivity` / `LauncherBackend`）**：精修页的 AI 文件计数改为只扫 `Languages/`（不再在排序里递归整个模组），跨模组检索不再解析全部 `Defs`（只有选定单模组才解析），并显示「正在扫描 x/y 模组」进度与**横向进度条**；扫描改用独立线程，异常时显示原因并可重试，不再卡在「正在检索」；仅 AI 结果为空时自动回退到「含内置中文」；检索支持空格分隔的多个关键词（匹配 Key / 中文 / 英文 / 作用域 / 模组名），结果列表可分页继续加载；「选择要查看的模组」改为**可输入关键词即时筛选**的列表，每行显示 packageId 与该模组的 AI 文件数。
 - **游戏内 HUD 布局与虚拟按键调控中心（`mobile/HudEditor.cs` / `HudScale.cs` / `KeyWheel.cs`）**：支持分区独立 HUD 缩放与可视化拖拽编辑虚拟按键栏。
 
@@ -171,7 +173,7 @@ flowchart TB
 
 ### Custom Fork Additions & Inspirations (v0.7.8.3)
 
-Built on top of upstream Port17, this fork adds a desktop-style Android Launcher, dual-pane Mod Manager (multi-select, Shift-style range select, swipe-to-select, DLC auto-detection, directory-fingerprinted index cache, legacy Mono `Prepatcher` red diagnostic), offline `:modprep` (with Dimensity safe-mode `GC7/24M`, 4-mod/8 MB Cecil GC trim & WakeLock), headless `:workshop`, background `:aitranslate`, low-RAM 4×4-aligned offline Texture Optimizer (with `TextureCache/astc1` invalidation & live ASTC cache telemetry), Vulkan VRAM budget control, full MediaTek Dimensity / ARM Mali 6-signal auto-detection & safety guardrails (auto-locking risky Vulkan/ASTC/GC/CPU options in Launcher & in-game with optional developer unlock), a unified **Snapdragon / Dimensity chip mode** switch (Dimensity keeps ASTC 4×4, full Vulkan barriers, W^X off; Snapdragon keeps native BC7 pipeline caches and adds an 8 GB low-RAM guard; locked options carry a RimWorld-style red guard icon and can be released from Engine Tuning), RAM-tiered default `GCConserveMemory` in `host/host.c`, a new 8-step first-run spotlight guide, a single **Steam acceleration on/off switch** (on follows the WS-443 / region / concurrency / proxy strategy; off connects directly and applies nothing), **original-Port17 UI defaults** for new installs (radial key wheel at 100% interface scale), an external file manager hand-off in the directory manager, HUD Studio, and an independent UIScale-aware memory overlay (`RSS | VRAM`) that steps aside for the DevMode toolbar.
+Built on top of upstream Port17, this fork adds a desktop-style Android Launcher, dual-pane Mod Manager (multi-select, Shift-style range select, swipe-to-select, DLC auto-detection, directory-fingerprinted index cache, legacy Mono `Prepatcher` red diagnostic), offline `:modprep` (with Dimensity safe-mode `GC7/24M`, 4-mod/8 MB Cecil GC trim & WakeLock), headless `:workshop`, background `:aitranslate`, low-RAM 4×4-aligned offline Texture Optimizer (with `TextureCache/astc1` invalidation & live ASTC cache telemetry), Vulkan VRAM budget control, full MediaTek Dimensity / ARM Mali 6-signal auto-detection & safety guardrails (auto-locking risky Vulkan/ASTC/GC/CPU options in Launcher & in-game with optional developer unlock), a unified **Snapdragon / Dimensity chip mode** switch (Dimensity keeps ASTC 4×4, full Vulkan barriers, W^X off; Snapdragon keeps native BC7 pipeline caches and adds an 8 GB low-RAM guard; locked options carry a RimWorld-style red guard icon and can be released from Engine Tuning), RAM-tiered default `GCConserveMemory` in `host/host.c`, a new 8-step first-run spotlight guide, a single **Steam acceleration on/off switch** (on follows the WS-443 / region / concurrency / proxy strategy; off connects directly and applies nothing), **original-Port17 UI defaults** for new installs (radial key wheel at 100% interface scale), HUD Studio, and an independent UIScale-aware memory overlay (`RSS | VRAM`) that steps aside for the DevMode toolbar.
 
 > Want to modify or build your own fork on top of this branch? See the **[Customization & Modding Guide (docs/CUSTOMIZING.md)](docs/CUSTOMIZING.md)**.
 
