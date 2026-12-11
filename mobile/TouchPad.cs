@@ -64,10 +64,38 @@ namespace PortMobile
 		}
 
 		internal static bool Enabled => enabled;
+		internal static bool IsOpen => open;
+		internal static float Sensitivity => sensitivity;
+
+		/// <summary>From the in-game HUD studio: apply at once (Settings.Set alone does not fire Changed in this process).</summary>
+		internal static void SetEnabled(bool on)
+		{
+			enabled = on;
+			Settings.Set("touchPad", on ? "1" : "0");
+			if (!on)
+			{
+				open = false;
+				Settings.Set("touchPadOpen", "0");
+				Reset();
+			}
+		}
+
+		internal static void SetSensitivity(float value)
+		{
+			sensitivity = Mathf.Clamp(value, 0.3f, 3f);
+			Settings.Set("touchPadSensitivity", sensitivity.ToString("F2", CultureInfo.InvariantCulture));
+		}
+
+		internal static void CenterCursor()
+		{
+			cursor = new Vector2(Screen.width * 0.5f, Screen.height * 0.5f);
+			cursorReady = true;
+			if (open) Touch.PadCursor(cursor);
+		}
 
 		private static void ReloadFromSettings()
 		{
-			enabled = Settings.Get("touchPad", true);
+			enabled = Settings.Get("touchPad", false);
 			open = enabled && Settings.Get("touchPadOpen", false);
 			sensitivity = Number(Settings.Get("touchPadSensitivity", "1"), 1f, 0.3f, 3f);
 			opacity = Number(Settings.Get("touchPadOpacity", "0.16"), 0.16f, 0.05f, 0.5f);

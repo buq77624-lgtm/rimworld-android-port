@@ -6,7 +6,7 @@
 >
 > 应用显示名为 **RimeGua**；包名仍为 `com.local.waylith.port.custom`，数据目录与偏好键保持 `port17*`，因此可以直接覆盖更新、保留存档与设置。
 
-## 本定制分支新增特性（当前版本 v0.7.8.3）
+## 本定制分支新增特性（当前版本 v0.7.8.4）
 
 在上游 Port17 核心移植的基础上，本分支重点扩展了**桌面级启动器工作台、模组生态管理、视觉与布局调控、显存/引擎调优**：
 
@@ -30,7 +30,7 @@
 - **默认界面回到原版 Port17（`mobile/KeyWheel.cs` / `mobile/Fit.cs`）**：默认使用**二级圆盘按键盘**（原版按键 UI）与 **100% 界面缩放**，不再是定制分支的「一级直出 + 185%」。已显式保存过 `uiScale` / `keyWheelMode` 的安装保持原值；没有保存过这两项的安装会跟随新默认（所以升级后界面可能变回 100%，可在 选项 → 界面 或启动器里改回）。
 - **目录管理**：文件浏览页保留「系统打开」；不再内置“外部文件管理器打开”入口。
 - **AI 汉化译文精修 / 术语（`LauncherActivity` / `LauncherBackend`）**：精修页的 AI 文件计数改为只扫 `Languages/`（不再在排序里递归整个模组），跨模组检索不再解析全部 `Defs`（只有选定单模组才解析），并显示「正在扫描 x/y 模组」进度与**横向进度条**；扫描改用独立线程，异常时显示原因并可重试，不再卡在「正在检索」；仅 AI 结果为空时自动回退到「含内置中文」；检索支持空格分隔的多个关键词（匹配 Key / 中文 / 英文 / 作用域 / 模组名），结果列表可分页继续加载；「选择要查看的模组」改为**可输入关键词即时筛选**的列表，每行显示 packageId 与该模组的 AI 文件数。
-- **虚拟触控板 / 精准指针（`mobile/TouchPad.cs` / `mobile/Touch.cs`）**：主菜单与游戏内都能用的可选模式（启动器「触控」页开关，`mobile.txt touchPad=1`，默认开启）。右侧「精」小标签展开/收起；板内滑动移动光标、轻点左键、长按右键、双指滚轮；板底「左键拖拽」用于滑条与框选；点击前复用 `TapAssist` 吸附附近小控件。板外触摸完全不变，关闭开关后回到直接触摸。
+- **虚拟触控板 / 精准指针（`mobile/TouchPad.cs` / `mobile/Touch.cs`）**：在游戏内 **选项 → 界面 →「操作方式」** 选择「触控板（虚拟指针）」，也可在 **界面与按键调控中心 → 3. 精准指针** 页开关（`mobile.txt touchPad=1`，默认关闭）。主菜单、模组列表与游戏内都能用；右侧「精」小标签展开/收起，板内滑动移动光标、轻点左键、长按右键、双指滚轮，板底「左键拖拽」用于滑条与框选；点击前复用 `TapAssist` 吸附小控件。板外触摸完全不变。
 - **游戏内 HUD 布局与虚拟按键调控中心（`mobile/HudEditor.cs` / `HudScale.cs` / `KeyWheel.cs`）**：支持分区独立 HUD 缩放与可视化拖拽编辑虚拟按键栏。
 
 > 想基于本分支继续修改、定制界面或新增引擎参数？请阅读 **[二次开发与自定义修改指南（docs/CUSTOMIZING.md）](docs/CUSTOMIZING.md)**。
@@ -172,7 +172,7 @@ flowchart TB
 
 > An unofficial fan fork of [samilry/rimworld-android-port](https://github.com/samilry/rimworld-android-port) (MIT), not affiliated with or endorsed by Ludeon Studios. This repository contains no RimWorld code, assets or binaries, and neither does the APK made for players; you need your own copy of the game. See the [disclaimer](#disclaimer).
 
-### Custom Fork Additions & Inspirations (v0.7.8.3)
+### Custom Fork Additions & Inspirations (v0.7.8.4)
 
 Built on top of upstream Port17, this fork adds a desktop-style Android Launcher, dual-pane Mod Manager (multi-select, Shift-style range select, swipe-to-select, DLC auto-detection, directory-fingerprinted index cache, legacy Mono `Prepatcher` red diagnostic), offline `:modprep` (with Dimensity safe-mode `GC7/24M`, 4-mod/8 MB Cecil GC trim & WakeLock), headless `:workshop`, background `:aitranslate`, low-RAM 4×4-aligned offline Texture Optimizer (with `TextureCache/astc1` invalidation & live ASTC cache telemetry), Vulkan VRAM budget control, full MediaTek Dimensity / ARM Mali 6-signal auto-detection & safety guardrails (auto-locking risky Vulkan/ASTC/GC/CPU options in Launcher & in-game with optional developer unlock), a unified **Snapdragon / Dimensity chip mode** switch (Dimensity keeps ASTC 4×4, full Vulkan barriers, W^X off; Snapdragon keeps native BC7 pipeline caches and adds an 8 GB low-RAM guard; locked options carry a RimWorld-style red guard icon and can be released from Engine Tuning), RAM-tiered default `GCConserveMemory` in `host/host.c`, a new 8-step first-run spotlight guide, a single **Steam acceleration on/off switch** (on follows the WS-443 / region / concurrency / proxy strategy; off connects directly and applies nothing), **original-Port17 UI defaults** for new installs (radial key wheel at 100% interface scale), HUD Studio, and an independent UIScale-aware memory overlay (`RSS | VRAM`) that steps aside for the DevMode toolbar.
 

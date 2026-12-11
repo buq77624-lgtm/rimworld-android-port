@@ -826,12 +826,12 @@ namespace PortMobile
 
 			// Mode tabs inside drawer (also synced with TopBar)
 			float tabY = inRect.y + 28f;
-			float tabW = (inRect.width - 6f) * 0.5f;
-			if (TabButton(new Rect(inRect.x, tabY, tabW, 26f), cn ? "1. 界面与 HUD 大小" : "1. UI & HUD Size", HudEditor.ActiveTab == 0))
+			float tabW = (inRect.width - 12f) / 3f;
+			if (TabButton(new Rect(inRect.x, tabY, tabW, 26f), cn ? "1. HUD 大小" : "1. HUD Size", HudEditor.ActiveTab == 0))
 			{
 				HudEditor.ActiveTab = 0;
 			}
-			if (TabButton(new Rect(inRect.x + tabW + 6f, tabY, tabW, 26f), cn ? "2. 虚拟按键布局" : "2. Virtual Keys", HudEditor.ActiveTab == 1))
+			if (TabButton(new Rect(inRect.x + tabW + 6f, tabY, tabW, 26f), cn ? "2. 虚拟按键" : "2. Virtual Keys", HudEditor.ActiveTab == 1))
 			{
 				HudEditor.ActiveTab = 1;
 				if (Current.ProgramState == ProgramState.Playing && KeyWheel.IsFlatMode)
@@ -839,15 +839,23 @@ namespace PortMobile
 					KeyWheel.EditMode = true;
 				}
 			}
+			if (TabButton(new Rect(inRect.x + (tabW + 6f) * 2f, tabY, tabW, 26f), cn ? "3. 精准指针" : "3. Pointer Pad", HudEditor.ActiveTab == 2))
+			{
+				HudEditor.ActiveTab = 2;
+			}
 
 			Rect body = new Rect(inRect.x, tabY + 30f, inRect.width, inRect.yMax - (tabY + 30f) - 36f);
 			if (HudEditor.ActiveTab == 0)
 			{
 				DrawHudTab(body, cn);
 			}
-			else
+			else if (HudEditor.ActiveTab == 1)
 			{
 				DrawKeysTab(body, cn);
+			}
+			else
+			{
+				DrawPointerTab(body, cn);
 			}
 
 			// Footer status + Undo + Save & Exit
@@ -892,6 +900,55 @@ namespace PortMobile
 			bool clicked = Widgets.ButtonText(rect, label);
 			GUI.color = old;
 			return clicked;
+		}
+
+		private void DrawPointerTab(Rect area, bool cn)
+		{
+			Widgets.DrawMenuSection(area);
+			Rect inner = area.ContractedBy(10f);
+			float y = inner.y + 4f;
+			bool on = TouchPad.Enabled;
+			GUI.color = on ? new Color(0.55f, 0.95f, 0.65f) : new Color(1f, 0.78f, 0.35f);
+			if (Widgets.ButtonText(new Rect(inner.x, y, inner.width, 32f), cn
+				? (on ? "虚拟触控板：已开启（点击关闭）" : "虚拟触控板：已关闭（点击开启）")
+				: (on ? "Virtual touchpad: ON (click to turn off)" : "Virtual touchpad: OFF (click to turn on)")))
+			{
+				TouchPad.SetEnabled(!on);
+				HudEditor.SetStatus(cn ? (on ? "虚拟触控板已关闭" : "虚拟触控板已开启") : (on ? "Touchpad off" : "Touchpad on"));
+			}
+			GUI.color = Color.white;
+			y += 40f;
+
+			Text.Font = GameFont.Tiny;
+			Widgets.Label(new Rect(inner.x, y, inner.width, 70f), cn
+				? "屏幕右侧的「精」小标签用来展开/收起。板内单指滑动移动光标、轻点点击、双指上下滑滚动、长按右键；板底「左键拖拽」按住后可拖滑条、框选、拖物品。主菜单、模组列表和游戏内都可以使用；板外仍是原来的直接触摸。"
+				: "The small 'P' tab at the right edge opens/closes the pad. Drag one finger to move the pointer, tap to click, two fingers to scroll, hold for right click; hold the bottom-left zone to drag. It works on the main menu, mod list and in game; outside the pad touch is unchanged.");
+			Text.Font = GameFont.Small;
+			y += 72f;
+
+			Widgets.Label(new Rect(inner.x, y, 110f, 24f), cn ? "光标灵敏度" : "Sensitivity");
+			if (Widgets.ButtonText(new Rect(inner.x + 112f, y, 30f, 24f), "-"))
+			{
+				TouchPad.SetSensitivity(TouchPad.Sensitivity - 0.15f);
+			}
+			Widgets.Label(new Rect(inner.x + 148f, y, 62f, 24f), "×" + TouchPad.Sensitivity.ToString("F2"));
+			if (Widgets.ButtonText(new Rect(inner.x + 214f, y, 30f, 24f), "+"))
+			{
+				TouchPad.SetSensitivity(TouchPad.Sensitivity + 0.15f);
+			}
+			y += 34f;
+
+			if (Widgets.ButtonText(new Rect(inner.x, y, 160f, 26f), cn ? "光标回到屏幕中心" : "Center cursor"))
+			{
+				TouchPad.CenterCursor();
+			}
+			y += 34f;
+
+			Text.Font = GameFont.Tiny;
+			Widgets.Label(new Rect(inner.x, y, inner.width, 40f), cn
+				? "开关会写入 mobile.txt（touchPad=1/0）；也可以从 选项 → 界面 →「操作方式」选择「触控板（虚拟指针）」。"
+				: "The switch is saved to mobile.txt (touchPad); the launcher's Advanced → Engine tuning page toggles it too.");
+			Text.Font = GameFont.Small;
 		}
 
 		private void DrawHudTab(Rect area, bool cn)

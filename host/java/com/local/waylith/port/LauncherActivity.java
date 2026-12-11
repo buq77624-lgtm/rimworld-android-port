@@ -2800,7 +2800,7 @@ public final class LauncherActivity extends Activity
         }
         catch (Throwable ignored)
         {
-            return "0.7.8.3";
+            return "0.7.8.4";
         }
     }
 
@@ -5139,15 +5139,6 @@ public final class LauncherActivity extends Activity
             LauncherUi.appleSwitch(this, pal, tapSteadyOn, new Runnable()
             {
                 @Override public void run() { LauncherBackend.setKv(mob, "tapSteady", tapSteadyOn ? "0" : "1"); rebuild.run(); }
-            })));
-        touchCard.addView(LauncherUi.insetDivider(this, pal));
-
-        final boolean touchPadOn = !"0".equals(LauncherBackend.getKv(mob, "touchPad", "1"));
-        touchCard.addView(LauncherUi.settingRow(this, pal, "虚拟触控板 / 精准指针 (touchPad)",
-            "主菜单与游戏内都可用：板内滑动移动光标，轻点=点击，双指=滚动；右侧「精」小标签展开/收起",
-            LauncherUi.appleSwitch(this, pal, touchPadOn, new Runnable()
-            {
-                @Override public void run() { LauncherBackend.setKv(mob, "touchPad", touchPadOn ? "0" : "1"); rebuild.run(); }
             })));
         touchCard.addView(LauncherUi.insetDivider(this, pal));
 
