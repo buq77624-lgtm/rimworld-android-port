@@ -839,7 +839,7 @@ namespace PortMobile
 					KeyWheel.EditMode = true;
 				}
 			}
-			if (TabButton(new Rect(inRect.x + (tabW + 6f) * 2f, tabY, tabW, 26f), cn ? "3. 精准指针" : "3. Pointer Pad", HudEditor.ActiveTab == 2))
+			if (TabButton(new Rect(inRect.x + (tabW + 6f) * 2f, tabY, tabW, 26f), cn ? "3. 触控板" : "3. Touchpad", HudEditor.ActiveTab == 2))
 			{
 				HudEditor.ActiveTab = 2;
 			}

@@ -48,7 +48,7 @@ namespace PortMobile
 
 		private static Rect padPx, chipPx;
 		private static Texture2D white;
-		private static GUIStyle labelStyle, titleStyle, chipStyle;
+		private static GUIStyle labelStyle, titleStyle;
 		private static int layoutFrame = -1;
 		private static int layoutWidth, layoutHeight;
 
@@ -475,10 +475,20 @@ namespace PortMobile
 			Fill(new Rect(cx - arm, cy - 1f, arm * 2f, 2f), accent);
 			Fill(new Rect(cx - 1f, cy - arm, 2f, arm * 2f), accent);
 			Fill(new Rect(cx - 2f, cy - 2f, 4f, 4f), Color.white);
-			GUIStyle st = Style(ref chipStyle, Mathf.RoundToInt(chipPx.width * 0.42f), TextAnchor.MiddleCenter);
-			GUI.color = accent;
-			GUI.Label(new Rect(chipPx.x, chipPx.y + chipPx.height * 0.62f, chipPx.width, chipPx.height * 0.32f), open ? "收" : "精", st);
-			GUI.color = Color.white;
+			// No text: a minus when the pad is open, a small chevron when it is folded away.
+			float iy = chipPx.yMax - chipPx.height * 0.20f;
+			if (open)
+			{
+				Fill(new Rect(cx - arm * 0.6f, iy, arm * 1.2f, 2f), accent);
+			}
+			else
+			{
+				for (int k = 0; k < 6; k++)
+				{
+					Fill(new Rect(cx - arm * 0.55f + k * arm * 0.18f, iy + k * 2f, 2f, 2f), accent);
+					Fill(new Rect(cx + arm * 0.55f - k * arm * 0.18f, iy + k * 2f, 2f, 2f), accent);
+				}
+			}
 		}
 
 		private static void DrawPad()
