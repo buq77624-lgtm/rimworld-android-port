@@ -5142,6 +5142,15 @@ public final class LauncherActivity extends Activity
             })));
         touchCard.addView(LauncherUi.insetDivider(this, pal));
 
+        final boolean touchPadOn = !"0".equals(LauncherBackend.getKv(mob, "touchPad", "1"));
+        touchCard.addView(LauncherUi.settingRow(this, pal, "虚拟触控板 / 精准指针 (touchPad)",
+            "主菜单与游戏内都可用：板内滑动移动光标，轻点=点击，双指=滚动；右侧「精」小标签展开/收起",
+            LauncherUi.appleSwitch(this, pal, touchPadOn, new Runnable()
+            {
+                @Override public void run() { LauncherBackend.setKv(mob, "touchPad", touchPadOn ? "0" : "1"); rebuild.run(); }
+            })));
+        touchCard.addView(LauncherUi.insetDivider(this, pal));
+
         final boolean searchTapOn = !"0".equals(LauncherBackend.getKv(mob, "searchFocusOnTap", "1"));
         touchCard.addView(LauncherUi.settingRow(this, pal, "仅点击搜索栏时弹软键盘 (searchFocusOnTap)",
             "防止打开工作台清单或设定窗口时自动顶出手机输入法",

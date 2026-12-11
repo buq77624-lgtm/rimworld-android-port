@@ -175,6 +175,7 @@ namespace PortMobile
 		{
 			density = glfwAndroidGetDensity();
 			Verbose = File.Exists(System.IO.Path.Combine(AppContext.BaseDirectory, "touch-verbose.txt"));
+			TouchPad.Start();
 			var harmony = new Harmony("port17.mobile.touch");
 			harmony.Patch(AccessTools.Method(typeof(UIRoot), nameof(UIRoot.UIRootUpdate)), prefix: new HarmonyMethod(typeof(Touch), nameof(Update)));
 			harmony.Patch(AccessTools.Method(typeof(Selector), "HandleMapClicks"), prefix: new HarmonyMethod(typeof(Touch), nameof(SelectorTakesClicks)));
@@ -327,6 +328,17 @@ namespace PortMobile
 			else middleDown = down;
 		}
 
+		// The virtual touchpad's pointer: it places the engine's mouse and presses buttons without going through the
+		// finger state above (the pad's own state is TouchPad's, and a held pad button must survive the frame's
+		// "no fingers down" clean-up).
+		internal static float Density => density;
+		internal static void PadCursor(Vector2 pixels) => Cursor(pixels);
+		internal static void PadButton(int button, bool down) => glfwAndroidInjectButton(button, down ? Press : Release, 0);
+		internal static void PadScroll(double dy)
+		{
+			if (Math.Abs(dy) > 0.0001) glfwAndroidInjectScroll(0, dy);
+		}
+
 		/// <summary>Prefix of Selector.HandleMapClicks and WorldSelector.HandleWorldClicks: the press reached the map (or the world), whatever its click count.</summary>
 		public static void SelectorTakesClicks()
 		{
@@ -359,6 +371,7 @@ namespace PortMobile
 				Button(Right, false);
 			}
 			InputMode.Update();
+			TouchPad.Update();
 			pressedThisFrame = pendingPress >= 0;
 			if (pressedThisFrame)
 			{
@@ -886,6 +899,7 @@ namespace PortMobile
 
 		internal static bool Apply(int type, int id, Vector2 pos)
 		{
+			if (TouchPad.Handle(type, id, pos)) return true;
 			Finger finger = fingers.Find(f => f.id == id);
 			switch (type)
 			{
