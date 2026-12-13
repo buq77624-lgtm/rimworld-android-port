@@ -311,7 +311,7 @@ tool('rw_swipe', 'One finger from (x1, y1) to (x2, y2) in ms milliseconds: pans 
     return textResult('swiped');
   });
 
-tool('rw_gesture', 'Scripted touches with several fingers (pinch zoom and the like), played by the game itself: lines "seconds id down|move|up x y", e.g. "0.00 1 down 1400 650".',
+tool('rw_gesture', 'Scripted touches with several fingers (pinch zoom and the like), played by the game itself: lines "seconds id down|move|up|cancel x y", e.g. "0.00 1 down 1400 650".',
   { script: str('the lines') }, ['script'],
   async args => { putGameFile('gesture.txt', args.script.trim() + '\n'); return textResult('gesture handed to the game (it looks for it about twice a second)'); });
 

@@ -61,6 +61,10 @@ namespace PortMobile
 		private static string lastAsked;
 		private static int nextPoll;
 		private static float scaleAtPoll;
+		private static int lastMirror = -1, lastScreenWidth = -1;
+		private static float lastUiWidth = -1f, lastUiHeight = -1f;
+		private static int geometryRevision;
+		internal static int GeometryRevision => geometryRevision;
 		private static AccessTools.FieldRef<ResourceReadout, float> readoutHeight;
 		private static AccessTools.FieldRef<WindowStack, List<Window>> stackWindows;
 		// Whether a hole is at the left or the right edge (the readout and the column are looked at only then), and the
@@ -97,7 +101,16 @@ namespace PortMobile
 
 		private static void ReloadFromSettings()
 		{
-			on = Settings.Get("avoidCutout", false);
+			bool newOn = Settings.Get("avoidCutout", false);
+			int newMirror = Settings.Get("cutoutMirror", 0);
+			if (newOn != on || newMirror != lastMirror)
+			{
+				on = newOn;
+				lastMirror = newMirror;
+				lastAsked = null;
+				nextPoll = 0;
+				geometryRevision++; // Invalidate cached stick placement.
+			}
 		}
 
 		public static void Start(Harmony harmony)
@@ -141,12 +154,19 @@ namespace PortMobile
 		private static void Poll()
 		{
 			float scale = Prefs.UIScale > 0f ? Prefs.UIScale : 1f;
-			if (Time.frameCount < nextPoll && scale == scaleAtPoll)
+			int mirror = Settings.Get("cutoutMirror", 0), screenWidth = Screen.width;
+			float uiWidth = UI.screenWidth, uiHeight = UI.screenHeight;
+			if (Time.frameCount < nextPoll && scale == scaleAtPoll && mirror == lastMirror &&
+				screenWidth == lastScreenWidth && uiWidth == lastUiWidth && uiHeight == lastUiHeight)
 			{
 				return;
 			}
 			nextPoll = Time.frameCount + 60;
 			scaleAtPoll = scale;
+			lastMirror = mirror;
+			lastScreenWidth = screenWidth;
+			lastUiWidth = uiWidth;
+			lastUiHeight = uiHeight;
 			string raw;
 			try
 			{
@@ -164,7 +184,7 @@ namespace PortMobile
 				raw = "";
 				nextPoll = int.MaxValue;
 			}
-			string asked = raw + "@" + scale.ToString(CultureInfo.InvariantCulture);
+			string asked = raw + "@" + scale.ToString(CultureInfo.InvariantCulture) + "@" + mirror + "@" + screenWidth + "@" + uiWidth + "x" + uiHeight;
 			if (asked == lastAsked)
 			{
 				return;
@@ -176,7 +196,7 @@ namespace PortMobile
 				string[] edges = part.Split(',');
 				if (edges.Length == 4 && int.TryParse(edges[0], out int left) && int.TryParse(edges[1], out int top) && int.TryParse(edges[2], out int rightEdge) && int.TryParse(edges[3], out int bottom))
 				{
-					if (Settings.Get("cutoutMirror", 0) == 1)
+					if (mirror == 1)
 					{
 						// Test: the hole on the other side, as with the phone turned over (mobile.txt cutoutMirror=1).
 						int width = Screen.width;
@@ -187,6 +207,7 @@ namespace PortMobile
 			}
 			holeLeft = holes.Any(h => h.center.x < UI.screenWidth * 0.3f);
 			holeRight = holes.Any(h => h.center.x > UI.screenWidth * 0.7f);
+				geometryRevision++; // Invalidate cached stick placement.
 			Console.WriteLine("[mobile] cutout: " + (holes.Count == 0 ? "no hole" : string.Join(", ", holes.Select(h => "(" + h.xMin.ToString("0") + "," + h.yMin.ToString("0") + ")-(" + h.xMax.ToString("0") + "," + h.yMax.ToString("0") + ")")) + " in interface units of " + UI.screenWidth + "x" + UI.screenHeight));
 		}
 
@@ -410,6 +431,46 @@ namespace PortMobile
 				KeepClear(ref rect);
 			}
 			return rect;
+		}
+
+		/// <summary>固定半径的摇杆只平移。原来的窗口避让能放下时，沿用原位置。</summary>
+		public static Rect ClearOfFixed(Rect rect)
+		{
+			Rect moved = ClearOf(rect);
+			if (moved.width == rect.width && moved.height == rect.height && moved.x >= 0f && moved.y >= 0f &&
+				moved.xMax <= UI.screenWidth && moved.yMax <= UI.screenHeight && !OverHole(moved))
+			{
+				return moved;
+			}
+
+			float maxX = UI.screenWidth - rect.width, maxY = UI.screenHeight - rect.height;
+			rect.x = maxX < 0f ? maxX * 0.5f : Mathf.Clamp(rect.x, 0f, maxX);
+			rect.y = maxY < 0f ? maxY * 0.5f : Mathf.Clamp(rect.y, 0f, maxY);
+			if (maxX < 0f || maxY < 0f || !OverHole(rect)) return rect;
+
+			// 最近的可行位置在原坐标或孔洞边缘。组合两轴可避开多个孔，无解则保留屏内位置。
+			Rect best = rect;
+			float bestDistance = float.PositiveInfinity;
+			int count = 1 + 2 * holes.Count;
+			for (int i = 0; i < count; i++)
+			{
+				float x = i == 0 ? rect.x : (i % 2 == 1 ? holes[i / 2].xMax : holes[i / 2 - 1].xMin - rect.width);
+				if (x < 0f || x + rect.width > UI.screenWidth) continue;
+				for (int j = 0; j < count; j++)
+				{
+					float y = j == 0 ? rect.y : (j % 2 == 1 ? holes[j / 2].yMax : holes[j / 2 - 1].yMin - rect.height);
+					if (y < 0f || y + rect.height > UI.screenHeight) continue;
+					float dx = x - rect.x, dy = y - rect.y;
+					float distance = dx * dx + dy * dy;
+					Rect candidate = new Rect(x, y, rect.width, rect.height);
+					if (distance < bestDistance && !OverHole(candidate))
+					{
+						best = candidate;
+						bestDistance = distance;
+					}
+				}
+			}
+			return best;
 		}
 
 		/// <summary>Whether rect lies over a hole (with the margin around it).</summary>

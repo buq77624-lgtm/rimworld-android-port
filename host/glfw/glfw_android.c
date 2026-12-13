@@ -123,6 +123,7 @@ typedef struct Event
     int type;
     int a, b, c, d;
     double x, y;
+    void* ptr;
 } Event;
 
 #define QUEUE_CAP 4096
@@ -140,16 +141,40 @@ static TouchEvent g_touches[TOUCH_CAP];
 static int g_thead, g_ttail;
 static int g_touchManaged;
 
-static void record_touch(int type, int id, float x, float y)
+static void record_touch_locked(int type, int id, float x, float y, double now)
 {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    TouchEvent e = { type, id, x, y, ts.tv_sec + ts.tv_nsec / 1e9 };
-    pthread_mutex_lock(&g_lock);
+    if (type == 2 && g_thead != g_ttail)
+    {
+        int scanned = 0;
+        int idx = (g_ttail - 1 + TOUCH_CAP) % TOUCH_CAP;
+        for (;;)
+        {
+            if (g_touches[idx].type != 2) break;
+            if (g_touches[idx].id == id)
+            {
+                g_touches[idx].x = x;
+                g_touches[idx].y = y;
+                g_touches[idx].time = now;
+                return;
+            }
+            if (idx == g_thead || ++scanned >= 16) break;
+            idx = (idx - 1 + TOUCH_CAP) % TOUCH_CAP;
+        }
+    }
+    TouchEvent e = { type, id, x, y, now };
     int next = (g_ttail + 1) % TOUCH_CAP;
     if (next == g_thead) g_thead = (g_thead + 1) % TOUCH_CAP;
     g_touches[g_ttail] = e;
     g_ttail = next;
+}
+
+static void record_touch(int type, int id, float x, float y)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    double now = ts.tv_sec + ts.tv_nsec / 1e9;
+    pthread_mutex_lock(&g_lock);
+    record_touch_locked(type, id, x, y, now);
     pthread_mutex_unlock(&g_lock);
 }
 
@@ -208,6 +233,8 @@ static VkSurfaceKHR g_lastSurface;          // the last surface made here, and t
 static ANativeWindow* g_lastSurfaceWindow;
 static PFN_vkGetInstanceProcAddr g_vkGetInstanceProcAddr;
 
+typedef void (*GLFWandroidsurfacefun)(ANativeWindow*, int, int);
+
 static GLFWerrorfun cb_error;
 static GLFWmonitorfun cb_monitor;
 static GLFWjoystickfun cb_joystick;
@@ -228,6 +255,7 @@ static GLFWkeyfun cb_key;
 static GLFWcharfun cb_char;
 static GLFWcharmodsfun cb_charmods;
 static GLFWdropfun cb_drop;
+static GLFWandroidsurfacefun cb_surface;
 
 static void set_error(int code, const char* text)
 {
@@ -240,6 +268,17 @@ static void set_error(int code, const char* text)
 // ---- glue-thread side ----
 static void push_locked(const Event* e)
 {
+    if (e->type == EV_CURSOR && g_qhead != g_qtail)
+    {
+        int last = (g_qtail - 1 + QUEUE_CAP) % QUEUE_CAP;
+        if (g_queue[last].type == EV_CURSOR)
+        {
+            g_queue[last].x = e->x;
+            g_queue[last].y = e->y;
+            pthread_cond_broadcast(&g_cond);
+            return;
+        }
+    }
     int next = (g_qtail + 1) % QUEUE_CAP;
     if (next == g_qhead)
     {
@@ -253,7 +292,7 @@ static void push_locked(const Event* e)
 
 static void push(int type, int a, int b, int c, int d, double x, double y)
 {
-    Event e = { type, a, b, c, d, x, y };
+    Event e = { type, a, b, c, d, x, y, NULL };
     pthread_mutex_lock(&g_lock);
     push_locked(&e);
     pthread_mutex_unlock(&g_lock);
@@ -279,7 +318,7 @@ static void on_app_cmd(struct android_app* app, int32_t cmd)
             void (*changed)(void) = (void (*)(void))dlsym(g_vulkan, "port17_vulkan_window_changed");
             if (changed) changed();
         }
-        Event e = { EV_WINDOW_INIT, engine_width_locked(), engine_height_locked(), g_width, g_height, 0, 0 };
+        Event e = { EV_WINDOW_INIT, engine_width_locked(), engine_height_locked(), g_width, g_height, 0, 0, g_window };
         push_locked(&e);
         pthread_mutex_unlock(&g_lock);
         break;
@@ -289,7 +328,7 @@ static void on_app_cmd(struct android_app* app, int32_t cmd)
         pthread_mutex_lock(&g_lock);
         g_window = NULL;
         LOGI("glfw: window gone");
-        Event t = { EV_WINDOW_TERM, 0, 0, 0, 0, 0, 0 };
+        Event t = { EV_WINDOW_TERM, 0, 0, 0, 0, 0, 0, NULL };
         push_locked(&t);
         pthread_mutex_unlock(&g_lock);
         break;
@@ -306,7 +345,7 @@ static void on_app_cmd(struct android_app* app, int32_t cmd)
                 g_height = h;
                 update_scale_locked();
                 LOGI("glfw: window resized %dx%d", w, h);
-                Event r = { EV_RESIZE, engine_width_locked(), engine_height_locked(), w, h, 0, 0 };
+                Event r = { EV_RESIZE, engine_width_locked(), engine_height_locked(), w, h, 0, 0, NULL };
                 push_locked(&r);
             }
             pthread_mutex_unlock(&g_lock);
@@ -316,7 +355,7 @@ static void on_app_cmd(struct android_app* app, int32_t cmd)
     {
         pthread_mutex_lock(&g_lock);
         g_focused = 1;
-        Event f = { EV_FOCUS, 1, 0, 0, 0, 0, 0 };
+        Event f = { EV_FOCUS, 1, 0, 0, 0, 0, 0, NULL };
         push_locked(&f);
         pthread_mutex_unlock(&g_lock);
         break;
@@ -325,7 +364,7 @@ static void on_app_cmd(struct android_app* app, int32_t cmd)
     {
         pthread_mutex_lock(&g_lock);
         g_focused = 0;
-        Event l = { EV_FOCUS, 0, 0, 0, 0, 0, 0 };
+        Event l = { EV_FOCUS, 0, 0, 0, 0, 0, 0, NULL };
         push_locked(&l);
         pthread_mutex_unlock(&g_lock);
         break;
@@ -334,7 +373,7 @@ static void on_app_cmd(struct android_app* app, int32_t cmd)
     {
         pthread_mutex_lock(&g_lock);
         g_destroyed = 1;
-        Event d = { EV_CLOSE, 0, 0, 0, 0, 0, 0 };
+        Event d = { EV_CLOSE, 0, 0, 0, 0, 0, 0, NULL };
         push_locked(&d);
         pthread_mutex_unlock(&g_lock);
         break;
@@ -559,10 +598,28 @@ static int32_t on_input_event(struct android_app* app, AInputEvent* event)
     {
     case AMOTION_EVENT_ACTION_DOWN: record_touch(1, AMotionEvent_getPointerId(event, 0), TX(event, 0), TY(event, 0)); break;
     case AMOTION_EVENT_ACTION_POINTER_DOWN: if (index < count) record_touch(1, AMotionEvent_getPointerId(event, index), TX(event, index), TY(event, index)); break;
-    case AMOTION_EVENT_ACTION_MOVE: for (size_t i = 0; i < count; i++) record_touch(2, AMotionEvent_getPointerId(event, i), TX(event, i), TY(event, i)); break;
+    case AMOTION_EVENT_ACTION_MOVE:
+    {
+        struct timespec ts;
+        clock_gettime(CLOCK_MONOTONIC, &ts);
+        double now = ts.tv_sec + ts.tv_nsec / 1e9;
+        pthread_mutex_lock(&g_lock);
+        for (size_t i = 0; i < count; i++) record_touch_locked(2, AMotionEvent_getPointerId(event, i), TX(event, i), TY(event, i), now);
+        pthread_mutex_unlock(&g_lock);
+        break;
+    }
     case AMOTION_EVENT_ACTION_POINTER_UP: if (index < count) record_touch(3, AMotionEvent_getPointerId(event, index), TX(event, index), TY(event, index)); break;
     case AMOTION_EVENT_ACTION_UP: record_touch(3, AMotionEvent_getPointerId(event, 0), TX(event, 0), TY(event, 0)); break;
-    case AMOTION_EVENT_ACTION_CANCEL: for (size_t i = 0; i < count; i++) record_touch(4, AMotionEvent_getPointerId(event, i), TX(event, i), TY(event, i)); break;
+    case AMOTION_EVENT_ACTION_CANCEL:
+    {
+        struct timespec ts;
+        clock_gettime(CLOCK_MONOTONIC, &ts);
+        double now = ts.tv_sec + ts.tv_nsec / 1e9;
+        pthread_mutex_lock(&g_lock);
+        for (size_t i = 0; i < count; i++) record_touch_locked(4, AMotionEvent_getPointerId(event, i), TX(event, i), TY(event, i), now);
+        pthread_mutex_unlock(&g_lock);
+        break;
+    }
     default: break;
     }
     if (g_touchManaged) return 1;
@@ -800,7 +857,7 @@ static void request_render_size(int width, int height)
         if (told) told((uint32_t)rw, (uint32_t)rh);
     }
     LOGI("glfw: rendering at %dx%d for a window of %dx%d", engine_width_locked(), engine_height_locked(), g_width, g_height);
-    Event r = { EV_RESIZE, engine_width_locked(), engine_height_locked(), g_width, g_height, 0, 0 };
+    Event r = { EV_RESIZE, engine_width_locked(), engine_height_locked(), g_width, g_height, 0, 0, NULL };
     push_locked(&r);
     pthread_mutex_unlock(&g_lock);
 }
@@ -851,6 +908,18 @@ static int (*g_hintReport)(void*, int64_t);
 static int (*g_hintUpdateTarget)(void*, int64_t);
 static void (*g_hintClose)(void*);
 
+static void* android_lib(void)
+{
+    static void* lib;
+    static int attempted;
+    if (!attempted)
+    {
+        lib = dlopen("libandroid.so", RTLD_NOW);
+        attempted = 1;
+    }
+    return lib;
+}
+
 // Opens (target > 0) or closes (target <= 0) a session for the two threads. Returns 1 when a session is open.
 API int glfwAndroidPerfHint(int mainTid, int renderTid, int64_t targetNanos)
 {
@@ -862,7 +931,7 @@ API int glfwAndroidPerfHint(int mainTid, int renderTid, int64_t targetNanos)
         LOGI("glfw: performance hint session closed");
     }
     if (targetNanos <= 0) return 0;
-    void* lib = dlopen("libandroid.so", RTLD_NOW);
+    void* lib = android_lib();
     void* (*getManager)(void) = lib ? (void* (*)(void))dlsym(lib, "APerformanceHint_getManager") : NULL;
     void* (*createSession)(void*, const int32_t*, size_t, int64_t) = lib ? (void* (*)(void*, const int32_t*, size_t, int64_t))dlsym(lib, "APerformanceHint_createSession") : NULL;
     g_hintReport = lib ? (int (*)(void*, int64_t))dlsym(lib, "APerformanceHint_reportActualWorkDuration") : NULL;
@@ -887,7 +956,7 @@ API int glfwAndroidPerfHintConfig(int mainTid, int renderTid, int64_t targetNano
 {
     glfwAndroidPerfHint(0, 0, 0);
     if (targetNanos <= 0) return 0;
-    void* lib = dlopen("libandroid.so", RTLD_NOW);
+    void* lib = android_lib();
     if (!lib) return 0;
     void* (*getManager)(void) = (void* (*)(void))dlsym(lib, "APerformanceHint_getManager");
     void* (*create)(void) = (void* (*)(void))dlsym(lib, "ASessionCreationConfig_create");
@@ -935,9 +1004,17 @@ API void glfwAndroidPerfReport(int64_t actualNanos)
 // display may then run at a multiple of it, and the phone's game service hears of it. 0 takes the vote back.
 API int glfwAndroidSetFrameRate(float framesPerSecond)
 {
+    static int resolved;
+    static int32_t (*setFrameRate)(ANativeWindow*, float, int8_t);
+    if (!resolved)
+    {
+        void* lib = android_lib();
+        if (lib) setFrameRate = (int32_t (*)(ANativeWindow*, float, int8_t))dlsym(lib, "ANativeWindow_setFrameRate");
+        resolved = 1;
+    }
+    pthread_mutex_lock(&g_lock);
     ANativeWindow* window = g_window;
-    void* lib = dlopen("libandroid.so", RTLD_NOW);
-    int32_t (*setFrameRate)(ANativeWindow*, float, int8_t) = lib ? (int32_t (*)(ANativeWindow*, float, int8_t))dlsym(lib, "ANativeWindow_setFrameRate") : NULL;
+    pthread_mutex_unlock(&g_lock);
     if (!window || !setFrameRate) return 0;
     static float last = -1.0f;
     int32_t r = setFrameRate(window, framesPerSecond, 0);
@@ -958,29 +1035,48 @@ API float glfwAndroidDisplayRate(void)
         if ((*vm)->AttachCurrentThread(vm, &env, NULL) != JNI_OK) return 0.0f;
         attached = 1;
     }
+    static jmethodID mid_getWindowManager, mid_getDefaultDisplay, mid_getRefreshRate;
     float rate = 0.0f;
     jobject activity = g_app->activity->clazz;
-    jclass cls = (*env)->GetObjectClass(env, activity);
-    jmethodID getManager = (*env)->GetMethodID(env, cls, "getWindowManager", "()Landroid/view/WindowManager;");
-    jobject manager = getManager ? (*env)->CallObjectMethod(env, activity, getManager) : NULL;
+    if (!mid_getWindowManager)
+    {
+        jclass cls = (*env)->GetObjectClass(env, activity);
+        if (cls)
+        {
+            mid_getWindowManager = (*env)->GetMethodID(env, cls, "getWindowManager", "()Landroid/view/WindowManager;");
+            (*env)->DeleteLocalRef(env, cls);
+        }
+    }
+    jobject manager = mid_getWindowManager ? (*env)->CallObjectMethod(env, activity, mid_getWindowManager) : NULL;
     if (manager)
     {
-        jclass managerClass = (*env)->GetObjectClass(env, manager);
-        jmethodID getDisplay = (*env)->GetMethodID(env, managerClass, "getDefaultDisplay", "()Landroid/view/Display;");
-        jobject display = getDisplay ? (*env)->CallObjectMethod(env, manager, getDisplay) : NULL;
+        if (!mid_getDefaultDisplay)
+        {
+            jclass managerClass = (*env)->GetObjectClass(env, manager);
+            if (managerClass)
+            {
+                mid_getDefaultDisplay = (*env)->GetMethodID(env, managerClass, "getDefaultDisplay", "()Landroid/view/Display;");
+                (*env)->DeleteLocalRef(env, managerClass);
+            }
+        }
+        jobject display = mid_getDefaultDisplay ? (*env)->CallObjectMethod(env, manager, mid_getDefaultDisplay) : NULL;
         if (display)
         {
-            jclass displayClass = (*env)->GetObjectClass(env, display);
-            jmethodID getRate = (*env)->GetMethodID(env, displayClass, "getRefreshRate", "()F");
-            if (getRate) rate = (*env)->CallFloatMethod(env, display, getRate);
-            (*env)->DeleteLocalRef(env, displayClass);
+            if (!mid_getRefreshRate)
+            {
+                jclass displayClass = (*env)->GetObjectClass(env, display);
+                if (displayClass)
+                {
+                    mid_getRefreshRate = (*env)->GetMethodID(env, displayClass, "getRefreshRate", "()F");
+                    (*env)->DeleteLocalRef(env, displayClass);
+                }
+            }
+            if (mid_getRefreshRate) rate = (*env)->CallFloatMethod(env, display, mid_getRefreshRate);
             (*env)->DeleteLocalRef(env, display);
         }
-        (*env)->DeleteLocalRef(env, managerClass);
         (*env)->DeleteLocalRef(env, manager);
     }
     if ((*env)->ExceptionCheck(env)) { (*env)->ExceptionClear(env); rate = 0.0f; }
-    (*env)->DeleteLocalRef(env, cls);
     if (attached) (*vm)->DetachCurrentThread(vm);
     return rate;
 }
@@ -1068,6 +1164,8 @@ static void dispatch(const Event* e)
     switch (e->type)
     {
     case EV_WINDOW_INIT:
+        if (g_windowCreated && cb_surface) cb_surface((ANativeWindow*)e->ptr, e->a, e->b);
+        /* fall through */
     case EV_RESIZE:
         if (e->a != g_reportedWidth || e->b != g_reportedHeight || !g_sizeAnnounced)
         {
@@ -1092,6 +1190,7 @@ static void dispatch(const Event* e)
         g_sizeAnnounced = 0;
         if (g_windowCreated)
         {
+            if (cb_surface) cb_surface(NULL, 0, 0);
             if (cb_size) cb_size(w, 0, 0);
             if (cb_fbsize) cb_fbsize(w, 0, 0);
         }
@@ -1144,19 +1243,20 @@ static void dispatch(const Event* e)
 
 static void drain(void)
 {
+    Event batch[64];
     for (;;)
     {
-        Event e;
+        int n = 0;
         pthread_mutex_lock(&g_lock);
-        if (g_qhead == g_qtail)
+        while (n < 64 && g_qhead != g_qtail)
         {
-            pthread_mutex_unlock(&g_lock);
-            return;
+            batch[n++] = g_queue[g_qhead];
+            g_qhead = (g_qhead + 1) % QUEUE_CAP;
         }
-        e = g_queue[g_qhead];
-        g_qhead = (g_qhead + 1) % QUEUE_CAP;
         pthread_mutex_unlock(&g_lock);
-        dispatch(&e);
+        if (n == 0) return;
+        for (int i = 0; i < n; i++) dispatch(&batch[i]);
+        if (n < 64) return;
     }
 }
 
@@ -1340,6 +1440,19 @@ SETCB(glfwSetKeyCallback, GLFWkeyfun, cb_key)
 SETCB(glfwSetCharCallback, GLFWcharfun, cb_char)
 SETCB(glfwSetCharModsCallback, GLFWcharmodsfun, cb_charmods)
 SETCB(glfwSetDropCallback, GLFWdropfun, cb_drop)
+
+API ANativeWindow* glfwAndroidGetNativeWindow(void)
+{
+    pthread_mutex_lock(&g_lock);
+    ANativeWindow* w = g_window;
+    pthread_mutex_unlock(&g_lock);
+    return w;
+}
+
+API void glfwAndroidSetSurfaceCallback(GLFWandroidsurfacefun f)
+{
+    cb_surface = f;
+}
 
 // Events
 API void glfwPollEvents(void) { drain(); }

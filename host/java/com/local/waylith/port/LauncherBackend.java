@@ -96,6 +96,7 @@ final class LauncherBackend
         long patchCacheBytes;
         long vkPipelineBytes;
         String lastBootSeconds;
+        boolean detailsLoaded;
     }
 
     static final class DuplicateCopy
@@ -1712,7 +1713,9 @@ final class LauncherBackend
         }
         StringBuilder sb = new StringBuilder();
         for (String l : out) sb.append(l).append('\n');
-        writeUtf8Atomic(f, sb.toString());
+        String updated = sb.toString();
+        if (raw.equals(updated)) return;
+        writeUtf8Atomic(f, updated);
     }
 
     static String getKv(File f, String key, String defVal)
@@ -1805,7 +1808,13 @@ final class LauncherBackend
 
     // ---- Dashboard Stats ----
 
-    static DashboardStats collectStats(Context c)
+    static boolean gameIsReady(Context c)
+    {
+        File dir = gameDir(c);
+        return new File(dir, "Version.txt").isFile() && new File(dir, "Assembly-CSharp.dll").isFile();
+    }
+
+    static DashboardStats collectStartupStats(Context c)
     {
         DashboardStats s = new DashboardStats();
         File verFile = new File(gameDir(c), "Version.txt");
@@ -1815,8 +1824,27 @@ final class LauncherBackend
         String setup = readUtf8(new File(gameDir(c), "port-setup.txt")).trim();
         int snl = setup.indexOf('\n');
         s.rulesHash = snl > 0 ? setup.substring(0, snl).trim() : (setup.isEmpty() ? "-" : setup);
-        s.gameReady = verFile.isFile() && new File(gameDir(c), "Assembly-CSharp.dll").isFile();
+        s.gameReady = gameIsReady(c);
 
+        readProcMemInfo(s);
+        if (s.totalRamMb <= 0)
+        {
+            ActivityManager am = (ActivityManager) c.getSystemService(Context.ACTIVITY_SERVICE);
+            if (am != null)
+            {
+                ActivityManager.MemoryInfo mi = new ActivityManager.MemoryInfo();
+                am.getMemoryInfo(mi);
+                s.availRamMb = mi.availMem >> 20;
+                s.totalRamMb = mi.totalMem >> 20;
+            }
+        }
+        s.gameProcessRunning = isGameProcessRunning(c);
+        return s;
+    }
+
+    static DashboardStats collectStats(Context c)
+    {
+        DashboardStats s = collectStartupStats(c);
         s.activeModCount = readActiveModIds(modsConfigFile(c)).size();
         File[] modFolders = modsDir(c).listFiles();
         int mCount = 0;
@@ -1842,19 +1870,6 @@ final class LauncherBackend
             }
         }
 
-        // Read true Linux MemAvailable & MemTotal from /proc/meminfo (avoids Android's conservative availMem undercount)
-        readProcMemInfo(s);
-        if (s.totalRamMb <= 0)
-        {
-            ActivityManager am = (ActivityManager) c.getSystemService(Context.ACTIVITY_SERVICE);
-            if (am != null)
-            {
-                ActivityManager.MemoryInfo mi = new ActivityManager.MemoryInfo();
-                am.getMemoryInfo(mi);
-                s.availRamMb = mi.availMem >> 20;
-                s.totalRamMb = mi.totalMem >> 20;
-            }
-        }
         // Own isolated launcher process memory (typically ~20-35 MB)
         try
         {
@@ -1866,8 +1881,6 @@ final class LauncherBackend
         {
             s.launcherPssMb = 0L;
         }
-        // Check if the main RimWorld game process is currently alive in background
-        s.gameProcessRunning = isGameProcessRunning(c);
         try
         {
             StatFs sf = new StatFs(extDir(c).getAbsolutePath());
@@ -1886,6 +1899,7 @@ final class LauncherBackend
         File vkLegacy = new File(gameDir(c), "vk_pipeline_cache.bin");
         s.vkPipelineBytes = (vk.isFile() ? vk.length() : 0L) + (vkLegacy.isFile() ? vkLegacy.length() : 0L);
         s.lastBootSeconds = readLastBootSeconds(c);
+        s.detailsLoaded = true;
         return s;
     }
 
@@ -6374,7 +6388,12 @@ final class LauncherBackend
 
     static String readShortGameVersion(File verFile)
     {
-        String raw = readUtf8(verFile).trim();
+        return readShortGameVersion(readUtf8(verFile));
+    }
+
+    private static String readShortGameVersion(String text)
+    {
+        String raw = text != null ? text.trim() : "";
         int nl = raw.indexOf('\n');
         if (nl > 0) raw = raw.substring(0, nl).trim();
         int sp = raw.indexOf(' ');
@@ -6425,7 +6444,8 @@ final class LauncherBackend
             String liveFull = readUtf8(verFile).trim();
             int nl = liveFull.indexOf('\n');
             if (nl > 0) liveFull = liveFull.substring(0, nl).trim();
-            String liveShort = readShortGameVersion(verFile);
+            // liveFull already contains the trimmed first line read above; reuse it instead of reading Version.txt again.
+            String liveShort = readShortGameVersion(liveFull);
             if (liveShort.isEmpty()) liveShort = "1.7";
             String liveDlcs = detectDlcsInDataDir(new File(g, "Data"));
 

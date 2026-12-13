@@ -16,6 +16,8 @@ namespace PortMobile
 		public static event Action Changed;
 		private static readonly string FilePath = System.IO.Path.Combine(AppContext.BaseDirectory, "mobile.txt");
 		private static readonly Dictionary<string, string> values = new Dictionary<string, string>();
+		private static readonly Dictionary<string, string> pendingWrites = new Dictionary<string, string>();
+		private static long flushDueTicks;
 		private static DateTime lastWriteUtc = DateTime.MinValue;
 		private static long lastFileSize = -1;
 		private static string lastRawContent;
@@ -24,6 +26,13 @@ namespace PortMobile
 		static Settings()
 		{
 			Load();
+			try
+			{
+				AppDomain.CurrentDomain.ProcessExit += (_, _) => Flush(true);
+			}
+			catch (Exception)
+			{
+			}
 		}
 
 		private static void ParseLines(string raw)
@@ -70,6 +79,10 @@ namespace PortMobile
 		{
 			try
 			{
+				if (pendingWrites.Count > 0)
+				{
+					Flush(true);
+				}
 				if (!File.Exists(FilePath))
 				{
 					if (values.Count > 0 || lastRawContent != null)
@@ -158,38 +171,66 @@ namespace PortMobile
 			return values.TryGetValue(key, out string v) && int.TryParse(v, out int n) ? n : fallback;
 		}
 
-		/// <summary>A setting chosen in the game: kept, and written to mobile.txt (its line replaced or added; the rest of the file stays).</summary>
+		/// <summary>A setting chosen in the game: kept immediately in memory and batched to mobile.txt after a short debounce.</summary>
 		public static void Set(string key, string value)
 		{
+			if (values.TryGetValue(key, out string existing) && existing == value && !pendingWrites.ContainsKey(key) && lastRawContent != null)
+			{
+				return;
+			}
 			values[key] = value;
+			pendingWrites[key] = value;
+			flushDueTicks = System.Diagnostics.Stopwatch.GetTimestamp() + (System.Diagnostics.Stopwatch.Frequency / 4);
+		}
+
+		/// <summary>Writes any pending settings to mobile.txt once the debounce expires (or immediately when force is true).</summary>
+		public static void Flush(bool force = false)
+		{
+			if (pendingWrites.Count == 0)
+			{
+				return;
+			}
+			if (!force && System.Diagnostics.Stopwatch.GetTimestamp() < flushDueTicks)
+			{
+				return;
+			}
 			try
 			{
 				var lines = new List<string>(File.Exists(FilePath) ? File.ReadAllLines(FilePath) : new string[0]);
-				int at = lines.FindIndex(l => !l.StartsWith("#") && l.IndexOf('=') > 0 && l.Substring(0, l.IndexOf('=')).Trim() == key);
-				if (at >= 0)
+				foreach (KeyValuePair<string, string> entry in pendingWrites)
 				{
-					lines[at] = key + "=" + value;
-				}
-				else
-				{
-					lines.Add(key + "=" + value);
+					string key = entry.Key;
+					string val = entry.Value;
+					int at = lines.FindIndex(l => !l.StartsWith("#") && l.IndexOf('=') > 0 && l.Substring(0, l.IndexOf('=')).Trim() == key);
+					if (at >= 0)
+					{
+						lines[at] = key + "=" + val;
+					}
+					else
+					{
+						lines.Add(key + "=" + val);
+					}
 				}
 				string content = lines.Count > 0 ? (string.Join("\n", lines) + "\n") : "";
-				string tmpPath = FilePath + ".tmp";
-				try
+				if (content != lastRawContent || !File.Exists(FilePath))
 				{
-					File.WriteAllText(tmpPath, content);
-					File.Move(tmpPath, FilePath, true);
+					string tmpPath = FilePath + ".tmp";
+					try
+					{
+						File.WriteAllText(tmpPath, content);
+						File.Move(tmpPath, FilePath, true);
+					}
+					catch (Exception)
+					{
+						try { if (File.Exists(tmpPath)) File.Delete(tmpPath); } catch (Exception) { }
+						File.WriteAllText(FilePath, content);
+					}
+					var fi = new FileInfo(FilePath);
+					lastRawContent = content;
+					lastFileSize = fi.Exists ? fi.Length : -1;
+					lastWriteUtc = fi.Exists ? fi.LastWriteTimeUtc : DateTime.MinValue;
 				}
-				catch (Exception)
-				{
-					try { if (File.Exists(tmpPath)) File.Delete(tmpPath); } catch (Exception) { }
-					File.WriteAllText(FilePath, content);
-				}
-				var fi = new FileInfo(FilePath);
-				lastRawContent = content;
-				lastFileSize = fi.Exists ? fi.Length : -1;
-				lastWriteUtc = fi.Exists ? fi.LastWriteTimeUtc : DateTime.MinValue;
+				pendingWrites.Clear();
 			}
 			catch (Exception e)
 			{

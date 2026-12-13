@@ -30,6 +30,8 @@ namespace PortMobile
 			InlineGuard.Start(harmony);
 			harmony.Patch(AccessTools.Method(typeof(Verse.UIRoot), "UIRootOnGUI"), postfix: new HarmonyMethod(typeof(Entry), nameof(AfterUIRootOnGUI)));
 			Console.WriteLine("[mobile] patched UIRoot.UIRootOnGUI");
+			// How long entering a game and loading a save take, for the log.
+			LoadTiming.Start(harmony);
 			// First of the rest: what goes wrong while the others start is in the record too.
 			Recorder.Start(harmony);
 			try
@@ -42,6 +44,7 @@ namespace PortMobile
 				Console.WriteLine("[mobile] engine types not checked: " + e.Message);
 			}
 			Touch.Start();
+			Sticks.InstallOverlay(harmony);
 			ModImport.Start(harmony);
 			ModSort.Start(harmony);
 			BundleDiag.Start();
@@ -104,6 +107,8 @@ namespace PortMobile
 		}
 
 		private static bool menuTimed;
+		private static double menuAt;
+		private static bool playingLogged;
 
 		/// <summary>
 		/// Seconds since the startup hook ran. (The kernel's start time of the process is no use: Android hands an app a
@@ -417,11 +422,11 @@ namespace PortMobile
 			HudEditor.OnGui();
 			TypingBar.OnGui();
 			Counters.OnGui();
-			TouchPad.OnGui();
 			if (!menuTimed && Verse.Current.ProgramState == Verse.ProgramState.Entry && !Verse.LongEventHandler.AnyEventNowOrWaiting)
 			{
 				// Once: how long the start took, for comparing builds and settings.
 				menuTimed = true;
+				menuAt = SecondsSinceProcessStart();
 				Console.WriteLine("[mobile] main menu " + SecondsSinceProcessStart().ToString("F1", System.Globalization.CultureInfo.InvariantCulture) + " s after the runtime started");
 				ConflictTag.SelfTest();
 				PortHooks.Watch.MainMenu();
@@ -460,8 +465,16 @@ namespace PortMobile
 			{
 				ClipboardTest(false);
 			}
+			if (!playingLogged && Verse.Current.ProgramState == Verse.ProgramState.Playing && !Verse.LongEventHandler.AnyEventNowOrWaiting)
+			{
+				playingLogged = true;
+				double now = SecondsSinceProcessStart();
+				Console.WriteLine("[mobile] in a game " + now.ToString("F1", System.Globalization.CultureInfo.InvariantCulture) + " s after the runtime started"
+					+ (menuAt > 0 ? ", " + (now - menuAt).ToString("F1", System.Globalization.CultureInfo.InvariantCulture) + " s after the main menu" : ""));
+			}
 			MemTrim.OnFrame();
 			ColdTextures.OnFrame();
+			Settings.Flush(false);
 			if (frames == 1 || frames == 600)
 			{
 				Console.WriteLine("[mobile] UIRootOnGUI postfix ran (" + frames + ")");

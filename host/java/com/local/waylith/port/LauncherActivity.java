@@ -21,6 +21,7 @@ import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
+import android.provider.DocumentsContract;
 import android.text.Editable;
 import android.text.TextUtils;
 import android.text.TextWatcher;
@@ -92,6 +93,15 @@ public final class LauncherActivity extends Activity
     private static final int REQ_IMPORT_GAME_TREE = 4105;
     private static final int REQ_IMPORT_SAVES     = 4106;
     private static final int REQ_EXPORT_RML       = 4107;
+    private static final int REQ_LAUNCHER_FOLDER = 4108;
+
+    // 目录管理 → 启动器: the other copies of the launcher found by the last scan, and the folders to scan.
+    private static List<LauncherScan.Copy> lastLauncherScan = new ArrayList<LauncherScan.Copy>();
+    private static String launcherScanNote = "";
+    private static boolean launcherScanBusy = false;
+    private static boolean launcherInstallBusy = false;
+    private static boolean hasScannedLaunchers = false;
+    private static final String PREF_LAUNCHER_FOLDERS = "launcher_scan_folders";
 
     private List<String> pendingExportRmlIds;
     private String pendingExportRmlName;
@@ -105,6 +115,7 @@ public final class LauncherActivity extends Activity
     private static LauncherActivity liveActivity() { return activeInstanceRef.get(); }
 
     private final ExecutorService statsWorker = Executors.newSingleThreadExecutor();
+    private boolean statsInFlight, statsRefreshPending, launcherResumed;
 
     private LauncherUi.Palette pal;
     private int activeTab = TAB_HOME;
@@ -313,8 +324,7 @@ public final class LauncherActivity extends Activity
             boolean svcRunning = isProcessRunning(":workshop");
             if (LauncherBackend.checkAndConsumeModsDirtyFlag(LauncherActivity.this))
             {
-                stats = LauncherBackend.collectStats(LauncherActivity.this);
-                updateHeaderAndDockMeta();
+                refreshStatsAsync();
                 refreshModIndexAsync(true);
                 refreshLocalWorkshopDirsAsync();
             }
@@ -456,6 +466,7 @@ public final class LauncherActivity extends Activity
         @Override public void onTasksChanged()
         {
             if (isFinishing() || isDestroyed()) return;
+            if (statsRefreshPending && !LauncherTaskManager.hasExclusiveGameCoreTask()) refreshStatsAsync();
             updateHeaderTaskPill();
             updateHeaderAndDockMeta();
             refreshTaskCenterIfShowing(false);
@@ -530,7 +541,7 @@ public final class LauncherActivity extends Activity
             }
             catch (Throwable ignored) {}
         }
-        stats = LauncherBackend.collectStats(this);
+        stats = LauncherBackend.collectStartupStats(this);
         LauncherBackend.ensureInitialPerfProfileForDevice(this, stats.totalRamMb);
 
         if (getIntent() != null)
@@ -581,9 +592,10 @@ public final class LauncherActivity extends Activity
     protected void onResume()
     {
         super.onResume();
+        launcherResumed = true;
         activeInstanceRef = new WeakReference<LauncherActivity>(this);
         LauncherTaskManager.addListener(taskListener);
-        if (!LauncherTaskManager.hasExclusiveGameCoreTask()) refreshStatsAsync();
+        refreshStatsAsync();
         lastKnownAiBgRunning = AiTranslateService.running;
         if (AiTranslateService.latestScanResult != null && lastAiScan.isEmpty())
         {
@@ -617,6 +629,7 @@ public final class LauncherActivity extends Activity
     @Override
     protected void onPause()
     {
+        launcherResumed = false;
         LauncherTaskManager.removeListener(taskListener);
         stopTaskPillIndetAnim();
         uiHandler.removeCallbacks(taskCenterQueuedRunnable);
@@ -970,28 +983,51 @@ public final class LauncherActivity extends Activity
 
     private void refreshStatsAsync()
     {
+        if (isFinishing() || isDestroyed()) return;
+        if (statsInFlight || !launcherResumed || LauncherTaskManager.hasExclusiveGameCoreTask())
+        {
+            statsRefreshPending = true;
+            return;
+        }
+        statsInFlight = true;
+        statsRefreshPending = false;
+        final LauncherBackend.DashboardStats previous = stats;
         statsWorker.execute(new Runnable()
         {
             @Override public void run()
             {
-                final LauncherBackend.DashboardStats fresh = LauncherBackend.collectStats(LauncherActivity.this);
+                LauncherBackend.DashboardStats result = null;
+                try { result = LauncherBackend.collectStats(LauncherActivity.this); }
+                catch (RuntimeException e) { android.util.Log.w("RimeGua", "Launcher statistics unavailable", e); }
+                final LauncherBackend.DashboardStats fresh = result;
                 runOnUiThread(new Runnable()
                 {
                     @Override public void run()
                     {
+                        statsInFlight = false;
                         if (isFinishing() || isDestroyed()) return;
-                        stats = fresh;
-                        if (!modOrderDirty) draftActiveOrder = null;
-                        updateHeaderAndDockMeta();
-                        if (activeTab == TAB_MODS && !showModToolsDrawer && modsWorkspaceBuilt)
+                        if (!launcherResumed || LauncherTaskManager.hasExclusiveGameCoreTask())
                         {
-                            refreshModWorkspaceInPlace();
+                            statsRefreshPending = true;
+                            return;
                         }
-                        else if ((activeTab == TAB_HOME || activeTab == TAB_VER || activeTab == TAB_MODS)
-                            && !(getCurrentFocus() instanceof EditText))
+                        if (fresh != null && stats == previous && !statsRefreshPending)
                         {
-                            renderActiveTab();
+                            stats = fresh;
+                            if (!modOrderDirty) draftActiveOrder = null;
+                            updateHeaderAndDockMeta();
+                            if (activeTab == TAB_MODS && !showModToolsDrawer && modsWorkspaceBuilt)
+                            {
+                                refreshModWorkspaceInPlace();
+                            }
+                            else if ((activeTab == TAB_HOME || activeTab == TAB_VER || activeTab == TAB_MODS
+                                || (activeTab == TAB_FILES && "tex".equals(filesSubView)))
+                                && !(getCurrentFocus() instanceof EditText))
+                            {
+                                renderActiveTab();
+                            }
                         }
+                        if (statsRefreshPending) refreshStatsAsync();
                     }
                 });
             }
@@ -2460,7 +2496,7 @@ public final class LauncherActivity extends Activity
     private void launchGame()
     {
         if (LauncherTaskManager.hasExclusiveGameCoreTask()) { toast("游戏核心正在导入或切换中，请稍候"); return; }
-        if (!stats.gameReady)
+        if (!LauncherBackend.gameIsReady(this))
         {
             switchTab(TAB_VER);
             promptImportGameMode(false);
@@ -3321,16 +3357,18 @@ public final class LauncherActivity extends Activity
         LinearLayout rightBento = new LinearLayout(this);
         rightBento.setOrientation(LinearLayout.VERTICAL);
 
-        LinearLayout t1 = LauncherUi.bentoTile(this, pal, "模组", stats.activeModCount + " 个", "本地 " + stats.installedModCount + " 个", pal.label);
+        LinearLayout t1 = LauncherUi.bentoTile(this, pal, "模组", stats.detailsLoaded ? stats.activeModCount + " 个" : "统计中…",
+            stats.detailsLoaded ? "本地 " + stats.installedModCount + " 个" : "", pal.label);
         t1.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { switchTab(TAB_MODS); } });
         LauncherUi.attachPressMotion(t1);
 
-        LinearLayout t2 = LauncherUi.bentoTile(this, pal, "存档", stats.saveCount + " 份", LauncherBackend.formatBytes(stats.saveBytes), pal.label);
+        LinearLayout t2 = LauncherUi.bentoTile(this, pal, "存档", stats.detailsLoaded ? stats.saveCount + " 份" : "统计中…",
+            stats.detailsLoaded ? LauncherBackend.formatBytes(stats.saveBytes) : "", pal.label);
         t2.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { switchTab(TAB_VER); } });
         LauncherUi.attachPressMotion(t2);
 
         String memVal = String.format(Locale.US, "%.1f GB", stats.availRamMb / 1024.0);
-        String memSub = phone
+        String memSub = !stats.detailsLoaded ? String.format(Locale.US, "共 %.0f GB", stats.totalRamMb / 1024.0) : phone
             ? String.format(Locale.US, "共%.0fG · 启动器%dM", stats.totalRamMb / 1024.0, Math.max(15L, stats.launcherPssMb))
             : String.format(Locale.US, "共 %.0f GB · 启动器 %dM", stats.totalRamMb / 1024.0, Math.max(15L, stats.launcherPssMb));
         LinearLayout t3 = LauncherUi.bentoTile(this, pal, "可用内存", memVal, memSub, pal.green);
@@ -5549,6 +5587,8 @@ public final class LauncherActivity extends Activity
         }
 
         contentContainer.addView(twoColRow(verCol, 0.96f, saveCol, 1.04f, 14f));
+        contentContainer.addView(LauncherUi.vGap(this, 14));
+        contentContainer.addView(buildLauncherScanCard());
     }
 
     private void promptImportGameMode(final boolean asNewVersion)
@@ -9242,6 +9282,15 @@ public final class LauncherActivity extends Activity
     {
         super.onActivityResult(requestCode, resultCode, data);
         if (resultCode != RESULT_OK || data == null) return;
+
+        if (requestCode == REQ_LAUNCHER_FOLDER && data.getData() != null)
+        {
+            Uri folder = data.getData();
+            try { getContentResolver().takePersistableUriPermission(folder, Intent.FLAG_GRANT_READ_URI_PERMISSION); }
+            catch (Throwable ignored) { }
+            addLauncherFolder(folder.toString());
+            return;
+        }
 
         if (requestCode == REQ_IMPORT_GAME_ZIP && data.getData() != null) { startInLauncherGameImportTask(data.getData(), false, pendingImportAsNewVersion); return; }
         if (requestCode == REQ_IMPORT_GAME_TREE && data.getData() != null) { startInLauncherGameImportTask(data.getData(), true, pendingImportAsNewVersion); return; }
@@ -14675,6 +14724,321 @@ public final class LauncherActivity extends Activity
         }
 
         contentContainer.addView(twoColRow(leftCol, 0.68f, rightCol, 1.32f, 14f));
+    }
+
+    // ---- 目录管理 → 启动器: the other copies of the launcher, installed or lying in a folder ----
+
+    private List<String> launcherFolders()
+    {
+        String raw = getSharedPreferences(PREFS, MODE_PRIVATE).getString(PREF_LAUNCHER_FOLDERS, "");
+        List<String> folders = new ArrayList<String>();
+        if (raw == null || raw.isEmpty()) return folders;
+        for (String line : raw.split("\n"))
+        {
+            if (line != null && !line.trim().isEmpty()) folders.add(line.trim());
+        }
+        return folders;
+    }
+
+    private void saveLauncherFolders(List<String> folders)
+    {
+        StringBuilder raw = new StringBuilder();
+        for (String folder : folders)
+        {
+            if (raw.length() > 0) raw.append('\n');
+            raw.append(folder);
+        }
+        getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString(PREF_LAUNCHER_FOLDERS, raw.toString()).apply();
+    }
+
+    private static String folderLabel(String uri)
+    {
+        try
+        {
+            String id = DocumentsContract.getTreeDocumentId(Uri.parse(uri));
+            return id == null || id.isEmpty() ? uri : id.replace(':', '/');
+        }
+        catch (Throwable e)
+        {
+            return uri;
+        }
+    }
+
+    private void pickLauncherFolder()
+    {
+        try
+        {
+            Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+            intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+            startActivityForResult(intent, REQ_LAUNCHER_FOLDER);
+        }
+        catch (Throwable e)
+        {
+            toast("系统没有可用的文件夹选择器");
+        }
+    }
+
+    private void addLauncherFolder(String uri)
+    {
+        List<String> folders = launcherFolders();
+        if (folders.contains(uri))
+        {
+            toast("这个文件夹已经在列表里");
+            return;
+        }
+        folders.add(uri);
+        saveLauncherFolders(folders);
+        toast("已添加，正在扫描…");
+        startLauncherScanTask();
+    }
+
+    private void removeLauncherFolder(String uri)
+    {
+        List<String> folders = launcherFolders();
+        folders.remove(uri);
+        saveLauncherFolders(folders);
+        renderActiveTab();
+    }
+
+    private static boolean isSelfInstalledCopy(LauncherScan.Copy copy)
+    {
+        return copy != null && copy.self && !copy.isFile;
+    }
+
+    private void startLauncherScanTask()
+    {
+        if (launcherScanBusy)
+        {
+            toast("正在扫描…");
+            return;
+        }
+        launcherScanBusy = true;
+        final Context appCtx = getApplicationContext();
+        final List<String> folders = launcherFolders();
+        statsWorker.execute(new Runnable()
+        {
+            @Override public void run()
+            {
+                final List<LauncherScan.Copy> found = new ArrayList<LauncherScan.Copy>();
+                String note = "";
+                try
+                {
+                    found.addAll(LauncherScan.installed(appCtx, null));
+                    found.addAll(LauncherScan.inFolder(appCtx, LauncherBackend.extDir(appCtx), null, null));
+                    for (String folder : folders)
+                    {
+                        found.addAll(LauncherScan.inTree(appCtx, Uri.parse(folder), null, null));
+                    }
+                }
+                catch (Throwable e)
+                {
+                    note = "扫描出错：" + e.getMessage();
+                }
+                final List<LauncherScan.Copy> deduped = LauncherScan.deduplicateAndSort(found);
+                int otherCount = 0;
+                for (LauncherScan.Copy c : deduped)
+                {
+                    if (c != null && !isSelfInstalledCopy(c)) otherCount++;
+                }
+                final String finalNote = note;
+                final String doneMsg = otherCount == 0
+                    ? "扫描完成：未找到其它版本启动器"
+                    : ("扫描完成：找到 " + otherCount + " 个其它版本");
+                onBackgroundTaskResult(appCtx, TAB_VER, new Runnable()
+                {
+                    @Override public void run()
+                    {
+                        launcherScanBusy = false;
+                        hasScannedLaunchers = true;
+                        lastLauncherScan = deduped;
+                        launcherScanNote = finalNote;
+                    }
+                }, doneMsg);
+            }
+        });
+        renderActiveTab();
+    }
+
+    private void startLauncherCopy(LauncherScan.Copy copy)
+    {
+        try
+        {
+            startActivity(LauncherScan.launchIntent(this, copy.pkg));
+        }
+        catch (Throwable e)
+        {
+            toast("无法启动 " + copy.pkg + "：" + e.getMessage());
+        }
+    }
+
+    private void installLauncherCopy(final LauncherScan.Copy copy)
+    {
+        if (copy == null) return;
+        if (Build.VERSION.SDK_INT >= 26 && !getPackageManager().canRequestPackageInstalls())
+        {
+            toast("请先允许本启动器安装未知应用，授权后返回再点安装");
+            try
+            {
+                Intent perm = new Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    Uri.parse("package:" + getPackageName()));
+                startActivity(perm);
+            }
+            catch (Throwable ignored) { }
+            return;
+        }
+        if (launcherInstallBusy)
+        {
+            toast("正在准备安装包，请稍候…");
+            return;
+        }
+        launcherInstallBusy = true;
+        toast("正在准备安装包…");
+        final Context appCtx = getApplicationContext();
+        statsWorker.execute(new Runnable()
+        {
+            @Override public void run()
+            {
+                final Intent intent = LauncherScan.installIntent(appCtx, copy);
+                uiHandler.post(new Runnable()
+                {
+                    @Override public void run()
+                    {
+                        launcherInstallBusy = false;
+                        LauncherActivity act = liveActivity();
+                        if (act == null || act.isFinishing() || act.isDestroyed()) return;
+                        if (intent == null)
+                        {
+                            act.toast("无法读取这个安装包");
+                            return;
+                        }
+                        try
+                        {
+                            act.startActivity(intent);
+                        }
+                        catch (Throwable e)
+                        {
+                            act.toast("无法打开系统安装器：" + e.getMessage());
+                        }
+                    }
+                });
+            }
+        });
+    }
+
+    /** What a row says about itself at the end of its name: 本机 / 已安装 / 安装包. */
+    private static String launcherSuffix(LauncherScan.Copy copy)
+    {
+        if (!copy.isFile) return copy.self ? "本机" : "已安装";
+        if (copy.self) return "安装包 · 同包名";
+        return copy.installed ? "安装包 · 同名已装" : "安装包";
+    }
+
+    /** 版本与存档 → 其它启动器版本: the copies of the launcher this scan found, each with 启动 or 安装. */
+    private LinearLayout buildLauncherScanCard()
+    {
+        LinearLayout card = LauncherUi.groupCard(this, pal);
+
+        LinearLayout acts = LauncherUi.row(this);
+        acts.addView(LauncherUi.primaryButton(this, pal, launcherScanBusy ? "扫描中…" : "扫描", new View.OnClickListener()
+        {
+            @Override public void onClick(View v) { startLauncherScanTask(); }
+        }));
+        acts.addView(LauncherUi.hGap(this, 8));
+        acts.addView(LauncherUi.tintedButton(this, pal, "添加目录…", new View.OnClickListener()
+        {
+            @Override public void onClick(View v) { pickLauncherFolder(); }
+        }));
+        card.addView(cardHeader("03 // LAUNCHERS", "其它启动器版本", acts));
+        card.addView(LauncherUi.fullDivider(this, pal));
+
+        // This very app, told apart from the others at once: its own row with a gold tag, and it is never among them.
+        String meLabel = String.valueOf(getApplicationInfo().loadLabel(getPackageManager()));
+        String meVersion = appVersionName();
+        LinearLayout meTag = LauncherUi.row(this);
+        meTag.addView(LauncherUi.goldTag(this, pal, "本机"));
+        card.addView(LauncherUi.settingRow(this, pal,
+            meLabel + (meVersion == null || meVersion.isEmpty() ? "" : "  v" + meVersion),
+            getPackageName() + " · 正在用的这个", meTag));
+        card.addView(LauncherUi.fullDivider(this, pal));
+
+        LinearLayout pad = new LinearLayout(this);
+        pad.setOrientation(LinearLayout.VERTICAL);
+        pad.setPadding(LauncherUi.dp(this, 16), LauncherUi.dp(this, 10), LauncherUi.dp(this, 16), LauncherUi.dp(this, 6));
+        pad.addView(LauncherUi.text(this,
+            "扫描手机上其它版本的启动器：已安装的直接启动，目录里的安装包可以安装后再启动。「添加目录」可以把任意文件夹加进来。",
+            12.5f, pal.secondary, false));
+        card.addView(pad);
+
+        List<String> folders = launcherFolders();
+        if (!folders.isEmpty())
+        {
+            LinearLayout col = new LinearLayout(this);
+            col.setOrientation(LinearLayout.VERTICAL);
+            col.setPadding(LauncherUi.dp(this, 16), LauncherUi.dp(this, 4), LauncherUi.dp(this, 16), LauncherUi.dp(this, 6));
+            col.addView(LauncherUi.groupLabel(this, pal, "扫描的文件夹"));
+            for (int i = 0; i < folders.size(); i++)
+            {
+                final String folder = folders.get(i);
+                if (i > 0) col.addView(LauncherUi.insetDivider(this, pal));
+                LinearLayout actions = LauncherUi.row(this);
+                actions.addView(LauncherUi.destructiveButton(this, pal, "移除", new View.OnClickListener()
+                {
+                    @Override public void onClick(View v) { removeLauncherFolder(folder); }
+                }));
+                col.addView(LauncherUi.settingRow(this, pal, folderLabel(folder) + "  · 文件夹", folder, actions));
+            }
+            card.addView(col);
+            card.addView(LauncherUi.fullDivider(this, pal));
+        }
+
+        // The others: installed copies other than self, plus all APK packages (including same-pkg APKs to upgrade/downgrade).
+        List<LauncherScan.Copy> others = new ArrayList<LauncherScan.Copy>();
+        for (LauncherScan.Copy copy : lastLauncherScan)
+        {
+            if (copy != null && !isSelfInstalledCopy(copy)) others.add(copy);
+        }
+        if (others.isEmpty())
+        {
+            card.addView(LauncherUi.settingRow(this, pal,
+                launcherScanBusy ? "正在扫描…" : (!hasScannedLaunchers ? "还没有扫描过" : "没有找到其它版本"),
+                launcherScanBusy || !hasScannedLaunchers ? "点上面的「扫描」开始" : "可以「添加目录」把别的文件夹加进来", null));
+        }
+        for (int i = 0; i < others.size(); i++)
+        {
+            final LauncherScan.Copy copy = others.get(i);
+            if (i > 0) card.addView(LauncherUi.insetDivider(this, pal));
+            LinearLayout actions = LauncherUi.row(this);
+            if (copy.installed && !copy.self)
+            {
+                actions.addView(LauncherUi.primaryButton(this, pal, "启动", new View.OnClickListener()
+                {
+                    @Override public void onClick(View v) { startLauncherCopy(copy); }
+                }));
+            }
+            if (copy.isFile)
+            {
+                if (actions.getChildCount() > 0) actions.addView(LauncherUi.hGap(this, 6));
+                actions.addView(LauncherUi.tintedButton(this, pal, "安装", new View.OnClickListener()
+                {
+                    @Override public void onClick(View v) { installLauncherCopy(copy); }
+                }));
+            }
+            String title = copy.label
+                + (copy.versionName == null || copy.versionName.isEmpty() ? "" : "  v" + copy.versionName)
+                + "  · " + launcherSuffix(copy);
+            StringBuilder sub = new StringBuilder(copy.pkg);
+            if (copy.isFile) sub.append(" · ").append(LauncherBackend.formatBytes(copy.size));
+            if (copy.where != null && !copy.where.isEmpty()) sub.append(" · ").append(copy.where);
+            card.addView(LauncherUi.settingRow(this, pal, title, sub.toString(), actions));
+        }
+        if (launcherScanNote != null && !launcherScanNote.isEmpty())
+        {
+            LinearLayout note = new LinearLayout(this);
+            note.setPadding(LauncherUi.dp(this, 16), LauncherUi.dp(this, 8), LauncherUi.dp(this, 16), LauncherUi.dp(this, 12));
+            note.addView(LauncherUi.text(this, launcherScanNote, 12f, pal.orange, false));
+            card.addView(note);
+        }
+        return card;
     }
 
     private void populateFileBrowserView(LinearLayout rightCol, final File extRoot, SimpleDateFormat sdf)

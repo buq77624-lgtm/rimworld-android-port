@@ -37,7 +37,11 @@ namespace PortMobile
 		private static readonly Stopwatch clock = Stopwatch.StartNew();
 		private static double windowStart;
 		private static int frames;
+		private static TickManager windowTickManager;
 		private static int ticksAtStart = -1;
+		private static bool tickTimingInstalled;
+		private static int tickUpdateCalls;
+		private static long tickUpdateTotal, tickUpdateMax;
 		private static double lastFrameAt, longestFrame;
 		private static readonly List<float> frameTimes = new List<float>(4096);
 		private static int mainTid, renderTid;
@@ -86,6 +90,7 @@ namespace PortMobile
 				}
 				harmony.Patch(AccessTools.Method(typeof(Root), nameof(Root.Update)), postfix: new HarmonyMethod(typeof(Perf), nameof(AfterUpdate)));
 				harmony.Patch(AccessTools.Method(typeof(Game), nameof(Game.FinalizeInit)), postfix: new HarmonyMethod(typeof(Perf), nameof(AfterGameInit)));
+				InstallTickTiming(harmony);
 				active = true;
 				Console.WriteLine("[mobile] perf: measuring every " + interval + " s" + (loadName != null ? ", loading '" + loadName + "'" : "") + (speed >= 0 ? ", speed " + speed : "") + (cameraSize > 0 ? ", camera " + cameraSize : ""));
 				if (loadName != null)
@@ -106,8 +111,51 @@ namespace PortMobile
 			}
 		}
 
+		private static void InstallTickTiming(Harmony harmony)
+		{
+			try
+			{
+				var update = AccessTools.Method(typeof(TickManager), nameof(TickManager.TickManagerUpdate), Type.EmptyTypes);
+				if (update == null)
+				{
+					Console.WriteLine("[mobile] perf: TickManagerUpdate timing unavailable (method not found)");
+					return;
+				}
+				harmony.Patch(update, prefix: new HarmonyMethod(typeof(Perf), nameof(BeforeTickUpdate)),
+					postfix: new HarmonyMethod(typeof(Perf), nameof(AfterTickUpdate)));
+				tickTimingInstalled = true;
+			}
+			catch (Exception e)
+			{
+				Console.WriteLine("[mobile] perf: TickManagerUpdate timing not installed: " + e.Message);
+			}
+		}
+
+		// __state belongs to this invocation. Only count updates for the manager that opened the window.
+		private static void BeforeTickUpdate(TickManager __instance, out long? __state)
+		{
+			__state = ReferenceEquals(__instance, windowTickManager) ? Stopwatch.GetTimestamp() : (long?)null;
+		}
+
+		private static void AfterTickUpdate(TickManager __instance, long? __state, bool __runOriginal)
+		{
+			if (!__runOriginal || !__state.HasValue || !ReferenceEquals(__instance, windowTickManager))
+			{
+				return;
+			}
+			long elapsed = Stopwatch.GetTimestamp() - __state.Value;
+			tickUpdateCalls++;
+			tickUpdateTotal += elapsed;
+			if (elapsed > tickUpdateMax)
+			{
+				tickUpdateMax = elapsed;
+			}
+		}
+
 		public static void AfterGameInit()
 		{
+			// A window spanning game initialization must not report a tick delta or timings.
+			windowTickManager = null;
 			sceneApplied = false;
 			sceneReadyAt = -1;
 			LongEventHandler.ExecuteWhenFinished(delegate { sceneReadyAt = clock.Elapsed.TotalSeconds + 3.0; });
@@ -193,7 +241,10 @@ namespace PortMobile
 			frames = 0;
 			longestFrame = 0;
 			frameTimes.Clear();
-			ticksAtStart = Current.ProgramState == ProgramState.Playing && Find.TickManager != null ? Find.TickManager.TicksGame : -1;
+			windowTickManager = Current.ProgramState == ProgramState.Playing ? Find.TickManager : null;
+			ticksAtStart = windowTickManager != null ? windowTickManager.TicksGame : -1;
+			tickUpdateCalls = 0;
+			tickUpdateTotal = tickUpdateMax = 0;
 			if (renderTid == 0)
 			{
 				renderTid = FindThread("RenderThread");
@@ -213,13 +264,26 @@ namespace PortMobile
 			double seconds = now - windowStart;
 			int ticks = -1;
 			string speedText = "menu";
-			if (Current.ProgramState == ProgramState.Playing && Find.TickManager != null)
+			TickManager currentTickManager = Current.ProgramState == ProgramState.Playing ? Find.TickManager : null;
+			if (currentTickManager != null)
 			{
-				if (ticksAtStart >= 0)
+				if (ReferenceEquals(currentTickManager, windowTickManager) && ticksAtStart >= 0)
 				{
-					ticks = Find.TickManager.TicksGame - ticksAtStart;
+					ticks = currentTickManager.TicksGame - ticksAtStart;
 				}
-				speedText = Find.TickManager.Paused ? "paused" : Find.TickManager.CurTimeSpeed.ToString();
+				speedText = currentTickManager.Paused ? "paused" : currentTickManager.CurTimeSpeed.ToString();
+			}
+			string tickTiming = "";
+			if (tickTimingInstalled)
+			{
+				tickTiming = "; TickManagerUpdate -";
+				if (ticks >= 0 && tickUpdateCalls > 0)
+				{
+					double msPerTimestamp = 1000.0 / Stopwatch.Frequency;
+					double totalMs = tickUpdateTotal * msPerTimestamp;
+					tickTiming = string.Format(CultureInfo.InvariantCulture, "; TickManagerUpdate {0} calls, wall {1:F2} ms ({2:F1}% of window), avg {3:F2} ms, max {4:F2} ms",
+						tickUpdateCalls, totalMs, totalMs / (seconds * 10.0), totalMs / tickUpdateCalls, tickUpdateMax * msPerTimestamp);
+				}
 			}
 			frameTimes.Sort();
 			float median = frameTimes.Count > 0 ? frameTimes[frameTimes.Count / 2] : 0f;
@@ -234,7 +298,7 @@ namespace PortMobile
 				median * 1000f, high * 1000f, longestFrame * 1000.0,
 				mainCpu / seconds, mainCore, Clock(mainCore), renderCpu / seconds, renderCore, Clock(renderCore), processCpu / seconds,
 				GC.CollectionCount(0) - gen0AtStart, GC.CollectionCount(1) - gen1AtStart, GC.CollectionCount(2) - gen2AtStart,
-				(GC.GetTotalPauseDuration() - pauseAtStart).TotalMilliseconds, FrameRate.Describe() + " " + FrameRate.DescribeWait() + " " + Sched.Describe() + "; scene " + sceneCount + " for " + (sceneCount > 0 ? now - sceneSetAt : 0).ToString("F1", CultureInfo.InvariantCulture) + " s",
+				(GC.GetTotalPauseDuration() - pauseAtStart).TotalMilliseconds, FrameRate.Describe() + " " + FrameRate.DescribeWait() + " " + Sched.Describe() + "; scene " + sceneCount + " for " + (sceneCount > 0 ? now - sceneSetAt : 0).ToString("F1", CultureInfo.InvariantCulture) + " s" + tickTiming,
 				(GC.GetTotalAllocatedBytes(false) - allocatedAtStart) / 1048576.0 / seconds, LastGen0Before() / 1048576.0, GC.GetGCMemoryInfo(GCKind.Ephemeral).PromotedBytes / 1048576.0));
 		}
 

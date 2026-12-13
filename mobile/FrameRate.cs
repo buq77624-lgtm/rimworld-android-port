@@ -87,6 +87,8 @@ namespace PortMobile
 		private static int limit = Clamp(Settings.Get("frameRate", 60));
 		private static int schedule = Mathf.Clamp(Settings.Get("schedule", Default), Default, Ticks);
 		private static int told = -1, toldCountdown;
+		private static bool countCapPatched, timeCapPatched;
+		private static string externalTimeCapOwner, tickTranspilerOwners;
 
 		// The part of the last frame that was neither ticking nor idle (drawing, interface), smoothed. The frame's work
 		// ends with the interface's repaint; what follows until the next frame's ticks is the wait for the frame rate
@@ -141,6 +143,8 @@ namespace PortMobile
 			{
 				MethodInfo update = AccessTools.Method(typeof(TickManager), nameof(TickManager.TickManagerUpdate));
 				harmony.Patch(update, prefix: new HarmonyMethod(typeof(FrameRate), nameof(BeforeTicks)), postfix: new HarmonyMethod(typeof(FrameRate), nameof(AfterTicks)), transpiler: new HarmonyMethod(typeof(FrameRate), nameof(ScaleTickCaps)));
+				tickTranspilerOwners = CollectExternalTranspilerOwners(update);
+				ReportTickCapStatus();
 				harmony.Patch(AccessTools.Method(typeof(Root), nameof(Root.Update)), postfix: new HarmonyMethod(typeof(FrameRate), nameof(EveryFrame)));
 				harmony.Patch(AccessTools.Method(typeof(Root), "OnGUI"), postfix: new HarmonyMethod(typeof(FrameRate), nameof(AfterGui)));
 				harmony.Patch(AccessTools.Method(typeof(Dialog_Options), "DoVideoOptions"), postfix: new HarmonyMethod(typeof(FrameRate), nameof(Options)));
@@ -255,7 +259,16 @@ namespace PortMobile
 
 		public static string Describe()
 		{
-			return "frames=" + limit + " schedule=" + schedule;
+			string s = "frames=" + limit + " schedule=" + schedule;
+			if (!countCapPatched)
+			{
+				s += " countCap=unpatched";
+			}
+			if (!timeCapPatched)
+			{
+				s += " timeCap=" + (string.IsNullOrEmpty(externalTimeCapOwner) ? "unpatched" : "mod:" + ShortOwner(externalTimeCapOwner));
+			}
+			return s;
 		}
 
 		private static void ReloadFromSettings()
@@ -325,35 +338,123 @@ namespace PortMobile
 		/// </summary>
 		public static IEnumerable<CodeInstruction> ScaleTickCaps(IEnumerable<CodeInstruction> instructions)
 		{
+			var list = new List<CodeInstruction>(instructions);
 			bool count = false, time = false;
-			foreach (CodeInstruction instruction in instructions)
+			MethodInfo timeGetter = AccessTools.PropertyGetter(typeof(FrameRate), nameof(TimeCapMs));
+			MethodInfo countGetter = AccessTools.PropertyGetter(typeof(FrameRate), nameof(TicksPerFrame));
+			for (int i = 0; i < list.Count; i++)
 			{
+				CodeInstruction instruction = list[i];
 				if (instruction.opcode == OpCodes.Ldc_R4 && instruction.operand is float value && (!count && value == 2f || !time && value > 45.4f && value < 45.5f))
 				{
 					MethodInfo getter;
 					if (value == 2f)
 					{
 						count = true;
-						getter = AccessTools.PropertyGetter(typeof(FrameRate), nameof(TicksPerFrame));
+						getter = countGetter;
 					}
 					else
 					{
 						time = true;
-						getter = AccessTools.PropertyGetter(typeof(FrameRate), nameof(TimeCapMs));
+						getter = timeGetter;
 					}
 					var call = new CodeInstruction(OpCodes.Call, getter);
 					call.labels.AddRange(instruction.labels);
-					yield return call;
-				}
-				else
-				{
-					yield return instruction;
+					call.blocks.AddRange(instruction.blocks);
+					list[i] = call;
 				}
 			}
-			if (!count || !time)
+			countCapPatched = count;
+			timeCapPatched = time;
+			externalTimeCapOwner = !time ? DetectExternalTimeCapOwner(list, timeGetter) : null;
+			return list;
+		}
+
+		private static string DetectExternalTimeCapOwner(List<CodeInstruction> list, MethodInfo ownGetter)
+		{
+			for (int i = 0; i < list.Count; i++)
 			{
-				Console.WriteLine("[mobile] frame rate: the tick loop looks different from what was expected (count cap " + (count ? "found" : "not found") + ", time cap " + (time ? "found" : "not found") + "); the performance setting may not work");
+				if ((list[i].opcode == OpCodes.Call || list[i].opcode == OpCodes.Callvirt)
+					&& list[i].operand is MethodInfo mi
+					&& (mi.Name == "get_ElapsedMilliseconds" || mi.Name == "get_TotalMilliseconds"))
+				{
+					int end = Math.Min(list.Count, i + 10);
+					for (int j = i + 1; j < end; j++)
+					{
+						OpCode op = list[j].opcode;
+						if (op == OpCodes.Ldsfld && list[j].operand is FieldInfo fi && fi.FieldType == typeof(float))
+						{
+							return (fi.DeclaringType?.FullName ?? "?") + "." + fi.Name;
+						}
+						if ((op == OpCodes.Call || op == OpCodes.Callvirt)
+							&& list[j].operand is MethodInfo capMethod
+							&& capMethod != ownGetter
+							&& capMethod.ReturnType == typeof(float))
+						{
+							return (capMethod.DeclaringType?.FullName ?? "?") + "." + capMethod.Name;
+						}
+						if (op == OpCodes.Bgt || op == OpCodes.Bgt_S || op == OpCodes.Bgt_Un || op == OpCodes.Bgt_Un_S
+							|| op == OpCodes.Ble || op == OpCodes.Ble_S || op == OpCodes.Cgt || op == OpCodes.Clt)
+						{
+							break;
+						}
+					}
+				}
 			}
+			return null;
+		}
+
+		private static string CollectExternalTranspilerOwners(MethodInfo update)
+		{
+			try
+			{
+				Patches info = Harmony.GetPatchInfo(update);
+				if (info?.Transpilers == null || info.Transpilers.Count == 0)
+				{
+					return "";
+				}
+				var owners = new List<string>();
+				foreach (Patch p in info.Transpilers)
+				{
+					if (!string.IsNullOrEmpty(p.owner) && p.owner != "port17.mobile" && !owners.Contains(p.owner))
+					{
+						owners.Add(p.owner);
+					}
+				}
+				return string.Join(", ", owners);
+			}
+			catch (Exception)
+			{
+				return "";
+			}
+		}
+
+		private static void ReportTickCapStatus()
+		{
+			string ownersNote = string.IsNullOrEmpty(tickTranspilerOwners) ? "" : " (transpilers: " + tickTranspilerOwners + ")";
+			if (countCapPatched && !timeCapPatched && !string.IsNullOrEmpty(externalTimeCapOwner))
+			{
+				Console.WriteLine("[mobile] frame rate: TickManagerUpdate time cap is owned by " + externalTimeCapOwner + ownersNote + "; RimeGua's Performance time cap defers to that mod");
+			}
+			else if (!countCapPatched || !timeCapPatched)
+			{
+				Console.WriteLine("[mobile] frame rate: the tick loop looks different from what was expected (count cap " + (countCapPatched ? "found" : "not found") + ", time cap " + (timeCapPatched ? "found" : "not found") + ownersNote + "); the performance setting may not work");
+			}
+		}
+
+		private static string ShortOwner(string full)
+		{
+			if (string.IsNullOrEmpty(full))
+			{
+				return full;
+			}
+			int last = full.LastIndexOf('.');
+			if (last <= 0)
+			{
+				return full;
+			}
+			int prev = full.LastIndexOf('.', last - 1);
+			return prev >= 0 ? full.Substring(prev + 1) : full;
 		}
 
 		private static string Name(int mode)
@@ -433,6 +534,17 @@ namespace PortMobile
 				GUI.color = new Color(0.75f, 0.75f, 0.75f);
 				Text.Font = GameFont.Tiny;
 				listing.Label(Explanation(schedule));
+				if (!timeCapPatched)
+				{
+					GUI.color = new Color(1f, 0.85f, 0.4f);
+					listing.Label(Texts.Chinese
+						? (!string.IsNullOrEmpty(externalTimeCapOwner)
+							? "提示：每帧 Tick 时间上限已被模组接管（" + ShortOwner(externalTimeCapOwner) + "），此处「性能」的时间上限由该模组决定。"
+							: "提示：未匹配到每帧 Tick 时间上限，此处「性能」的时间上限可能未生效。")
+						: (!string.IsNullOrEmpty(externalTimeCapOwner)
+							? "Note: per-frame tick time cap is owned by a mod (" + ShortOwner(externalTimeCapOwner) + "); that mod controls the tick time budget."
+							: "Note: per-frame tick time cap was not matched; the Performance time cap here may not take effect."));
+				}
 				Text.Font = GameFont.Small;
 				GUI.color = Color.white;
 				Sched.OptionRow(listing);

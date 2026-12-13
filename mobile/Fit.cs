@@ -334,6 +334,17 @@ namespace PortMobile
 			return true;
 		}
 
+		// 窗口回调结束后 windowRect 已恢复为设计尺寸，阴影和摇杆让位都需要显示尺寸。
+		internal static Rect Drawn(Window window)
+		{
+			Rect rect = window.windowRect;
+			if (HudScale.TransformShadowRect(window, ref rect) || Compat.On)
+			{
+				return rect;
+			}
+			return Fitted(rect, window.draggable || window.resizeable, out Rect fitted, out _) ? fitted : rect;
+		}
+
 		/// <summary>
 		/// Prefix of Widgets.DrawShadowAround. The window stack draws a window's shadow before the window, around its
 		/// rectangle as designed (WindowStack.WindowStackOnGUI); the middle of the shadow, which the window's background
@@ -351,20 +362,7 @@ namespace PortMobile
 			{
 				if (window.windowRect == rect)
 				{
-					Rect probe = rect;
-					if (HudScale.TransformShadowRect(window, ref probe))
-					{
-						rect = probe;
-						return;
-					}
-					if (Fitted(probe, window.draggable || window.resizeable, out Rect fitted, out _))
-					{
-						rect = fitted;
-					}
-					else
-					{
-						rect = probe;
-					}
+					rect = Drawn(window);
 					return;
 				}
 			}
@@ -745,8 +743,6 @@ namespace PortMobile
 		/// </summary>
 		private static float FactorFor(IEnumerable<Gizmo> gizmos, float startX, float size, int rows)
 		{
-			all.Clear();
-			all.AddRange(gizmos);
 			int key = Mathf.RoundToInt(startX);
 			if (!fits.TryGetValue(key, out Fit fit))
 			{
@@ -754,6 +750,14 @@ namespace PortMobile
 			}
 			float reserve = RightReserve;
 			float bottomBar = HudScale.BottomBarHeight;
+			if (gizmos is ICollection<Gizmo> collection
+				&& fit.count == collection.Count && fit.screenWidth == UI.screenWidth && fit.screenHeight == UI.screenHeight
+				&& fit.size == size && fit.rows == rows && fit.reserve == reserve && fit.bottomBar == bottomBar)
+			{
+				return fit.factor;
+			}
+			all.Clear();
+			all.AddRange(gizmos);
 			if (fit.count == all.Count && fit.screenWidth == UI.screenWidth && fit.screenHeight == UI.screenHeight && fit.size == size && fit.rows == rows && fit.reserve == reserve && fit.bottomBar == bottomBar)
 			{
 				return fit.factor;
@@ -781,7 +785,15 @@ namespace PortMobile
 			groups.Clear();
 			foreach (Gizmo gizmo in all)
 			{
-				int group = firsts.FindIndex(first => first.GroupsWith(gizmo));
+				int group = -1;
+				for (int g = 0; g < firsts.Count; g++)
+				{
+					if (firsts[g].GroupsWith(gizmo))
+					{
+						group = g;
+						break;
+					}
+				}
 				if (group < 0)
 				{
 					firsts.Add(gizmo);

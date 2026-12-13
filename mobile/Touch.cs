@@ -108,6 +108,8 @@ namespace PortMobile
 		private static double pendingWheel;
 		// A finger that landed and lifted between two frames: still a tap.
 		private static Finger quickTap;
+		// 只取消已经参与手势的触点；同一批事件里新加入的副指还没有接管手势。
+		private static Finger primaryFinger, secondaryFinger;
 		// Where the press of the current touch went (TapAssist may have moved it onto a control beside the finger), whether
 		// the finger has travelled the drag threshold since, and how far the engine's mouse still is from the finger.
 		private static Vector2 pressAt, cursorOffset;
@@ -175,7 +177,7 @@ namespace PortMobile
 		{
 			density = glfwAndroidGetDensity();
 			Verbose = File.Exists(System.IO.Path.Combine(AppContext.BaseDirectory, "touch-verbose.txt"));
-			TouchPad.Start();
+			Sticks.Start();
 			var harmony = new Harmony("port17.mobile.touch");
 			harmony.Patch(AccessTools.Method(typeof(UIRoot), nameof(UIRoot.UIRootUpdate)), prefix: new HarmonyMethod(typeof(Touch), nameof(Update)));
 			harmony.Patch(AccessTools.Method(typeof(Selector), "HandleMapClicks"), prefix: new HarmonyMethod(typeof(Touch), nameof(SelectorTakesClicks)));
@@ -299,6 +301,7 @@ namespace PortMobile
 			}
 			cursorAt = pixels;
 			cursorPlaced = true;
+			CursorPlaced?.Invoke(pixels);
 		}
 
 		/// <summary>
@@ -316,28 +319,49 @@ namespace PortMobile
 			}
 			catch (Exception e)
 			{
-				Trace("mouse travel not reset: " + e.Message);
+				if (Verbose) Trace("mouse travel not reset: " + e.Message);
 			}
 		}
 
+		private static bool padLeftDown, padRightDown;
+
 		private static void Button(int button, bool down)
 		{
+			if (button == Left || button == Right)
+			{
+				bool padDown = button == Left ? padLeftDown : padRightDown;
+				if (!padDown) glfwAndroidInjectButton(button, down ? Press : Release, 0);
+				if (button == Left) leftDown = down;
+				else rightDown = down;
+				return;
+			}
 			glfwAndroidInjectButton(button, down ? Press : Release, 0);
-			if (button == Left) leftDown = down;
-			else if (button == Right) rightDown = down;
-			else middleDown = down;
+			middleDown = down;
 		}
 
-		// The virtual touchpad's pointer: it places the engine's mouse and presses buttons without going through the
-		// finger state above (the pad's own state is TouchPad's, and a held pad button must survive the frame's
-		// "no fingers down" clean-up).
+		// The floating controls' pointer (Sticks): they place the engine's mouse and press buttons without going through
+		// the finger state above (a held button must survive the frame's "no fingers down" clean-up).
+		internal static event Action<Vector2> CursorPlaced;
 		internal static float Density => density;
 		internal static void PadCursor(Vector2 pixels) => Cursor(pixels);
-		internal static void PadButton(int button, bool down) => glfwAndroidInjectButton(button, down ? Press : Release, 0);
+		internal static void PadButton(int button, bool down)
+		{
+			ref bool held = ref (button == Left ? ref padLeftDown : ref padRightDown);
+			if (held == down) return;
+			held = down;
+			// 普通触摸和摇杆都松开后，才向引擎发出抬键。
+			if (!(button == Left ? leftDown : rightDown))
+			{
+				glfwAndroidInjectButton(button, down ? Press : Release, 0);
+			}
+		}
 		internal static void PadScroll(double dy)
 		{
 			if (Math.Abs(dy) > 0.0001) glfwAndroidInjectScroll(0, dy);
 		}
+
+		/// <summary>The view stick's camera movement: the same as a finger's pan (window pixels, y down).</summary>
+		internal static void PanCamera(Vector2 pixels) => Pan(pixels);
 
 		/// <summary>Prefix of Selector.HandleMapClicks and WorldSelector.HandleWorldClicks: the press reached the map (or the world), whatever its click count.</summary>
 		public static void SelectorTakesClicks()
@@ -371,14 +395,7 @@ namespace PortMobile
 				Button(Right, false);
 			}
 			InputMode.Update();
-			TouchPad.Update();
-			pressedThisFrame = pendingPress >= 0;
-			if (pressedThisFrame)
-			{
-				ForgetMouseTravel();
-				Button(pendingPress, true);
-				pendingPress = -1;
-			}
+			Sticks.Update();
 			Agent.Update();
 			bool replayed = Replay.Feed();
 			TouchSizes.BeforeInterface();
@@ -389,12 +406,21 @@ namespace PortMobile
 			Interface.Update();
 			MapTools.Update();
 			bool changed = Drain() | replayed;
+			// 先处理队列中的取消，再决定是否补发上一帧排队的中键。
+			pressedThisFrame = pendingPress >= 0;
+			if (pressedThisFrame)
+			{
+				ForgetMouseTravel();
+				Button(pendingPress, true);
+				pendingPress = -1;
+			}
 			int count = fingers.Count;
 			if (count == 0)
 			{
+				primaryFinger = secondaryFinger = null;
 				if (mode != Mode.None)
 				{
-					Trace("touch ends (" + mode + ")");
+					if (Verbose) Trace("touch ends (" + mode + ")");
 					Recorder.TouchEnded(last);
 				}
 				if (mode == Mode.Two && gestureWindow != null)
@@ -422,20 +448,12 @@ namespace PortMobile
 				}
 				// The last finger has lifted: the release reaches the game where the finger was.
 				if (leftDown) Button(Left, false);
-				if (pendingPress >= 0)
-				{
-					// Lifted before the middle button went down: it goes down now, and up next frame.
-					ForgetMouseTravel();
-					Button(pendingPress, true);
-					pendingPress = -1;
-					pressedThisFrame = true;
-				}
 				if (middleDown && !pressedThisFrame) Button(Middle, false);
 				if (rightDown && mode == Mode.Mouse) Button(Right, false);
 				if (squadTap && !Squad.TapJoins())
 				{
 					// A right click where the finger was: the squad's order.
-					Trace("squad order at " + last);
+					if (Verbose) Trace("squad order at " + last);
 					Button(Right, true);
 					releaseRightNextFrame = 2;
 				}
@@ -444,14 +462,14 @@ namespace PortMobile
 				if (tapInList)
 				{
 					// A tap in a list: the press now, the release next frame (above), a click for the game.
-					Trace("tap in a list at " + pressAt);
+					if (Verbose) Trace("tap in a list at " + pressAt);
 					Cursor(pressAt);
 					Button(Left, true);
 				}
 				if (quickTap != null)
 				{
 					// The press now, the release next frame (above), a click for the game.
-					Trace("quick tap at " + quickTap.pos);
+					if (Verbose) Trace("quick tap at " + quickTap.pos);
 					Recorder.TouchBegan(quickTap.pos, WindowAt(quickTap.pos)?.GetType().Name);
 					Recorder.TouchMode("quick tap");
 					Recorder.TouchEnded(quickTap.pos);
@@ -499,6 +517,8 @@ namespace PortMobile
 			if (mode == Mode.None)
 			{
 				// A new touch: the press goes to the game at once, so that the interface responds like to a mouse.
+				primaryFinger = first;
+				secondaryFinger = null;
 				mode = Mode.Pending;
 				touchInList = false;
 				squadTouch = Squad.Active;
@@ -526,7 +546,7 @@ namespace PortMobile
 					{
 						Button(button, true);
 					}
-					Trace("touch begins at " + first.pos + " as the " + (button == Right ? "right" : "middle") + " button");
+					if (Verbose) Trace("touch begins at " + first.pos + " as the " + (button == Right ? "right" : "middle") + " button");
 					Recorder.TouchMode(button == Right ? "right button" : "middle button");
 					return;
 				}
@@ -537,12 +557,12 @@ namespace PortMobile
 				{
 					// The finger may be about to scroll the list: the mouse is there, but nothing is pressed yet.
 					mode = Mode.ListPending;
-					Trace("touch begins in a list at " + first.pos + (listDown ? ", scrolls down" : "") + (listAcross ? ", scrolls across" : ""));
+					if (Verbose) Trace("touch begins in a list at " + first.pos + (listDown ? ", scrolls down" : "") + (listAcross ? ", scrolls across" : ""));
 					Recorder.TouchMode("list");
 					return;
 				}
 				Button(Left, true);
-				Trace("touch begins at " + first.pos);
+				if (Verbose) Trace("touch begins at " + first.pos);
 				return;
 			}
 			Vector2 delta = first.pos - last;
@@ -661,7 +681,7 @@ namespace PortMobile
 						if (Letters.DismissibleAt(pressAt))
 						{
 							// On a letter it is what a right click does there, as on the PC: the letter goes away.
-							Trace("hold on a letter at " + pressAt + ": a right click");
+							if (Verbose) Trace("hold on a letter at " + pressAt + ": a right click");
 							Button(Right, true);
 							releaseRightNextFrame = 2;
 						}
@@ -676,7 +696,7 @@ namespace PortMobile
 			}
 			if (mode != was)
 			{
-				Trace("touch at " + first.pos + ": " + was + " -> " + mode + " (frame " + framesDown + ", box " + BoxActive + ", tool " + ToolActive + ", window " + (WindowAt(first.start)?.GetType().Name ?? "none") + ")");
+				if (Verbose) Trace("touch at " + first.pos + ": " + was + " -> " + mode + " (frame " + framesDown + ", box " + BoxActive + ", tool " + ToolActive + ", window " + (WindowAt(first.start)?.GetType().Name ?? "none") + ")");
 				Recorder.TouchMode(mode.ToString());
 			}
 		}
@@ -748,6 +768,8 @@ namespace PortMobile
 
 		private static void TwoFingers(Finger a, Finger b)
 		{
+			primaryFinger = a;
+			secondaryFinger = b;
 			float distance = (a.pos - b.pos).magnitude;
 			Vector2 centre = (a.pos + b.pos) / 2f;
 			if (mode != Mode.Two)
@@ -762,7 +784,7 @@ namespace PortMobile
 				{
 					BeginWindowGesture(under, centre);
 				}
-				Trace("two fingers around " + centre + ": " + (under != null ? "for the window " + under.GetType().Name : "for the map"));
+				if (Verbose) Trace("two fingers around " + centre + ": " + (under != null ? "for the window " + under.GetType().Name : "for the map"));
 				Recorder.TouchMode("two fingers" + (under != null ? " on " + under.GetType().Name : ""));
 			}
 			else if (gestureWindow != null)
@@ -897,10 +919,41 @@ namespace PortMobile
 			return changed;
 		}
 
+		private static bool CancelFinger(Finger finger)
+		{
+			if (finger == null) return false;
+			fingers.Remove(finger);
+			if (mode == Mode.Finished && primaryFinger == null)
+			{
+				if (fingers.Count == 0) mode = Mode.None;
+				return true;
+			}
+			if (mode == Mode.None || (finger != primaryFinger && finger != secondaryFinger)) return true;
+
+			// 中断而非提交：不能补点列表、带出惯性或下达小队指令。
+			Recorder.TouchMode("cancel");
+			Recorder.TouchEnded(finger.pos);
+			Interface.HoldEnded();
+			DoubleTap.Forget();
+			if (gestureWindow != null) EndWindowGesture();
+			CancelWhatTheFirstFingerStarted();
+			primaryFinger = secondaryFinger = null;
+			mode = fingers.Count == 0 ? Mode.None : Mode.Finished;
+			return true;
+		}
+
 		internal static bool Apply(int type, int id, Vector2 pos)
 		{
-			if (TouchPad.Handle(type, id, pos)) return true;
-			Finger finger = fingers.Find(f => f.id == id);
+			if (Sticks.Handle(type, id, pos)) return true;
+			Finger finger = null;
+			for (int i = 0; i < fingers.Count; i++)
+			{
+				if (fingers[i].id == id)
+				{
+					finger = fingers[i];
+					break;
+				}
+			}
 			switch (type)
 			{
 				case Down:
@@ -922,8 +975,9 @@ namespace PortMobile
 					// Not a finger: the soft keyboard's Done (it comes the same way, in order with the fingers)
 					Interface.EditorAction();
 					return false;
-				case Up:
 				case Cancel:
+					return CancelFinger(finger);
+				case Up:
 					if (finger != null)
 					{
 						finger.pos = pos;
@@ -932,7 +986,7 @@ namespace PortMobile
 						{
 							liftedAt = pos;
 						}
-						if (!finger.seen && type == Up && fingers.Count == 0 && mode == Mode.None)
+						if (!finger.seen && fingers.Count == 0 && mode == Mode.None)
 						{
 							quickTap = finger;
 						}
@@ -944,7 +998,7 @@ namespace PortMobile
 
 		/// <summary>
 		/// Scripted touches for testing from the PC (adb cannot do two fingers): a file gesture.txt next to the game,
-		/// one event per line "seconds id type x y" (type: down, move, up), played from the moment the file is seen,
+		/// one event per line "seconds id type x y" (type: down, move, up, cancel), played from the moment the file is seen,
 		/// then deleted.
 		/// </summary>
 		private static class Replay
@@ -977,7 +1031,12 @@ namespace PortMobile
 						{
 							continue;
 						}
-						int type = parts[2] == "down" ? Down : parts[2] == "up" ? Up : Move;
+						int type = parts[2] switch { "down" => Down, "move" => Move, "up" => Up, "cancel" => Cancel, _ => -1 };
+						if (type < 0)
+						{
+							Log("unknown gesture action: " + parts[2]);
+							continue;
+						}
 						steps.Enqueue((double.Parse(parts[0], culture), int.Parse(parts[1]), type, new Vector2(float.Parse(parts[3], culture), float.Parse(parts[4], culture))));
 					}
 					File.Delete(FilePath);

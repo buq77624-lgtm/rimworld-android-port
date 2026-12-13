@@ -6,7 +6,7 @@
 >
 > 应用显示名为 **RimeGua**；包名仍为 `com.local.waylith.port.custom`，数据目录与偏好键保持 `port17*`，因此可以直接覆盖更新、保留存档与设置。
 
-## 本定制分支新增特性（当前版本 v0.7.8.4）
+## 本定制分支新增特性（当前版本 v0.7.8.16，已适配 RimWorld 1.7.5036）
 
 在上游 Port17 核心移植的基础上，本分支重点扩展了**桌面级启动器工作台、模组生态管理、视觉与布局调控、显存/引擎调优**：
 
@@ -29,9 +29,24 @@
 - **Steam 加速变成单个开关（`LauncherActivity` / `LauncherBackend` / `workshop/Session.cs`）**：工坊页与「连接优化」对话框顶部只有一个「Steam 加速：已启用 / 已关闭」按钮。启用时按下面的协议（WS-443 优先）、区域节点、并发与代理策略连接；**关闭时是真正的直连**：`netMode=off`，服务改用 Steam 自己的服务器列表和 TCP 协议，不再并行竞速 12 个 WS-443 节点、不读缓存的最优 CM、不做 CDN 镜像测速排序、不走代理，后台服务按直连重连（`ws_accel` 偏好，默认关闭）。
 - **默认界面回到原版 Port17（`mobile/KeyWheel.cs` / `mobile/Fit.cs`）**：默认使用**二级圆盘按键盘**（原版按键 UI）与 **100% 界面缩放**，不再是定制分支的「一级直出 + 185%」。已显式保存过 `uiScale` / `keyWheelMode` 的安装保持原值；没有保存过这两项的安装会跟随新默认（所以升级后界面可能变回 100%，可在 选项 → 界面 或启动器里改回）。
 - **目录管理**：文件浏览页保留「系统打开」；不再内置“外部文件管理器打开”入口。
+- **启动器扫描（`host/java/.../LauncherScan.java` / `ApkProvider.java` / `LauncherActivity.java`）**：启动器 **「版本与存档」** 页底部新增卡片 **「其它启动器版本」**：扫描手机上其它版本的启动器并支持启动或安装。本机已安装版本单独置顶并带金色「本机」标签。
+  - **已安装的**：通过 `<queries>`（家族包名与桌面应用）获取包列表，跳过纯系统应用后直接检查 `nativeLibraryDir/libporthost.so` 或安装包 ZIP 内 `lib/*/libporthost.so`（不再受应用名称限制，改名克隆副本也可识别）；每行「启动」（`getLaunchIntentForPackage`，失败时按 `LauncherActivity` 组件直启）。
+  - **目录里的安装包**：默认扫描启动器外部目录；「添加目录…」用系统 SAF 选择器持久化添加任意文件夹（存在偏好 `launcher_scan_folders`），递归（深度 6、最多 40 个 APK）扫描 `*.apk`；SAF 文档优先经 seekable FD 读取 ZIP EOCD + Central Directory 快速判定是否包含 `libporthost.so`，避免把无关大 APK 整包流式读完（不可 seek 时再回退流式检测）。
+  - **去重、安装与兼容性**：重叠目录的结果按已安装/路径/签名去重并确定性排序（本机 → 其它已安装 → 安装包按 `versionCode` 降序）；同时保留同包名 APK 安装包（标注 `安装包 · 同包名`）并修正扫描数量提示与状态判断；点击「安装」时在后台线程统一原子暂存到缓存并经 `ApkProvider`（已实现 `query()` 返回 `_display_name` / `_size` / `mime_type` 与 `.apk` 校验）递交系统安装器，兼容 ColorOS / MIUI，未授予「安装未知应用」权限时自动提示并引导跳转授权页。
+  - 局限：没有桌面图标的副本来不及经 `<queries>` 列出；安装新副本需与已装同包名副本签名一致，否则系统会要求先卸载。
 - **AI 汉化译文精修 / 术语（`LauncherActivity` / `LauncherBackend`）**：精修页的 AI 文件计数改为只扫 `Languages/`（不再在排序里递归整个模组），跨模组检索不再解析全部 `Defs`（只有选定单模组才解析），并显示「正在扫描 x/y 模组」进度与**横向进度条**；扫描改用独立线程，异常时显示原因并可重试，不再卡在「正在检索」；仅 AI 结果为空时自动回退到「含内置中文」；检索支持空格分隔的多个关键词（匹配 Key / 中文 / 英文 / 作用域 / 模组名），结果列表可分页继续加载；「选择要查看的模组」改为**可输入关键词即时筛选**的列表，每行显示 packageId 与该模组的 AI 文件数。
-- **虚拟触控板 / 精准指针（`mobile/TouchPad.cs` / `mobile/Touch.cs`）**：在游戏内 **选项 → 界面 →「操作方式」** 选择「触控板（虚拟指针）」，也可在 **界面与按键调控中心 → 3. 精准指针** 页开关（`mobile.txt touchPad=1`，默认关闭）。主菜单、模组列表与游戏内都能用；右侧「精」小标签展开/收起，板内滑动移动光标、轻点左键、长按右键、双指滚轮，板底「左键拖拽」用于滑条与框选；点击前复用 `TapAssist` 吸附小控件。板外触摸完全不变。
+- **屏幕摇杆与鼠标按键（`mobile/Sticks.cs` / `mobile/Touch.cs` / `mobile/HudEditor.cs`）**：参考 [udarmolota/RimDroid](https://github.com/udarmolota/RimDroid) 的屏幕控件做的浮动控件，默认关闭。**界面与按键调控中心 → 3. 摇杆**：四个控件各一个按钮（点一下开关并选中它，亮灯为开），下面的滑条只调**选中的**那一个（左右 / 上下 / 大小），「通用」里是不透明度、摇杆头、鼠标大小、鼠标灵敏度、视角速度和「鼠标加速与平滑」；打开该页时**拖控件中间移动、拖边缘改大小**（`mobile.txt stickView / stickMouse / stickClickL / stickClickR` 等）。调控中心顶栏只显示属于当前页的按钮（分区框属于前两页，吸附和拖动/试按属于虚拟按键页）。
+  - **视角摇杆**：推杆移动镜头（地图与世界地图都可用），过 30% 死区后按推杆幅度匀速移动；环上四个箭头表示方向。
+  - **鼠标摇杆**：相对移动游戏原版鼠标（`UI/Cursors/CursorCustom` 原样绘制，指哪点哪），轻点摇杆 = 在鼠标处左键；摇杆头上画着鼠标箭头。手指是一步一步的，鼠标不是：推得越快走得越远，指针平滑地跟过去（可关）。
+  - **左键 / 右键**：按住即在鼠标处按下对应按键；按钮上是一只鼠标，左键或右键那一半是实心的（不再用文字）。
+  - **外观**：底座（柔和阴影 + 玻璃面 + 亮边）、摇杆能走的那一圈、摇杆头（影子、实体、亮边、高光）。摇杆头默认占底座半径的一半，可在「摇杆头」里调（`stickKnob`），不再像 RimDroid 的鼠标摇杆那样几乎填满整个圆。
+  - 摇杆的手指在 `Touch.Apply` 里先于触屏手势被取走，其余手指照常点、拖地图、双指缩放；开启鼠标摇杆或左右键时默认切到原版鼠标处理（提示框跟随鼠标、点击直接放置），关掉后回到原来的操作方式。
+  - **绘制与命中**（`mobile/Sticks.cs` → `AfterWindows`）：引擎执行完窗口绘制回调后，直接在屏幕上画摇杆和左右键，最后画鼠标指针。不创建额外窗口，指针图形不拦截点击。摇杆和左右键按固定大小避开挖孔，绘制和触摸共用显示圆心，避让不会改写已保存的位置。原版指针贴图找不到时，使用同热点的备用箭头。
+  - **给界面让位**：摇杆和左右键被游戏的窗口盖住时仍然画着（变淡），但不接手指挥（正在按住的会松开），不会挡住窗口里的按钮或吞掉点向它们的触摸。打开调控中心时抽屉若压住摇杆会自动换到没被压住的一侧。
+  - **与虚拟按键的适配**：指针大小跟随界面缩放，可在调控中心里再调（`stickPointerSize`）；摇杆和左右键与虚拟按键、HUD 分区、彼此之间的重叠会计入调控中心的重叠统计并在第 3 页用红框标出；摇杆和左右键与按键一样会避开摄像头挖孔；指针控件开启期间，触屏用的屏幕「左键 / 右键」按钮不再显示（`InputMode.VirtualMouse`，不改玩家的「操作方式」设置）。
+  - **进游戏与读档的耗时**：`mobile/LoadTiming.cs` 把「新建游戏 / 读档」实际用了多少秒、以及进入游戏的时刻写进日志，变慢时有数字可看。
 - **游戏内 HUD 布局与虚拟按键调控中心（`mobile/HudEditor.cs` / `HudScale.cs` / `KeyWheel.cs`）**：支持分区独立 HUD 缩放与可视化拖拽编辑虚拟按键栏。
+- **RimWorld 1.7.5036 适配与第一阶段性能优化（v0.7.8.15–v0.7.8.16）**：`PortMobile.dll` 在 `1.7.5036`、`1.7.5028` 与 `1.7.5014` 上通过引用/成员校验；`Sticks.cs` 合并为单图集绘制并优化热路径（空窗早退、指针微距吸附、减少多余矩阵复位及材质标志固定）；`Touch.cs` 热路径改用索引循环、`FrameRate.cs` 增加 `TickManagerUpdate` 补丁自检与外部 Mod 冲突感知、`MemTrim.cs` 细化 Swap 护栏、`LauncherBackend.java` 在配置未变化时跳过重复写盘。
 
 > 想基于本分支继续修改、定制界面或新增引擎参数？请阅读 **[二次开发与自定义修改指南（docs/CUSTOMIZING.md）](docs/CUSTOMIZING.md)**。
 
@@ -172,9 +187,9 @@ flowchart TB
 
 > An unofficial fan fork of [samilry/rimworld-android-port](https://github.com/samilry/rimworld-android-port) (MIT), not affiliated with or endorsed by Ludeon Studios. This repository contains no RimWorld code, assets or binaries, and neither does the APK made for players; you need your own copy of the game. See the [disclaimer](#disclaimer).
 
-### Custom Fork Additions & Inspirations (v0.7.8.4)
+### Custom Fork Additions & Inspirations (v0.7.8.16 · RimWorld 1.7.5036)
 
-Built on top of upstream Port17, this fork adds a desktop-style Android Launcher, dual-pane Mod Manager (multi-select, Shift-style range select, swipe-to-select, DLC auto-detection, directory-fingerprinted index cache, legacy Mono `Prepatcher` red diagnostic), offline `:modprep` (with Dimensity safe-mode `GC7/24M`, 4-mod/8 MB Cecil GC trim & WakeLock), headless `:workshop`, background `:aitranslate`, low-RAM 4×4-aligned offline Texture Optimizer (with `TextureCache/astc1` invalidation & live ASTC cache telemetry), Vulkan VRAM budget control, full MediaTek Dimensity / ARM Mali 6-signal auto-detection & safety guardrails (auto-locking risky Vulkan/ASTC/GC/CPU options in Launcher & in-game with optional developer unlock), a unified **Snapdragon / Dimensity chip mode** switch (Dimensity keeps ASTC 4×4, full Vulkan barriers, W^X off; Snapdragon keeps native BC7 pipeline caches and adds an 8 GB low-RAM guard; locked options carry a RimWorld-style red guard icon and can be released from Engine Tuning), RAM-tiered default `GCConserveMemory` in `host/host.c`, a new 8-step first-run spotlight guide, a single **Steam acceleration on/off switch** (on follows the WS-443 / region / concurrency / proxy strategy; off connects directly and applies nothing), **original-Port17 UI defaults** for new installs (radial key wheel at 100% interface scale), HUD Studio, and an independent UIScale-aware memory overlay (`RSS | VRAM`) that steps aside for the DevMode toolbar.
+Built on top of upstream Port17, this fork adds a desktop-style Android Launcher, dual-pane Mod Manager (multi-select, Shift-style range select, swipe-to-select, DLC auto-detection, directory-fingerprinted index cache, legacy Mono `Prepatcher` red diagnostic), offline `:modprep` (with Dimensity safe-mode `GC7/24M`, 4-mod/8 MB Cecil GC trim & WakeLock), headless `:workshop`, background `:aitranslate`, low-RAM 4×4-aligned offline Texture Optimizer (with `TextureCache/astc1` invalidation & live ASTC cache telemetry), Vulkan VRAM budget control, full MediaTek Dimensity / ARM Mali 6-signal auto-detection & safety guardrails (auto-locking risky Vulkan/ASTC/GC/CPU options in Launcher & in-game with optional developer unlock), a unified **Snapdragon / Dimensity chip mode** switch (Dimensity keeps ASTC 4×4, full Vulkan barriers, W^X off; Snapdragon keeps native BC7 pipeline caches and adds an 8 GB low-RAM guard; locked options carry a RimWorld-style red guard icon and can be released from Engine Tuning), RAM-tiered default `GCConserveMemory` in `host/host.c`, a new 8-step first-run spotlight guide, a single **Steam acceleration on/off switch** (on follows the WS-443 / region / concurrency / proxy strategy; off connects directly and applies nothing), **original-Port17 UI defaults** for new installs (radial key wheel at 100% interface scale), HUD Studio, an independent UIScale-aware memory overlay (`RSS | VRAM`) that steps aside for the DevMode toolbar, floating **on-screen sticks and mouse buttons** (`mobile/Sticks.cs` single-atlas rendering, pointer smoothing, DevTools/window yield, cutout avoidance, and hot-path optimizations), **RimWorld 1.7.5036** compatibility with Phase-1 performance improvements (`Touch.cs`, `FrameRate.cs`, `MemTrim.cs`, config write-skip in `LauncherBackend`), and the **Other Launcher Versions** scanner/installer (`LauncherScan.java` / `ApkProvider.java` with seekable ZIP EOCD+CD APK probing, same-package APK support, deduplication/sorting, background staging, and `ApkProvider.query()` support).
 
 > Want to modify or build your own fork on top of this branch? See the **[Customization & Modding Guide (docs/CUSTOMIZING.md)](docs/CUSTOMIZING.md)**.
 

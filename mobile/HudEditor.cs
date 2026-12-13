@@ -42,6 +42,7 @@ namespace PortMobile
 			public float FlatAlpha;
 			public string FlatShape;
 			public List<KeyWheel.FlatButton> Buttons;
+			public Sticks.Snapshot Sticks;
 		}
 
 		private const int TopBarWindowId = 73196180;
@@ -66,6 +67,9 @@ namespace PortMobile
 
 		private static string pendingHighlightZoneId;
 		private static readonly HashSet<string> overlappingButtonIds = new HashSet<string>();
+		private static readonly bool[] stickOverlapping = new bool[Sticks.Elements];
+		private static readonly Rect[] stickRects = new Rect[Sticks.Elements];
+		private static Rect[] buttonRects = Array.Empty<Rect>();
 		private static readonly List<HudScale.HudZoneRect> cachedZones = new List<HudScale.HudZoneRect>();
 		private static StudioSnapshot snapshot;
 
@@ -106,6 +110,7 @@ namespace PortMobile
 				FlatAlpha = KeyWheel.FlatAlpha,
 				FlatShape = KeyWheel.FlatShape,
 				Buttons = KeyWheel.CloneFlatButtons(),
+				Sticks = Sticks.Capture(),
 			};
 		}
 
@@ -121,7 +126,7 @@ namespace PortMobile
 			}
 			IsOpen = true;
 			Collapsed = false;
-			ActiveTab = initialTab == 1 ? 1 : 0;
+			ActiveTab = initialTab == 1 ? 1 : initialTab == 2 ? 2 : 0;
 			Dock = Current.ProgramState == ProgramState.Playing
 				? (ActiveTab == 0 ? DockSide.Left : DockSide.Right)
 				: DockSide.Center;
@@ -129,6 +134,7 @@ namespace PortMobile
 			{
 				KeyWheel.EditMode = true;
 			}
+			Sticks.EditMode = ActiveTab == 2;
 			EnsureDrawerOpen();
 		}
 
@@ -157,7 +163,7 @@ namespace PortMobile
 			}
 			else
 			{
-				existing.ApplyDockPosition();
+				existing.ApplyDockPosition(avoidSticks: true);
 			}
 		}
 
@@ -166,6 +172,7 @@ namespace PortMobile
 			IsOpen = false;
 			Collapsed = false;
 			KeyWheel.EditMode = false;
+			Sticks.EditMode = false;
 			TopBarRect = default(Rect);
 			MiniBarRect = default(Rect);
 			DrawerRect = default(Rect);
@@ -177,6 +184,7 @@ namespace PortMobile
 			{
 				KeyWheel.SaveFlatButtons();
 			}
+			Settings.Flush(true);
 			var existing = Find.WindowStack?.WindowOfType<Dialog_HudAndKeys>();
 			if (existing != null)
 			{
@@ -226,8 +234,14 @@ namespace PortMobile
 
 		internal static void CycleDock()
 		{
-			Dock = Dock == DockSide.Left ? DockSide.Center : Dock == DockSide.Center ? DockSide.Right : DockSide.Left;
+			SetDock(Dock == DockSide.Left ? DockSide.Center : Dock == DockSide.Center ? DockSide.Right : DockSide.Left);
 			Find.WindowStack?.WindowOfType<Dialog_HudAndKeys>()?.ApplyDockPosition();
+		}
+
+		/// <summary>The drawer takes this side (the drawer moves itself off the sticks when it is opened).</summary>
+		internal static void SetDock(DockSide side)
+		{
+			Dock = side;
 		}
 
 		internal static void RevertSnapshot()
@@ -248,6 +262,7 @@ namespace PortMobile
 			HudScale.SetBottomLeftScale(snapshot.BottomLeftScale);
 			HudScale.SetLearningHelperScale(snapshot.LearningHelperScale);
 			KeyWheel.RestoreFlatSnapshot(snapshot.Buttons, snapshot.FlatSize, snapshot.FlatAlpha, snapshot.FlatShape, snapshot.KeysEnabled, snapshot.KeyMode);
+			Sticks.Restore(snapshot.Sticks);
 			if (Current.ProgramState == ProgramState.Playing && KeyWheel.IsFlatMode)
 			{
 				KeyWheel.EditMode = true;
@@ -362,13 +377,48 @@ namespace PortMobile
 		private static void RecomputeOverlaps()
 		{
 			overlappingButtonIds.Clear();
+			Array.Clear(stickOverlapping, 0, stickOverlapping.Length);
 			OverlapCount = 0;
+			// The sticks and their click buttons (the third page): what they lie over is counted with the rest, and they
+			// are outlined in red on that page.
+			int stickCount = stickRects.Length;
+			for (int i = 0; i < stickCount; i++)
+			{
+				stickRects[i] = (Sticks.IsOn(i) || ActiveTab == 2) ? Sticks.UiRect(i).ContractedBy(0.5f) : default(Rect);
+			}
+			for (int i = 0; i < stickCount; i++)
+			{
+				if (stickRects[i].width < 1f)
+				{
+					continue;
+				}
+				for (int j = i + 1; j < stickCount; j++)
+				{
+					if (stickRects[j].width >= 1f && stickRects[i].Overlaps(stickRects[j]))
+					{
+						OverlapCount++;
+						stickOverlapping[i] = stickOverlapping[j] = true;
+					}
+				}
+				for (int z = 0; z < cachedZones.Count; z++)
+				{
+					if (stickRects[i].Overlaps(cachedZones[z].Rect))
+					{
+						OverlapCount++;
+						stickOverlapping[i] = true;
+					}
+				}
+			}
 			if (!KeyWheel.Enabled || !KeyWheel.IsFlatMode)
 			{
 				return;
 			}
 			List<KeyWheel.FlatButton> buttons = KeyWheel.FlatButtons;
-			var rects = new Rect[buttons.Count];
+			if (buttonRects.Length < buttons.Count)
+			{
+				buttonRects = new Rect[Math.Max(buttons.Count, buttonRects.Length * 2)];
+			}
+			Rect[] rects = buttonRects;
 			for (int i = 0; i < buttons.Count; i++)
 			{
 				rects[i] = EstimatedButtonRect(buttons[i]).ContractedBy(0.5f);
@@ -392,7 +442,35 @@ namespace PortMobile
 						overlappingButtonIds.Add(buttons[i].Id);
 					}
 				}
+				for (int s = 0; s < stickCount; s++)
+				{
+					if (stickRects[s].width >= 1f && rects[i].Overlaps(stickRects[s]))
+					{
+						OverlapCount++;
+						overlappingButtonIds.Add(buttons[i].Id);
+						stickOverlapping[s] = true;
+					}
+				}
 			}
+		}
+
+		/// <summary>Whether a stick or click button lies over a virtual key, a HUD zone or another stick (Sticks draws it red).</summary>
+		internal static bool IsStickOverlapping(int element)
+		{
+			return element >= 0 && element < stickOverlapping.Length && stickOverlapping[element];
+		}
+
+		/// <summary>Whether a studio rect (the drawer) would lie over a stick or click button that is shown.</summary>
+		internal static bool OverlapsSticks(Rect rect)
+		{
+			for (int i = 0; i < Sticks.Elements; i++)
+			{
+				if ((Sticks.IsOn(i) || ActiveTab == 2) && rect.Overlaps(Sticks.UiRect(i)))
+				{
+					return true;
+				}
+			}
+			return false;
 		}
 
 		private static void DrawCanvasOverlay(bool cn)
@@ -510,6 +588,8 @@ namespace PortMobile
 			DrawOutline(r, 1f, new Color(0.35f, 0.45f, 0.62f, 0.65f));
 
 			string dockText = Dock == DockSide.Left ? (cn ? "靠左" : "Left") : Dock == DockSide.Center ? (cn ? "居中" : "Mid") : (cn ? "靠右" : "Right");
+			// The three pages. What else the bar carries belongs to the page: the zone guides to the first two, the
+			// snap and the drag/test switch to the virtual keys. The sticks page has nothing but its four controls.
 			var items = new List<BarItem>
 			{
 				new BarItem
@@ -520,6 +600,7 @@ namespace PortMobile
 					OnClick = () =>
 					{
 						ActiveTab = 0;
+						Sticks.EditMode = false;
 						if (Collapsed) SetCollapsed(false);
 					}
 				},
@@ -531,25 +612,45 @@ namespace PortMobile
 					OnClick = () =>
 					{
 						ActiveTab = 1;
+						Sticks.EditMode = false;
 						if (KeyWheel.IsFlatMode) KeyWheel.EditMode = true;
 						if (Collapsed) SetCollapsed(false);
 					}
 				},
 				new BarItem
 				{
+					Label = cn ? "摇杆" : "Sticks",
+					Weight = 1.0f,
+					Active = ActiveTab == 2,
+					OnClick = () =>
+					{
+						ActiveTab = 2;
+						Sticks.EditMode = true;
+						if (Collapsed) SetCollapsed(false);
+					}
+				},
+			};
+
+			if (ActiveTab != 2)
+			{
+				items.Add(new BarItem
+				{
 					Label = cn ? "分区框" : "Guides",
 					Weight = 1.0f,
 					Active = ShowHudGuides,
 					OnClick = () => ShowHudGuides = !ShowHudGuides
-				},
-				new BarItem
+				});
+			}
+			if (ActiveTab == 1)
+			{
+				items.Add(new BarItem
 				{
 					Label = cn ? "吸附" : "Snap",
 					Weight = 0.85f,
 					Active = SnapToGrid,
 					OnClick = () => SnapToGrid = !SnapToGrid
-				},
-				new BarItem
+				});
+				items.Add(new BarItem
 				{
 					Label = KeyWheel.EditMode ? (cn ? "拖动中" : "Drag") : (cn ? "试按中" : "Test"),
 					Weight = 1.05f,
@@ -560,22 +661,23 @@ namespace PortMobile
 						KeyWheel.EditMode = !KeyWheel.EditMode;
 						if (!KeyWheel.EditMode) KeyWheel.SaveFlatButtons();
 					}
-				},
-				new BarItem
-				{
-					Label = dockText,
-					Weight = 0.85f,
-					Active = false,
-					OnClick = CycleDock
-				},
-				new BarItem
-				{
-					Label = Collapsed ? (cn ? "展开" : "Panel") : (cn ? "收起" : "Hide"),
-					Weight = 0.85f,
-					Active = !Collapsed,
-					OnClick = () => SetCollapsed(!Collapsed)
-				},
-			};
+				});
+			}
+
+			items.Add(new BarItem
+			{
+				Label = dockText,
+				Weight = 0.85f,
+				Active = false,
+				OnClick = CycleDock
+			});
+			items.Add(new BarItem
+			{
+				Label = Collapsed ? (cn ? "展开" : "Panel") : (cn ? "收起" : "Hide"),
+				Weight = 0.85f,
+				Active = !Collapsed,
+				OnClick = () => SetCollapsed(!Collapsed)
+			});
 
 			if (OverlapCount > 0)
 			{
@@ -734,13 +836,13 @@ namespace PortMobile
 	/// </summary>
 	internal sealed class Dialog_HudAndKeys : Window
 	{
-		private Vector2 hudScroll, keyScroll;
+		private Vector2 hudScroll, keyScroll, sticksScroll;
 
 		public Dialog_HudAndKeys(int initialTab = -1)
 		{
 			if (initialTab >= 0)
 			{
-				HudEditor.ActiveTab = initialTab == 1 ? 1 : 0;
+				HudEditor.ActiveTab = initialTab == 1 ? 1 : initialTab == 2 ? 2 : 0;
 			}
 			layer = WindowLayer.Super;
 			doCloseX = true;
@@ -759,10 +861,14 @@ namespace PortMobile
 		protected override void SetInitialSizeAndPosition()
 		{
 			base.SetInitialSizeAndPosition();
-			ApplyDockPosition();
+			ApplyDockPosition(avoidSticks: true);
 		}
 
-		internal void ApplyDockPosition()
+		/// <summary>
+		/// Where the drawer sits for the dock side. When it is opened (or shown again) and a stick or click button lies
+		/// under it, the drawer takes the first side that is clear; a side the player picks with the dock button is kept.
+		/// </summary>
+		internal void ApplyDockPosition(bool avoidSticks = false)
 		{
 			float sw = UI.screenWidth > 0 ? UI.screenWidth : 1024f;
 			float sh = UI.screenHeight > 0 ? UI.screenHeight : 576f;
@@ -770,23 +876,29 @@ namespace PortMobile
 			float bottomReserve = (Current.ProgramState == ProgramState.Playing ? HudScale.BottomBarHeight : 0f) + 8f;
 			float w = Mathf.Min(InitialSize.x, Mathf.Max(260f, sw - 16f));
 			float h = Mathf.Min(InitialSize.y, Mathf.Max(220f, sh - topReserve - bottomReserve));
-
-			float x;
-			if (HudEditor.Dock == HudEditor.DockSide.Left)
-			{
-				x = 10f;
-			}
-			else if (HudEditor.Dock == HudEditor.DockSide.Right)
-			{
-				x = sw - w - 10f;
-			}
-			else
-			{
-				x = (sw - w) * 0.5f;
-			}
-			x = Mathf.Clamp(x, 8f, Mathf.Max(8f, sw - w - 8f));
 			float y = Mathf.Clamp(topReserve, 8f, Mathf.Max(8f, sh - h - bottomReserve));
-			windowRect = new Rect(x, y, w, h).Rounded();
+
+			Rect chosen = RectFor(HudEditor.Dock, w, h, sw, y);
+			if (avoidSticks && HudEditor.OverlapsSticks(chosen))
+			{
+				foreach (HudEditor.DockSide other in new[] { HudEditor.DockSide.Left, HudEditor.DockSide.Right, HudEditor.DockSide.Center })
+				{
+					Rect candidate = RectFor(other, w, h, sw, y);
+					if (!HudEditor.OverlapsSticks(candidate))
+					{
+						HudEditor.SetDock(other);
+						chosen = candidate;
+						break;
+					}
+				}
+			}
+			windowRect = chosen.Rounded();
+		}
+
+		private static Rect RectFor(HudEditor.DockSide side, float w, float h, float sw, float y)
+		{
+			float x = side == HudEditor.DockSide.Left ? 10f : side == HudEditor.DockSide.Right ? sw - w - 10f : (sw - w) * 0.5f;
+			return new Rect(Mathf.Clamp(x, 8f, Mathf.Max(8f, sw - w - 8f)), y, w, h);
 		}
 
 		public override void PostClose()
@@ -830,18 +942,21 @@ namespace PortMobile
 			if (TabButton(new Rect(inRect.x, tabY, tabW, 26f), cn ? "1. HUD 大小" : "1. HUD Size", HudEditor.ActiveTab == 0))
 			{
 				HudEditor.ActiveTab = 0;
+				Sticks.EditMode = false;
 			}
 			if (TabButton(new Rect(inRect.x + tabW + 6f, tabY, tabW, 26f), cn ? "2. 虚拟按键" : "2. Virtual Keys", HudEditor.ActiveTab == 1))
 			{
 				HudEditor.ActiveTab = 1;
+				Sticks.EditMode = false;
 				if (Current.ProgramState == ProgramState.Playing && KeyWheel.IsFlatMode)
 				{
 					KeyWheel.EditMode = true;
 				}
 			}
-			if (TabButton(new Rect(inRect.x + (tabW + 6f) * 2f, tabY, tabW, 26f), cn ? "3. 触控板" : "3. Touchpad", HudEditor.ActiveTab == 2))
+			if (TabButton(new Rect(inRect.x + (tabW + 6f) * 2f, tabY, tabW, 26f), cn ? "3. 摇杆" : "3. Sticks", HudEditor.ActiveTab == 2))
 			{
 				HudEditor.ActiveTab = 2;
+				Sticks.EditMode = true;
 			}
 
 			Rect body = new Rect(inRect.x, tabY + 30f, inRect.width, inRect.yMax - (tabY + 30f) - 36f);
@@ -855,7 +970,7 @@ namespace PortMobile
 			}
 			else
 			{
-				DrawPointerTab(body, cn);
+				DrawSticksTab(body, cn);
 			}
 
 			// Footer status + Undo + Save & Exit
@@ -873,6 +988,15 @@ namespace PortMobile
 				Text.Font = GameFont.Tiny;
 				GUI.color = new Color(1f, 0.52f, 0.52f);
 				Widgets.Label(new Rect(inRect.x, footY + 3f, inRect.width - 170f, 26f), cn ? ("⚠ 检测到 " + HudEditor.OverlapCount + " 处重叠") : ("⚠ " + HudEditor.OverlapCount + " overlaps"));
+				GUI.color = Color.white;
+				Text.Font = GameFont.Small;
+			}
+			else if (HudEditor.OverlapsSticks(windowRect))
+			{
+				// The drawer was dragged (or docked) over a stick: the stick lies on top of it and takes the fingers there.
+				Text.Font = GameFont.Tiny;
+				GUI.color = new Color(1f, 0.82f, 0.35f);
+				Widgets.Label(new Rect(inRect.x, footY + 3f, inRect.width - 170f, 26f), cn ? "面板压住了摇杆：点「靠边」换一侧" : "The panel covers a stick: dock it elsewhere");
 				GUI.color = Color.white;
 				Text.Font = GameFont.Small;
 			}
@@ -902,53 +1026,113 @@ namespace PortMobile
 			return clicked;
 		}
 
-		private void DrawPointerTab(Rect area, bool cn)
+		private void DrawSticksTab(Rect area, bool cn)
 		{
 			Widgets.DrawMenuSection(area);
-			Rect inner = area.ContractedBy(10f);
-			float y = inner.y + 4f;
-			bool on = TouchPad.Enabled;
-			GUI.color = on ? new Color(0.55f, 0.95f, 0.65f) : new Color(1f, 0.78f, 0.35f);
-			if (Widgets.ButtonText(new Rect(inner.x, y, inner.width, 32f), cn
-				? (on ? "虚拟触控板：已开启（点击关闭）" : "虚拟触控板：已关闭（点击开启）")
-				: (on ? "Virtual touchpad: ON (click to turn off)" : "Virtual touchpad: OFF (click to turn on)")))
+			Rect inner = area.ContractedBy(8f);
+			float contentWidth = Mathf.Max(120f, inner.width - 18f);
+			Rect view = new Rect(0f, 0f, contentWidth, 650f);
+			Widgets.BeginScrollView(inner, ref sticksScroll, view);
+			float x = 4f, width = contentWidth - 8f, y = 4f;
+
+			// The four controls. A tap switches one on or off and picks it; the sliders below are the picked one's.
+			float chipW = (width - 6f) * 0.5f, chipH = 30f;
+			for (int i = 0; i < Sticks.Elements; i++)
 			{
-				TouchPad.SetEnabled(!on);
-				HudEditor.SetStatus(cn ? (on ? "虚拟触控板已关闭" : "虚拟触控板已开启") : (on ? "Touchpad off" : "Touchpad on"));
+				int element = i;
+				bool on = Sticks.IsOn(element);
+				Rect chip = new Rect(x + (element % 2) * (chipW + 6f), y + (element / 2) * (chipH + 4f), chipW, chipH);
+				if (Sticks.Selected == element)
+				{
+					Widgets.DrawBoxSolid(chip.ExpandedBy(2f), new Color(0.82f, 0.60f, 0.16f, 0.35f));
+				}
+				GUI.color = on ? new Color(0.55f, 0.95f, 0.65f) : new Color(1f, 0.78f, 0.35f);
+				if (Widgets.ButtonText(chip, Sticks.Name(element)))
+				{
+					Sticks.Selected = element;
+					Sticks.SetOn(element, !on);
+					HudEditor.SetStatus(Sticks.Name(element) + (cn ? (!on ? " 已开启" : " 已关闭") : (!on ? " on" : " off")));
+				}
+				GUI.color = Color.white;
+				// The lamp: lit when it is on.
+				Widgets.DrawBoxSolid(new Rect(chip.x + 7f, chip.y + chip.height * 0.5f - 4f, 8f, 8f), on ? new Color(0.55f, 0.95f, 0.65f) : new Color(0.42f, 0.44f, 0.48f));
+			}
+			y += 2f * (chipH + 4f) + 6f;
+
+			// The picked control.
+			int sel = Sticks.Selected;
+			Text.Font = GameFont.Tiny;
+			GUI.color = new Color(0.75f, 0.84f, 0.96f);
+			Widgets.Label(new Rect(x, y, width, 18f), (cn ? "当前：" : "Selected: ") + Sticks.Name(sel) + (cn ? "　（拖中间移动，拖边缘改大小）" : "  (drag its middle to move it, its rim to resize)"));
+			GUI.color = Color.white;
+			y += 20f;
+			Vector2 c = Sticks.Centre(sel);
+			DrawStickSlider(ref y, x, width, cn ? "左右" : "X", c.x, 0.02f, 0.98f, 0.02f,
+				value => Sticks.SetCentre(sel, new Vector2(value, Sticks.Centre(sel).y)));
+			DrawStickSlider(ref y, x, width, cn ? "上下" : "Y", c.y, 0.02f, 0.98f, 0.02f,
+				value => Sticks.SetCentre(sel, new Vector2(Sticks.Centre(sel).x, value)));
+			DrawStickSlider(ref y, x, width, cn ? "大小" : "Size", Sticks.Scale(sel), 0.4f, 2f, 0.05f,
+				value => Sticks.SetScale(sel, value));
+			y += 4f;
+
+			// What they share.
+			Func<float, string> times = value => "×" + value.ToString("F2", System.Globalization.CultureInfo.InvariantCulture);
+			DrawSectionBanner(ref y, width, cn ? "通用" : "All of them");
+			DrawStickSlider(ref y, x, width, cn ? "不透明度" : "Opacity", Sticks.Opacity, 0.05f, 1f, 0.05f, Sticks.SetOpacity);
+			DrawStickSlider(ref y, x, width, cn ? "摇杆头" : "Knob", Sticks.KnobRatio, 0.25f, 0.9f, 0.05f, Sticks.SetKnobRatio);
+			DrawStickSlider(ref y, x, width, cn ? "鼠标大小" : "Pointer", Sticks.PointerSize, 0.5f, 2f, 0.05f, Sticks.SetPointerSize, times);
+			DrawStickSlider(ref y, x, width, cn ? "鼠标灵敏度" : "Mouse speed", Sticks.MouseSensitivity, 0.25f, 8f, 0.25f, Sticks.SetMouseSensitivity, times);
+			DrawStickSlider(ref y, x, width, cn ? "视角速度" : "View speed", Sticks.ViewSpeed, 0.2f, 3f, 0.1f, Sticks.SetViewSpeed, times);
+
+			bool fast = Sticks.Accelerate;
+			GUI.color = fast ? new Color(0.55f, 0.95f, 0.65f) : new Color(1f, 0.78f, 0.35f);
+			if (Widgets.ButtonText(new Rect(x, y, width, 26f), cn
+				? (fast ? "鼠标加速与平滑：开（推得越快走得越远）" : "鼠标加速与平滑：关（匀速）")
+				: (fast ? "Mouse acceleration and smoothing: ON" : "Mouse acceleration and smoothing: OFF")))
+			{
+				Sticks.SetAccelerate(!fast);
 			}
 			GUI.color = Color.white;
-			y += 40f;
+			y += 30f;
 
-			Text.Font = GameFont.Tiny;
-			Widgets.Label(new Rect(inner.x, y, inner.width, 70f), cn
-				? "屏幕右侧的「精」小标签用来展开/收起。板内单指滑动移动光标、轻点点击、双指上下滑滚动、长按右键；板底「左键拖拽」按住后可拖滑条、框选、拖物品。主菜单、模组列表和游戏内都可以使用；板外仍是原来的直接触摸。"
-				: "The small 'P' tab at the right edge opens/closes the pad. Drag one finger to move the pointer, tap to click, two fingers to scroll, hold for right click; hold the bottom-left zone to drag. It works on the main menu, mod list and in game; outside the pad touch is unchanged.");
+			bool vanilla = Sticks.VanillaMouse;
+			GUI.color = vanilla ? new Color(0.55f, 0.95f, 0.65f) : new Color(1f, 0.78f, 0.35f);
+			if (Widgets.ButtonText(new Rect(x, y, width, 26f), cn
+				? (vanilla ? "原版鼠标处理：开" : "原版鼠标处理：关（按触屏习惯）")
+				: (vanilla ? "Vanilla mouse handling: ON" : "Vanilla mouse handling: OFF (touch habits)")))
+			{
+				Sticks.SetVanillaMouse(!vanilla);
+			}
+			GUI.color = Color.white;
+			y += 30f;
+
+			if (Widgets.ButtonText(new Rect(x, y, width, 26f), cn ? "恢复默认位置与大小" : "Reset places and sizes"))
+			{
+				Sticks.ResetPlaces();
+				HudEditor.SetStatus(cn ? "摇杆已回到默认位置" : "Sticks back at their default places");
+			}
 			Text.Font = GameFont.Small;
-			y += 72f;
+			Widgets.EndScrollView();
+		}
 
-			Widgets.Label(new Rect(inner.x, y, 110f, 24f), cn ? "光标灵敏度" : "Sensitivity");
-			if (Widgets.ButtonText(new Rect(inner.x + 112f, y, 30f, 24f), "-"))
-			{
-				TouchPad.SetSensitivity(TouchPad.Sensitivity - 0.15f);
-			}
-			Widgets.Label(new Rect(inner.x + 148f, y, 62f, 24f), "×" + TouchPad.Sensitivity.ToString("F2"));
-			if (Widgets.ButtonText(new Rect(inner.x + 214f, y, 30f, 24f), "+"))
-			{
-				TouchPad.SetSensitivity(TouchPad.Sensitivity + 0.15f);
-			}
-			y += 34f;
-
-			if (Widgets.ButtonText(new Rect(inner.x, y, 160f, 26f), cn ? "光标回到屏幕中心" : "Center cursor"))
-			{
-				TouchPad.CenterCursor();
-			}
-			y += 34f;
-
+		/// <summary>One line: the name, the slider with its two steps, and the value.</summary>
+		private static void DrawStickSlider(ref float y, float x, float width, string label, float current, float min, float max, float step, Action<float> apply, Func<float, string> show = null)
+		{
 			Text.Font = GameFont.Tiny;
-			Widgets.Label(new Rect(inner.x, y, inner.width, 40f), cn
-				? "开关会写入 mobile.txt（touchPad=1/0）；也可以从 选项 → 界面 →「操作方式」选择「触控板（虚拟指针）」。"
-				: "The switch is saved to mobile.txt (touchPad); the launcher's Advanced → Engine tuning page toggles it too.");
+			TextAnchor oldAnchor = Text.Anchor;
+			Text.Anchor = TextAnchor.MiddleLeft;
+			Widgets.Label(new Rect(x, y + 3f, 78f, 18f), label);
+			GUI.color = new Color(0.95f, 0.82f, 0.38f);
+			Text.Anchor = TextAnchor.MiddleRight;
+			Widgets.Label(new Rect(x + width - 50f, y + 3f, 50f, 18f), show != null ? show(current) : Mathf.RoundToInt(current * 100f) + "%");
+			Text.Anchor = oldAnchor;
+			GUI.color = Color.white;
 			Text.Font = GameFont.Small;
+			if (DrawSteppedSlider(new Rect(x + 80f, y, width - 80f - 54f, 24f), current, min, max, step, 0.01f, out float next))
+			{
+				apply(next);
+			}
+			y += 27f;
 		}
 
 		private void DrawHudTab(Rect area, bool cn)

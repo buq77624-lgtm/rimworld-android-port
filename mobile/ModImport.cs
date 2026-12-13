@@ -102,6 +102,7 @@ namespace PortMobile
 		{
 			try
 			{
+				Settings.Flush(true);
 				Console.WriteLine("[mobile] restart: the activity is started again in a new process");
 				if (glfwAndroidRestart() != 0)
 				{
@@ -126,6 +127,7 @@ namespace PortMobile
 		{
 			try
 			{
+				Settings.Flush(true);
 				if (PortHooks.SelfContained.RestartRequested() && PortHooks.SelfContained.AskRestart("asked of the engine, then quit"))
 				{
 					return;
