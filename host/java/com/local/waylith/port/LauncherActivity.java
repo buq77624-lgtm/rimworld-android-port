@@ -116,6 +116,8 @@ public final class LauncherActivity extends Activity
 
     private final ExecutorService statsWorker = Executors.newSingleThreadExecutor();
     private boolean statsInFlight, statsRefreshPending, launcherResumed;
+    private boolean skipNextResumeRender = false;
+    private static volatile boolean perfProfileEnsured = false;
 
     private LauncherUi.Palette pal;
     private int activeTab = TAB_HOME;
@@ -542,7 +544,6 @@ public final class LauncherActivity extends Activity
             catch (Throwable ignored) {}
         }
         stats = LauncherBackend.collectStartupStats(this);
-        LauncherBackend.ensureInitialPerfProfileForDevice(this, stats.totalRamMb);
 
         if (getIntent() != null)
         {
@@ -554,6 +555,7 @@ public final class LauncherActivity extends Activity
         applySystemBarColors();
         if (activeTab == TAB_WORKSHOP) refreshLocalWorkshopDirsAsync();
         renderActiveTab();
+        skipNextResumeRender = true;
 
         boolean openedForImport = getIntent() != null && getIntent().getBooleanExtra(EXTRA_PROMPT_IMPORT_GAME, false);
         if (openedForImport)
@@ -602,7 +604,10 @@ public final class LauncherActivity extends Activity
             lastAiScan = AiTranslateService.latestScanResult;
         }
         wsServiceKnownRunning = isProcessRunning(":workshop");
-        wsSnapshot = LauncherBackend.readWorkshopState(this);
+        if (activeTab == TAB_WORKSHOP || wsServiceKnownRunning)
+        {
+            wsSnapshot = LauncherBackend.readWorkshopState(this);
+        }
         updateHeaderAndDockMeta();
         updateHeaderTaskPill();
         refreshTaskCenterIfShowing(true);
@@ -610,7 +615,11 @@ public final class LauncherActivity extends Activity
         {
             activeAdvRebuild.run();
         }
-        if (activeTab == TAB_HOME || (activeTab == TAB_FILES && "tex".equals(filesSubView)))
+        if (skipNextResumeRender)
+        {
+            skipNextResumeRender = false;
+        }
+        else if (activeTab == TAB_HOME || (activeTab == TAB_FILES && "tex".equals(filesSubView)))
         {
             renderActiveTab();
         }
@@ -991,14 +1000,22 @@ public final class LauncherActivity extends Activity
         }
         statsInFlight = true;
         statsRefreshPending = false;
+        final Context appCtx = getApplicationContext();
         final LauncherBackend.DashboardStats previous = stats;
+        final LauncherBackend.WorkshopStateSnapshot previousWs = wsSnapshot;
         statsWorker.execute(new Runnable()
         {
             @Override public void run()
             {
+                if (!perfProfileEnsured)
+                {
+                    LauncherBackend.ensureInitialPerfProfileForDevice(appCtx, previous != null ? previous.totalRamMb : 0L);
+                    perfProfileEnsured = true;
+                }
                 LauncherBackend.DashboardStats result = null;
-                try { result = LauncherBackend.collectStats(LauncherActivity.this); }
+                try { result = LauncherBackend.collectStats(appCtx); }
                 catch (RuntimeException e) { android.util.Log.w("RimeGua", "Launcher statistics unavailable", e); }
+                final LauncherBackend.WorkshopStateSnapshot wsBg = LauncherBackend.readWorkshopState(appCtx);
                 final LauncherBackend.DashboardStats fresh = result;
                 runOnUiThread(new Runnable()
                 {
@@ -1010,6 +1027,11 @@ public final class LauncherActivity extends Activity
                         {
                             statsRefreshPending = true;
                             return;
+                        }
+                        if (wsBg != null && wsSnapshot == previousWs)
+                        {
+                            wsSnapshot = wsBg;
+                            updateHeaderTaskPill();
                         }
                         if (fresh != null && stats == previous && !statsRefreshPending)
                         {
@@ -2501,6 +2523,11 @@ public final class LauncherActivity extends Activity
             switchTab(TAB_VER);
             promptImportGameMode(false);
             return;
+        }
+        if (!perfProfileEnsured)
+        {
+            LauncherBackend.ensureInitialPerfProfileForDevice(this, stats != null ? stats.totalRamMb : 0L);
+            perfProfileEnsured = true;
         }
         // Check live game process status synchronously (<2ms) so returning to an already-running game never reloads
         boolean gameAlive = LauncherBackend.isGameProcessRunning(this);

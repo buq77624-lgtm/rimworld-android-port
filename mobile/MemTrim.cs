@@ -245,7 +245,11 @@ namespace PortMobile
 				}
 				else
 				{
-					collection = "no collection: " + (swapped >> 10) + " MiB of the process is in swap (the collector's heap " + (before.HeapSizeBytes >> 20) + " MiB, committed " + (before.TotalCommittedBytes >> 20) + ")";
+					GC.Collect(1, GCCollectionMode.Forced, true, false);
+					GCMemoryInfo afterGen1 = GC.GetGCMemoryInfo();
+					collection = "gen1 only (swap " + (swapped >> 10) + " MiB): heap "
+						+ (before.HeapSizeBytes >> 20) + " -> " + (afterGen1.HeapSizeBytes >> 20)
+						+ " MiB in " + watch.Elapsed.TotalMilliseconds.ToString("0", CultureInfo.InvariantCulture) + " ms";
 				}
 				if (timing) mark = watch.ElapsedTicks;
 				mallopt(M_PURGE_ALL, 0);

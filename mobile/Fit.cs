@@ -564,7 +564,27 @@ namespace PortMobile
 		// By where the grid starts (the Architect's and a selection's apart).
 		private static readonly Dictionary<int, Fit> fits = new Dictionary<int, Fit>();
 		private static readonly List<Gizmo> all = new List<Gizmo>(), firsts = new List<Gizmo>(), groups = new List<Gizmo>();
-		private static readonly List<Command> shrinkables = new List<Command>();
+		private static bool[] groupVisible = new bool[64];
+		private static bool[] groupShrinkable = new bool[64];
+		private static float[] groupWidths = new float[64];
+		private static float[] groupShrunkSizes = new float[64];
+
+		private static void EnsureGroupScratch(int needed)
+		{
+			if (groupWidths.Length >= needed)
+			{
+				return;
+			}
+			int size = groupWidths.Length;
+			while (size < needed)
+			{
+				size *= 2;
+			}
+			groupVisible = new bool[size];
+			groupShrinkable = new bool[size];
+			groupWidths = new float[size];
+			groupShrunkSizes = new float[size];
+		}
 
 		public struct State
 		{
@@ -804,6 +824,24 @@ namespace PortMobile
 					groups[group] = gizmo;
 				}
 			}
+			int groupCount = groups.Count;
+			EnsureGroupScratch(groupCount);
+			for (int i = 0; i < groupCount; i++)
+			{
+				Gizmo gizmo = groups[i];
+				bool vis = gizmo.Visible;
+				groupVisible[i] = vis;
+				if (vis && gizmo is Command cmd && cmd.shrinkable)
+				{
+					groupShrinkable[i] = true;
+					groupShrunkSizes[i] = cmd.GetShrunkSize;
+				}
+				else
+				{
+					groupShrinkable[i] = false;
+					groupShrunkSizes[i] = 0f;
+				}
+			}
 			float room = UI.screenHeight - HudScale.BottomBarHeight - TopMargin, factor = Smallest;
 			for (float f = size; f >= Smallest - 0.001f; f -= 0.01f)
 			{
@@ -832,16 +870,17 @@ namespace PortMobile
 		/// </summary>
 		private static float LaidOutHeight(float startX, float f)
 		{
+			int count = groups.Count;
 			float right = startX + (UI.screenWidth - RightReserve - startX) / f, maxWidth = right - startX, x = startX;
-			int wraps = 0;
-			shrinkables.Clear();
-			foreach (Gizmo gizmo in groups)
+			int wraps = 0, shrinkCount = 0;
+			for (int i = 0; i < count; i++)
 			{
-				if (gizmo is Command command && command.shrinkable && command.Visible)
+				if (groupShrinkable[i])
 				{
-					shrinkables.Add(command);
+					shrinkCount++;
 				}
-				float width = gizmo.GetWidth(maxWidth);
+				float width = groups[i].GetWidth(maxWidth);
+				groupWidths[i] = width;
 				if (x + width > right)
 				{
 					x = startX;
@@ -849,16 +888,16 @@ namespace PortMobile
 				}
 				x += width + ColumnSpacing;
 			}
-			bool shrunk = wraps > 1 && shrinkables.Count > 1;
+			bool shrunk = wraps > 1 && shrinkCount > 1;
 			int rows = 1;
 			x = startX;
-			foreach (Gizmo gizmo in groups)
+			for (int i = 0; i < count; i++)
 			{
-				if (!gizmo.Visible || shrunk && gizmo is Command command && shrinkables.Contains(command))
+				if (!groupVisible[i] || (shrunk && groupShrinkable[i]))
 				{
 					continue;
 				}
-				float width = gizmo.GetWidth(maxWidth);
+				float width = groupWidths[i];
 				if (x + width > right)
 				{
 					x = startX;
@@ -872,9 +911,13 @@ namespace PortMobile
 				// y: where the small icons' line is, from the top row's top (upwards negative); each is drawn a line lower.
 				float lineX = x, y = 0f;
 				int lines = 0;
-				foreach (Command command in shrinkables)
+				for (int i = 0; i < count; i++)
 				{
-					float iconSize = command.GetShrunkSize;
+					if (!groupShrinkable[i])
+					{
+						continue;
+					}
+					float iconSize = groupShrunkSizes[i];
 					if (x + iconSize > right)
 					{
 						if (++lines > 1)

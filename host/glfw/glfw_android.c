@@ -182,6 +182,11 @@ static void record_touch(int type, int id, float x, float y)
 static struct android_app* g_app;
 static ANativeWindow* g_window;      // the activity's current window, NULL between TERM and INIT
 static int g_width, g_height;        // its size in pixels
+static float g_wantedFrameRate = -1.0f;
+static ANativeWindow* g_votedWindow = NULL;
+static float g_votedFrameRate = -1.0f;
+
+static int apply_frame_rate_vote(ANativeWindow* window, float framesPerSecond);
 // The size the game renders at (the options' Resolution on a phone: 1080p, 720p), 0 for the window's own. The engine is
 // told this size for its window and framebuffer; the Vulkan interposer gives it as the surface's current extent, and
 // Android scales the smaller swapchain to the window. Fingers, mice and the camera hole come in the window's pixels and
@@ -304,8 +309,17 @@ static void on_app_cmd(struct android_app* app, int32_t cmd)
     {
     case APP_CMD_INIT_WINDOW:
     {
+        ANativeWindow* reapplyWindow = NULL;
+        float reapplyRate = -1.0f;
         pthread_mutex_lock(&g_lock);
         g_window = app->window;
+        g_votedWindow = NULL;
+        if (g_wantedFrameRate >= 0.0f && g_window != NULL)
+        {
+            reapplyWindow = g_window;
+            reapplyRate = g_wantedFrameRate;
+            ANativeWindow_acquire(reapplyWindow);
+        }
         g_width = ANativeWindow_getWidth(app->window);
         g_height = ANativeWindow_getHeight(app->window);
         if (app->config) g_density = AConfiguration_getDensity(app->config) / 160.0f;
@@ -321,12 +335,18 @@ static void on_app_cmd(struct android_app* app, int32_t cmd)
         Event e = { EV_WINDOW_INIT, engine_width_locked(), engine_height_locked(), g_width, g_height, 0, 0, g_window };
         push_locked(&e);
         pthread_mutex_unlock(&g_lock);
+        if (reapplyWindow)
+        {
+            apply_frame_rate_vote(reapplyWindow, reapplyRate);
+            ANativeWindow_release(reapplyWindow);
+        }
         break;
     }
     case APP_CMD_TERM_WINDOW:
     {
         pthread_mutex_lock(&g_lock);
         g_window = NULL;
+        g_votedWindow = NULL;
         LOGI("glfw: window gone");
         Event t = { EV_WINDOW_TERM, 0, 0, 0, 0, 0, 0, NULL };
         push_locked(&t);
@@ -983,11 +1003,15 @@ API int glfwAndroidPerfHintConfig(int mainTid, int renderTid, int64_t targetNano
     setTarget(config, targetNanos);
     if (setEfficient) setEfficient(config, false);
     int graphics = (flags & 1) && setGraphics ? setGraphics(config, true) : -1;
+    pthread_mutex_lock(&g_lock);
     ANativeWindow* window = g_window;
+    if (window) ANativeWindow_acquire(window);
+    pthread_mutex_unlock(&g_lock);
     int surfaces = (flags & 2) && window && setSurfaces ? setSurfaces(config, &window, 1, NULL, 0) : -1;
     int timing = (flags & 4) && setAutoTiming ? setAutoTiming(config, true, true) : -1;
     void* session = NULL;
     int r = createSession(manager, config, &session);
+    if (window) ANativeWindow_release(window);
     if (release) release(config);
     g_hintSession = r == 0 ? session : NULL;
     LOGI("glfw: performance hint session (config, flags %d: graphics %d, surface %d, auto timing %d) for threads %d and %d, target %lld ns: %d %s",
@@ -1000,9 +1024,8 @@ API void glfwAndroidPerfReport(int64_t actualNanos)
     if (g_hintSession && g_hintReport && actualNanos > 0) g_hintReport(g_hintSession, actualNanos);
 }
 
-// The frame rate the game means to draw at, told to the compositor (ANativeWindow_setFrameRate, Android 11): the
-// display may then run at a multiple of it, and the phone's game service hears of it. 0 takes the vote back.
-API int glfwAndroidSetFrameRate(float framesPerSecond)
+// Caller passes an acquired ANativeWindow*; updates g_votedWindow/g_votedFrameRate on success.
+static int apply_frame_rate_vote(ANativeWindow* window, float framesPerSecond)
 {
     static int resolved;
     static int32_t (*setFrameRate)(ANativeWindow*, float, int8_t);
@@ -1012,15 +1035,48 @@ API int glfwAndroidSetFrameRate(float framesPerSecond)
         if (lib) setFrameRate = (int32_t (*)(ANativeWindow*, float, int8_t))dlsym(lib, "ANativeWindow_setFrameRate");
         resolved = 1;
     }
-    pthread_mutex_lock(&g_lock);
-    ANativeWindow* window = g_window;
-    pthread_mutex_unlock(&g_lock);
     if (!window || !setFrameRate) return 0;
-    static float last = -1.0f;
+    static ANativeWindow* lastLoggedWindow = NULL;
+    static float lastLoggedRate = -1.0f;
     int32_t r = setFrameRate(window, framesPerSecond, 0);
-    if (framesPerSecond != last) LOGI("glfw: frame rate %.0f told to the compositor: %d", framesPerSecond, (int)r);
-    last = framesPerSecond;
+    pthread_mutex_lock(&g_lock);
+    if (r == 0 && g_window == window)
+    {
+        g_votedWindow = window;
+        g_votedFrameRate = framesPerSecond;
+    }
+    else if (r != 0 && g_votedWindow == window)
+    {
+        g_votedWindow = NULL;
+    }
+    if (window != lastLoggedWindow || framesPerSecond != lastLoggedRate || r != 0)
+    {
+        LOGI("glfw: frame rate %.0f told to the compositor: %d", framesPerSecond, (int)r);
+        lastLoggedWindow = window;
+        lastLoggedRate = framesPerSecond;
+    }
+    pthread_mutex_unlock(&g_lock);
     return r == 0;
+}
+
+// The frame rate the game means to draw at, told to the compositor (ANativeWindow_setFrameRate, Android 11): the
+// display may then run at a multiple of it, and the phone's game service hears of it. 0 takes the vote back.
+API int glfwAndroidSetFrameRate(float framesPerSecond)
+{
+    pthread_mutex_lock(&g_lock);
+    g_wantedFrameRate = framesPerSecond;
+    ANativeWindow* window = g_window;
+    if (window != NULL && window == g_votedWindow && framesPerSecond == g_votedFrameRate)
+    {
+        pthread_mutex_unlock(&g_lock);
+        return 1;
+    }
+    if (window) ANativeWindow_acquire(window);
+    pthread_mutex_unlock(&g_lock);
+    if (!window) return 0;
+    int ok = apply_frame_rate_vote(window, framesPerSecond);
+    ANativeWindow_release(window);
+    return ok;
 }
 
 // The display's refresh rate at the moment (Display.getRefreshRate through the activity), 0 when it cannot be asked.
