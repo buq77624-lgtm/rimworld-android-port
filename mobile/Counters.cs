@@ -25,6 +25,7 @@ namespace PortMobile
 		private static float sampleStart = -1f, lastMemAt = -10f, tps, fps;
 		private static bool measured;
 		private static long rssMb, vramUsedMb, vramBudgetMb, vramCapMb;
+		private static int sysMemPct = -1;
 		private static bool vramValid;
 		private static Texture2D pixelTex;
 
@@ -255,11 +256,17 @@ namespace PortMobile
 				{
 					rssMb = kb >> 10;
 				}
+				sysMemPct = MemTrim.SystemMemUsedPercent();
 				vramValid = VramBudget.TrySampleLive(out vramUsedMb, out vramBudgetMb, out vramCapMb);
 			}
 		}
 
-		/// <summary>Top-center memory-only floating pill (RSS + VRAM) drawn on Repaint only (never intercepts touches).</summary>
+		private static string FormatGb(long mb)
+		{
+			return (mb / 1024f).ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + "G";
+		}
+
+		/// <summary>Top-center memory & VRAM load percentage pill drawn on Repaint only (never intercepts touches).</summary>
 		public static void OnGui()
 		{
 			if (!memOverlay || Event.current == null || Event.current.type != EventType.Repaint)
@@ -269,37 +276,40 @@ namespace PortMobile
 			try
 			{
 				SampleMemoryIfDue();
-				string text;
-				if (rssMb > 0 && vramValid && vramUsedMb > 0)
+				bool zh = Texts.Chinese;
+				int vramPct = (vramValid && vramCapMb > 0 && vramUsedMb > 0)
+					? (int)Math.Max(0L, Math.Min(999L, (vramUsedMb * 100L + vramCapMb / 2L) / vramCapMb))
+					: -1;
+
+				string ramPart = null;
+				if (rssMb > 0)
 				{
-					string vramLabel = vramCapMb > 0
-						? (vramUsedMb + "/" + vramCapMb + "M")
-						: (vramUsedMb + "M/" + (Texts.Chinese ? "不限" : "Unl"));
-					text = "RSS " + rssMb + "M  |  VRAM " + vramLabel;
+					ramPart = (zh ? "内存 " : "RAM ")
+						+ (sysMemPct >= 0 ? (sysMemPct + "% (" + FormatGb(rssMb) + ")") : (rssMb + "M"));
 				}
-				else if (rssMb > 0)
+				string vramPart = null;
+				if (vramValid && vramUsedMb > 0)
 				{
-					text = "RSS " + rssMb + "M";
-				}
-				else if (vramValid && vramUsedMb > 0)
-				{
-					string vramLabel = vramCapMb > 0
-						? (vramUsedMb + "/" + vramCapMb + "M")
-						: (vramUsedMb + "M/" + (Texts.Chinese ? "不限" : "Unl"));
-					text = "VRAM " + vramLabel;
-				}
-				else
-				{
-					return;
+					vramPart = (zh ? "显存 " : "VRAM ")
+						+ (vramCapMb > 0
+							? (vramPct + "% (" + FormatGb(vramUsedMb) + "/" + FormatGb(vramCapMb) + ")")
+							: (FormatGb(vramUsedMb) + "/" + (zh ? "不限" : "Unl")));
 				}
 
+				string text;
+				if (ramPart != null && vramPart != null) text = ramPart + "  |  " + vramPart;
+				else if (ramPart != null) text = ramPart;
+				else if (vramPart != null) text = vramPart;
+				else return;
+
 				Color textColor = Color.white;
-				if (vramValid && ((vramCapMb > 0 && vramUsedMb >= vramCapMb * 85 / 100)
-					|| (vramCapMb <= 0 && vramUsedMb >= 5200)))
+				if ((vramPct >= 92) || (sysMemPct >= 92) || (vramValid && vramCapMb <= 0 && vramUsedMb >= 5600))
 				{
-					textColor = (vramCapMb <= 0 && vramUsedMb >= 5600)
-						? new Color(1f, 0.48f, 0.44f)
-						: new Color(1f, 0.85f, 0.4f);
+					textColor = new Color(1f, 0.45f, 0.42f);
+				}
+				else if ((vramPct >= 80) || (sysMemPct >= 82) || (vramValid && vramCapMb <= 0 && vramUsedMb >= 4800))
+				{
+					textColor = new Color(1f, 0.85f, 0.4f);
 				}
 
 				GameFont oldFont = Text.Font;

@@ -166,6 +166,16 @@ namespace PortMobile
 			return ready && minutes > 0 ? Evict(minutes * 3600L, true, int.MaxValue, false) >> 20 : 0;
 		}
 
+		/// <summary>Emergency zero-GC eviction triggered by Android onTrimMemory / backgrounding. Returns MiB evicted.</summary>
+		internal static long EmergencyEvict(int olderThanSeconds)
+		{
+			if (!ready || olderThanSeconds < 0)
+			{
+				return 0;
+			}
+			return Evict(olderThanSeconds * 60L, true, 1024, true) >> 20;
+		}
+
 		private static void Report()
 		{
 			Console.WriteLine("[mobile] cold textures: " + broughtBack + " brought back since the last report, " + broughtBackMs.ToString("0.0", CultureInfo.InvariantCulture) + " ms in all, the slowest "

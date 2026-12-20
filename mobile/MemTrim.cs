@@ -57,6 +57,10 @@ namespace PortMobile
 		private static double[] probeAt = new double[0];
 		private static int probeNext;
 		private static readonly Stopwatch sinceLoad = new Stopwatch();
+		private static int trimPollCounter;
+		private static DateTime lastTrimReqUtc;
+		private static readonly Stopwatch sinceEmergencyTrim = new Stopwatch();
+		private static string trimReqPath;
 
 		internal static string AuditSummary()
 		{
@@ -73,6 +77,7 @@ namespace PortMobile
 		public static void Start(Harmony harmony)
 		{
 			enabled = Settings.Get("trimAfterLoad", 1) != 0;
+			trimReqPath = Path.Combine(AppContext.BaseDirectory, ".memtrim_req");
 			Settings.Changed += ReloadFromSettings;
 			harmony.Patch(AccessTools.Method(typeof(Game), nameof(Game.FinalizeInit)), postfix: new HarmonyMethod(typeof(MemTrim), nameof(AfterGameInit)));
 			// The defs loaded again without a restart (another language chosen): the same leftovers as after the start.
@@ -129,6 +134,10 @@ namespace PortMobile
 		/// <summary>Once a frame (the interface's postfix).</summary>
 		public static void OnFrame()
 		{
+			if (++trimPollCounter % 30 == 0)
+			{
+				PollExternalTrimSignal();
+			}
 			if (enabled && loaded != null && !LongEventHandler.AnyEventNowOrWaiting && ++framesAfterLoad >= trimFrames)
 			{
 				string after = loaded;
@@ -213,6 +222,138 @@ namespace PortMobile
 			return elapsed;
 		}
 
+		internal static int SystemMemUsedPercent()
+		{
+			try
+			{
+				long totalKb = 0, availKb = 0;
+				foreach (string line in File.ReadLines("/proc/meminfo"))
+				{
+					if (totalKb == 0 && line.StartsWith("MemTotal:", StringComparison.Ordinal))
+					{
+						totalKb = ParseMemInfoKb(line, "MemTotal:");
+					}
+					else if (availKb == 0 && line.StartsWith("MemAvailable:", StringComparison.Ordinal))
+					{
+						availKb = ParseMemInfoKb(line, "MemAvailable:");
+					}
+					if (totalKb > 0 && availKb > 0) break;
+				}
+				if (totalKb > 0 && availKb >= 0)
+				{
+					long usedKb = Math.Max(0L, totalKb - availKb);
+					return (int)Math.Max(0L, Math.Min(100L, (usedKb * 100L + totalKb / 2L) / totalKb));
+				}
+			}
+			catch
+			{
+			}
+			return -1;
+		}
+
+		private static long ParseMemInfoKb(string line, string key)
+		{
+			return long.TryParse(line.Substring(key.Length).Replace("kB", "").Trim(),
+				NumberStyles.Integer, CultureInfo.InvariantCulture, out long v) ? v : 0L;
+		}
+
+		private static long AvailableRamKb()
+		{
+			try
+			{
+				foreach (string line in File.ReadLines("/proc/meminfo"))
+				{
+					if (line.StartsWith("MemAvailable:", StringComparison.Ordinal))
+					{
+						return ParseMemInfoKb(line, "MemAvailable:");
+					}
+				}
+			}
+			catch
+			{
+			}
+			return 0;
+		}
+
+		private static void PollExternalTrimSignal()
+		{
+			try
+			{
+				if (string.IsNullOrEmpty(trimReqPath) || !File.Exists(trimReqPath))
+				{
+					return;
+				}
+				DateTime mtime = File.GetLastWriteTimeUtc(trimReqPath);
+				if (mtime == lastTrimReqUtc)
+				{
+					return;
+				}
+				lastTrimReqUtc = mtime;
+				string content = File.ReadAllText(trimReqPath).Trim();
+				if (string.IsNullOrEmpty(content))
+				{
+					return;
+				}
+				int nl = content.IndexOf('\n');
+				if (nl >= 0) content = content.Substring(0, nl).Trim();
+				string[] parts = content.Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
+				if (parts.Length >= 2 && parts[0] == "trim" && int.TryParse(parts[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out int level))
+				{
+					int evictSec = level >= 15 ? 15 : (level >= 10 ? 30 : 60);
+					SafeEmergencyTrim("system trim level " + level, evictSec, level >= 15);
+				}
+				else if (parts.Length >= 2 && parts[0] == "bg" && parts[1] == "1")
+				{
+					if (Settings.Get("pauseOnBackground", 1) != 0
+						&& Current.ProgramState == ProgramState.Playing
+						&& Find.TickManager != null
+						&& Find.TickManager.CurTimeSpeed != TimeSpeed.Paused)
+					{
+						Find.TickManager.CurTimeSpeed = TimeSpeed.Paused;
+						Console.WriteLine("[mobile] paused game tick on background");
+					}
+					SafeEmergencyTrim("background", 60, false);
+				}
+			}
+			catch (Exception)
+			{
+			}
+		}
+
+		private static void SafeEmergencyTrim(string reason, int evictSeconds, bool allowGen1)
+		{
+			try
+			{
+				if (sinceEmergencyTrim.IsRunning && sinceEmergencyTrim.Elapsed.TotalSeconds < 8.0)
+				{
+					return;
+				}
+				sinceEmergencyTrim.Restart();
+				ReadResidentAndSwap(out long residentBefore, out long swapped);
+				int xmlNodes = DropXmlLeftovers();
+				int pooled = EmptyArrayPools();
+				long packBytes = LetGoOfPackPages();
+				mallopt(M_PURGE_ALL, 0);
+				long textures = ColdTextures.EmergencyEvict(evictSeconds);
+				if (allowGen1 && swapped < swapLimitKb)
+				{
+					GC.Collect(1, GCCollectionMode.Forced, false, false);
+				}
+				long residentAfter = StatusKb("VmRSS:");
+				Console.WriteLine("[mobile] emergency trim (" + reason + "): "
+					+ pooled + " pooled arrays"
+					+ (xmlNodes > 0 ? ", " + xmlNodes + " XML nodes" : "")
+					+ "; resident " + (residentBefore >> 10) + " -> " + (residentAfter >> 10) + " MiB"
+					+ ", swap " + (swapped >> 10) + " MiB"
+					+ ", packs " + (packBytes >> 20) + " MiB"
+					+ ", textures " + textures + " MiB");
+			}
+			catch (Exception e)
+			{
+				Console.WriteLine("[mobile] emergency trim failed: " + e.Message);
+			}
+		}
+
 		public static void Now(string after)
 		{
 			try
@@ -222,11 +363,19 @@ namespace PortMobile
 				bool timing = Settings.Get("trimTiming", false);
 				long mark = timing ? watch.ElapsedTicks : 0;
 				long gc1 = 0, finalizers = 0, gc2 = 0;
-				GCMemoryInfo before = GC.GetGCMemoryInfo();
 				int xmlNodes = DropXmlLeftovers();
 				int pooled = EmptyArrayPools();
+				long packBytes = LetGoOfPackPages();
+				long packs = timing ? Lap(watch, ref mark) : 0;
+				long textures = ColdTextures.AfterLoad();
+				long evict = timing ? Lap(watch, ref mark) : 0;
+				mallopt(M_PURGE_ALL, 0);
+				long purge = timing ? Lap(watch, ref mark) : 0;
+				GCMemoryInfo before = GC.GetGCMemoryInfo();
+				bool allowFullGc = swapped < swapLimitKb
+					|| (after == "the start" && swapped < 1536L * 1024L && AvailableRamKb() >= 2048L * 1024L);
 				string collection;
-				if (swapped < swapLimitKb)
+				if (allowFullGc)
 				{
 					// Twice with the finalizers in between: what a finalizer still held goes with the second one, which is the one that moves the large objects.
 					if (timing) mark = watch.ElapsedTicks;
@@ -239,6 +388,7 @@ namespace PortMobile
 					// against the next large allocations, sized by what the load needed.)
 					GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, true, true);
 					if (timing) gc2 = Lap(watch, ref mark);
+					mallopt(M_PURGE_ALL, 0);
 					GCMemoryInfo collected = GC.GetGCMemoryInfo();
 					collection = "the collector's heap " + (before.HeapSizeBytes >> 20) + " -> " + (collected.HeapSizeBytes >> 20) + " MiB (committed " + (before.TotalCommittedBytes >> 20) + " -> "
 						+ (collected.TotalCommittedBytes >> 20) + ", large objects " + (before.GenerationInfo[3].SizeAfterBytes >> 20) + " -> " + (collected.GenerationInfo[3].SizeAfterBytes >> 20) + ") in " + watch.Elapsed.TotalMilliseconds.ToString("0", CultureInfo.InvariantCulture) + " ms";
@@ -246,24 +396,18 @@ namespace PortMobile
 				else
 				{
 					GC.Collect(1, GCCollectionMode.Forced, true, false);
+					mallopt(M_PURGE_ALL, 0);
 					GCMemoryInfo afterGen1 = GC.GetGCMemoryInfo();
 					collection = "gen1 only (swap " + (swapped >> 10) + " MiB): heap "
 						+ (before.HeapSizeBytes >> 20) + " -> " + (afterGen1.HeapSizeBytes >> 20)
 						+ " MiB in " + watch.Elapsed.TotalMilliseconds.ToString("0", CultureInfo.InvariantCulture) + " ms";
 				}
-				if (timing) mark = watch.ElapsedTicks;
-				mallopt(M_PURGE_ALL, 0);
-				long purge = timing ? Lap(watch, ref mark) : 0;
-				long textures = ColdTextures.AfterLoad();
-				long evict = timing ? Lap(watch, ref mark) : 0;
-				long packBytes = LetGoOfPackPages();
 				if (timing)
 				{
-					long packs = Lap(watch, ref mark);
 					double ms = 1000.0 / Stopwatch.Frequency;
 					Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
 						"[mobile] trim after {0} (ms): GC1 {1:F1}, finalizers {2:F1}, GC2 {3:F1}, purge {4:F1}, textures {5:F1}, packs {6:F1}; GC skipped: {7}",
-						after, gc1 * ms, finalizers * ms, gc2 * ms, purge * ms, evict * ms, packs * ms, swapped >= swapLimitKb));
+						after, gc1 * ms, finalizers * ms, gc2 * ms, purge * ms, evict * ms, packs * ms, !allowFullGc));
 				}
 				long residentAfter = StatusKb("VmRSS:");
 				Console.WriteLine("[mobile] after " + after + ": " + collection + ", " + pooled + " pooled arrays let go" + (xmlNodes > 0 ? ", the defs' XML released (" + xmlNodes + " nodes were held)" : "") + "; " + (packBytes >> 20) + " MiB of asset pack mappings let go"

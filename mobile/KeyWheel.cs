@@ -2164,6 +2164,48 @@ namespace PortMobile
 			}
 		}
 
+		private static int cachedSigFrame = -1, cachedSigValue;
+		private static int cachedChoicesSig = -1, cachedChoicesMods = -1;
+		private static bool cachedChoicesCn;
+		private static List<Choice> cachedChoices;
+
+		internal static int ChoiceSignature()
+		{
+			int frame = Time.frameCount;
+			if (frame == cachedSigFrame)
+			{
+				return cachedSigValue;
+			}
+			unchecked
+			{
+				int h = 17;
+				List<KeyBindingDef> defs = DefDatabase<KeyBindingDef>.AllDefsListForReading;
+				int count = defs != null ? defs.Count : 0;
+				h = h * 31 + count;
+				for (int i = 0; i < count; i++)
+				{
+					h = h * 31 + (int)BoundKey(defs[i]);
+				}
+				h = h * 31 + (LanguageDatabase.activeLanguage != null ? LanguageDatabase.activeLanguage.GetHashCode() : 0);
+				cachedSigFrame = frame;
+				cachedSigValue = h;
+				return h;
+			}
+		}
+
+		internal static IReadOnlyList<Choice> GetCachedChoices(int mods, bool chinese)
+		{
+			int sig = ChoiceSignature();
+			if (cachedChoices == null || cachedChoicesSig != sig || cachedChoicesMods != mods || cachedChoicesCn != chinese)
+			{
+				cachedChoices = new List<Choice>(BuildChoices(mods, chinese));
+				cachedChoicesSig = sig;
+				cachedChoicesMods = mods;
+				cachedChoicesCn = chinese;
+			}
+			return cachedChoices;
+		}
+
 		internal static string DescribeBound(WheelKey key, bool chinese)
 		{
 			if (key.IsRaw)
@@ -2201,6 +2243,12 @@ namespace PortMobile
 		private Vector2 chosenScroll, allScroll;
 		private string search = "";
 		private bool withCtrl, withShift, withAlt;
+		private int cachedMods = -1, cachedSig = -1, cachedChosenSig;
+		private bool cachedCn;
+		private string cachedNeedle;
+		private float cachedAllHeight;
+		private readonly HashSet<string> chosenSet = new HashSet<string>();
+		private readonly List<KeyWheel.Choice> cachedAll = new List<KeyWheel.Choice>();
 
 		public Dialog_KeyWheel()
 		{
@@ -2280,46 +2328,92 @@ namespace PortMobile
 			int mods = (withCtrl ? LatchedKey.Ctrl.Mod : 0) | (withShift ? LatchedKey.Shift.Mod : 0) | (withAlt ? LatchedKey.Alt.Mod : 0);
 			var allRect = new Rect(right.x, comboRow.yMax + 2f, right.width, right.yMax - comboRow.yMax - 2f);
 			string needle = search.Trim();
-			var chosen = new HashSet<string>(keys.Select(k => k.Name));
-			List<KeyWheel.Choice> all = KeyWheel.BuildChoices(mods, chinese)
-				.Where(c => c.Key != null && !chosen.Contains(c.Key.Name) && (needle.Length == 0 || c.Text.IndexOf(needle, StringComparison.OrdinalIgnoreCase) >= 0 || c.Key.Name.IndexOf(needle, StringComparison.OrdinalIgnoreCase) >= 0))
-				.ToList();
-			float allHeight = (mods != 0 ? 30f : 0f) + all.Count * 32f + 8f;
-			for (int i = 0; i < all.Count; i++)
+			int chosenSig = 17;
+			unchecked
 			{
-				if (i == 0 || all[i].Category != all[i - 1].Category)
+				chosenSig = chosenSig * 31 + keys.Count;
+				for (int i = 0; i < keys.Count; i++)
 				{
-					allHeight += 30f;
+					chosenSig = chosenSig * 31 + (keys[i].Name != null ? keys[i].Name.GetHashCode() : 0);
 				}
 			}
-			var allView = new Rect(0f, 0f, allRect.width - 16f, Math.Max(allRect.height, allHeight));
+			int sig = KeyWheel.ChoiceSignature();
+			if (cachedMods != mods || cachedCn != chinese || cachedSig != sig || cachedChosenSig != chosenSig || !string.Equals(cachedNeedle, needle, StringComparison.Ordinal))
+			{
+				chosenSet.Clear();
+				for (int i = 0; i < keys.Count; i++)
+				{
+					chosenSet.Add(keys[i].Name);
+				}
+				cachedAll.Clear();
+				IReadOnlyList<KeyWheel.Choice> raw = KeyWheel.GetCachedChoices(mods, chinese);
+				for (int i = 0; i < raw.Count; i++)
+				{
+					KeyWheel.Choice c = raw[i];
+					if (c.Key == null || chosenSet.Contains(c.Key.Name))
+					{
+						continue;
+					}
+					if (needle.Length > 0 && c.Text.IndexOf(needle, StringComparison.OrdinalIgnoreCase) < 0 && c.Key.Name.IndexOf(needle, StringComparison.OrdinalIgnoreCase) < 0)
+					{
+						continue;
+					}
+					cachedAll.Add(c);
+				}
+				float h = (mods != 0 ? 30f : 0f) + cachedAll.Count * 32f + 8f;
+				for (int i = 0; i < cachedAll.Count; i++)
+				{
+					if (i == 0 || cachedAll[i].Category != cachedAll[i - 1].Category)
+					{
+						h += 30f;
+					}
+				}
+				cachedAllHeight = h;
+				cachedMods = mods;
+				cachedCn = chinese;
+				cachedSig = sig;
+				cachedChosenSig = chosenSig;
+				cachedNeedle = needle;
+			}
+			var allView = new Rect(0f, 0f, allRect.width - 16f, Math.Max(allRect.height, cachedAllHeight));
 			Widgets.DrawMenuSection(allRect);
 			Widgets.BeginScrollView(allRect, ref allScroll, allView);
 			float y = 0f;
+			float visTop = allScroll.y - 4f, visBot = allScroll.y + allRect.height + 4f;
 			if (mods != 0)
 			{
-				GUI.color = new Color(0.7f, 0.85f, 1f);
-				Widgets.Label(new Rect(6f, y + 4f, allView.width - 12f, 26f), chinese ? "现在点下面的按键会添加组合键（" + KeyWheel.ModifierText(mods) + "…）" : "A tap below adds a combination (" + KeyWheel.ModifierText(mods) + "...)");
-				GUI.color = Color.white;
+				if (y + 30f >= visTop && y <= visBot)
+				{
+					GUI.color = new Color(0.7f, 0.85f, 1f);
+					Widgets.Label(new Rect(6f, y + 4f, allView.width - 12f, 26f), chinese ? "现在点下面的按键会添加组合键（" + KeyWheel.ModifierText(mods) + "…）" : "A tap below adds a combination (" + KeyWheel.ModifierText(mods) + "...)");
+					GUI.color = Color.white;
+				}
 				y += 30f;
 			}
 			string lastCategory = null;
-			foreach (KeyWheel.Choice choice in all)
+			for (int i = 0; i < cachedAll.Count; i++)
 			{
+				KeyWheel.Choice choice = cachedAll[i];
 				if (choice.Category != lastCategory)
 				{
 					lastCategory = choice.Category;
-					GUI.color = new Color(1f, 0.85f, 0.5f);
-					Widgets.Label(new Rect(6f, y + 4f, allView.width, 26f), choice.Category);
-					GUI.color = Color.white;
+					if (y + 30f >= visTop && y <= visBot)
+					{
+						GUI.color = new Color(1f, 0.85f, 0.5f);
+						Widgets.Label(new Rect(6f, y + 4f, allView.width, 26f), choice.Category);
+						GUI.color = Color.white;
+					}
 					y += 30f;
 				}
-				var row = new Rect(0f, y, allView.width, 32f);
-				Widgets.Label(new Rect(row.x + 14f, row.y + 3f, row.width - 20f, 28f), choice.Text);
-				if (Widgets.ButtonInvisible(row))
+				if (y + 32f >= visTop && y <= visBot)
 				{
-					keys.Add(choice.Key);
-					changed = true;
+					var row = new Rect(0f, y, allView.width, 32f);
+					Widgets.Label(new Rect(row.x + 14f, row.y + 3f, row.width - 20f, 28f), choice.Text);
+					if (Widgets.ButtonInvisible(row))
+					{
+						keys.Add(choice.Key);
+						changed = true;
+					}
 				}
 				y += 32f;
 			}

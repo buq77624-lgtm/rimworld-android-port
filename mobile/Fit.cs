@@ -548,6 +548,7 @@ namespace PortMobile
 		{
 			public int count = -1, screenWidth, screenHeight, rows;
 			public float factor = 1f, size = 1f, reserve, bottomBar;
+			public LoadedLanguage language;
 		}
 
 		// The selection's commands: the size chosen and the most rows (0: any), and whether they are being drawn now.
@@ -770,20 +771,22 @@ namespace PortMobile
 			}
 			float reserve = RightReserve;
 			float bottomBar = HudScale.BottomBarHeight;
+			LoadedLanguage lang = LanguageDatabase.activeLanguage;
 			if (gizmos is ICollection<Gizmo> collection
 				&& fit.count == collection.Count && fit.screenWidth == UI.screenWidth && fit.screenHeight == UI.screenHeight
-				&& fit.size == size && fit.rows == rows && fit.reserve == reserve && fit.bottomBar == bottomBar)
+				&& fit.size == size && fit.rows == rows && fit.reserve == reserve && fit.bottomBar == bottomBar && fit.language == lang)
 			{
 				return fit.factor;
 			}
 			all.Clear();
 			all.AddRange(gizmos);
-			if (fit.count == all.Count && fit.screenWidth == UI.screenWidth && fit.screenHeight == UI.screenHeight && fit.size == size && fit.rows == rows && fit.reserve == reserve && fit.bottomBar == bottomBar)
+			if (fit.count == all.Count && fit.screenWidth == UI.screenWidth && fit.screenHeight == UI.screenHeight && fit.size == size && fit.rows == rows && fit.reserve == reserve && fit.bottomBar == bottomBar && fit.language == lang)
 			{
 				return fit.factor;
 			}
 			fit.reserve = reserve;
 			fit.bottomBar = bottomBar;
+			fit.language = lang;
 			fit.count = all.Count;
 			fit.screenWidth = UI.screenWidth;
 			fit.screenHeight = UI.screenHeight;

@@ -2171,7 +2171,9 @@ final class LauncherBackend
             if (ram <= 0L || ram <= 18000L) return "5";
             return "0";
         }
-        return (ram > 0L && ram <= 8500L) ? "7" : "0";
+        if (ram > 0L && ram <= 8500L) return "7";
+        if (ram > 0L && ram <= 12800L) return "5";
+        return "0";
     }
 
     /** Matches host/host.c effective DOTNET_EnableWriteXorExecute=0 fallback semantics. */
@@ -2225,23 +2227,77 @@ final class LauncherBackend
         applyPerfProfile(c, profile, readTotalRamMb(c));
     }
 
+    static String recommendedHeapHardLimitHex(long totalRamMb, boolean lowMem)
+    {
+        if (lowMem)
+        {
+            if (totalRamMb > 0L && totalRamMb <= 8500L) return "0x78000000";
+            if (totalRamMb > 0L && totalRamMb <= 12800L) return "0xA0000000";
+            return "0x100000000";
+        }
+        if (totalRamMb > 0L && totalRamMb <= 8500L) return "0x90000000";
+        if (totalRamMb > 0L && totalRamMb <= 12800L) return "0xD0000000";
+        return "";
+    }
+
+    static String formatHeapLimitLabel(String hex)
+    {
+        if (hex == null || hex.trim().isEmpty()) return "不限";
+        String k = hex.trim().toLowerCase(Locale.US);
+        if ("0x78000000".equals(k)) return "1.88G";
+        if ("0x90000000".equals(k)) return "2.25G";
+        if ("0xa0000000".equals(k)) return "2.5G";
+        if ("0xd0000000".equals(k)) return "3.25G";
+        if ("0x100000000".equals(k)) return "4G";
+        if ("0x140000000".equals(k)) return "5G";
+        return hex.trim();
+    }
+
+    static String effectiveHeapHardLimitHex(Context c, long totalRamMb)
+    {
+        File env = runtimeEnvFile(c);
+        String raw = getKv(env, "DOTNET_GCHeapHardLimit", "");
+        if (!raw.isEmpty()) return raw;
+        long totalMb = totalRamMb > 0L ? totalRamMb : readTotalRamMb(c);
+        return recommendedHeapHardLimitHex(totalMb, false);
+    }
+
     static void applyPerfProfile(Context c, String profile, long totalRamMb)
     {
         File env = runtimeEnvFile(c);
+        File mob = mobileTxtFile(c);
         long totalMb = totalRamMb > 0L ? totalRamMb : readTotalRamMb(c);
 
         boolean mtkGuard = isDimensityGuardActive(c);
         boolean qcomLowRamGuard = isSnapdragonGuardActive(c) && totalMb > 0L && totalMb <= 8500L;
-        String safeGcNonLow = mtkGuard
-            ? ((totalMb > 0L && totalMb <= 10500L) ? "7" : ((totalMb <= 0L || totalMb <= 18000L) ? "5" : "0"))
-            : (qcomLowRamGuard ? "7" : "0");
+        String safeGcNonLow;
+        if (mtkGuard)
+        {
+            safeGcNonLow = (totalMb > 0L && totalMb <= 10500L) ? "7" : ((totalMb <= 0L || totalMb <= 18000L) ? "5" : "0");
+        }
+        else if (qcomLowRamGuard)
+        {
+            safeGcNonLow = "7";
+        }
+        else
+        {
+            safeGcNonLow = (totalMb > 0L && totalMb <= 12800L) ? "5" : "0";
+        }
         boolean capGen0 = (mtkGuard && totalMb <= 12800L) || qcomLowRamGuard;
+        boolean tightDevice = totalMb > 0L && totalMb <= 8500L;
+        String recHeap = recommendedHeapHardLimitHex(totalMb, false);
         if ("fast".equals(profile))
         {
             setKv(env, "DOTNET_TieredPGO", "0");
             setKv(env, "DOTNET_TC_QuickJitForLoops", "1");
             setKv(env, "DOTNET_GCgen0size", capGen0 ? "0x2000000" : "0x4000000");
             setKv(env, "DOTNET_GCConserveMemory", safeGcNonLow);
+            if (recHeap.isEmpty()) removeKv(env, "DOTNET_GCHeapHardLimit");
+            else setKv(env, "DOTNET_GCHeapHardLimit", recHeap);
+            setKv(mob, "trimAfterLoad", "1");
+            setKv(mob, "trimSwapLimit", tightDevice ? "256" : "512");
+            setKv(mob, "coldTextureMinutes", tightDevice ? "4" : "10");
+            setKv(mob, "keepTemporaries", tightDevice ? "16" : "32");
         }
         else if ("lowmem".equals(profile))
         {
@@ -2250,6 +2306,11 @@ final class LauncherBackend
             setKv(env, "DOTNET_TC_QuickJitForLoops", "1");
             setKv(env, "DOTNET_GCgen0size", ultraTight ? "0x1800000" : "0x2000000");
             setKv(env, "DOTNET_GCConserveMemory", ultraTight ? "9" : "7");
+            setKv(env, "DOTNET_GCHeapHardLimit", recommendedHeapHardLimitHex(totalMb, true));
+            setKv(mob, "trimAfterLoad", "1");
+            setKv(mob, "trimSwapLimit", "256");
+            setKv(mob, "coldTextureMinutes", "4");
+            setKv(mob, "keepTemporaries", "16");
         }
         else
         {
@@ -2258,6 +2319,12 @@ final class LauncherBackend
             setKv(env, "DOTNET_TC_QuickJitForLoops", "1");
             setKv(env, "DOTNET_GCgen0size", capGen0 ? "0x2000000" : "0x4000000");
             setKv(env, "DOTNET_GCConserveMemory", safeGcNonLow);
+            if (recHeap.isEmpty()) removeKv(env, "DOTNET_GCHeapHardLimit");
+            else setKv(env, "DOTNET_GCHeapHardLimit", recHeap);
+            setKv(mob, "trimAfterLoad", "1");
+            setKv(mob, "trimSwapLimit", tightDevice ? "256" : "512");
+            setKv(mob, "coldTextureMinutes", tightDevice ? "4" : "10");
+            setKv(mob, "keepTemporaries", tightDevice ? "16" : "32");
         }
         if (mtkGuard)
         {
@@ -2284,7 +2351,9 @@ final class LauncherBackend
         String genLabel = "0x1800000".equalsIgnoreCase(gen0) ? "24M"
             : ("0x2000000".equalsIgnoreCase(gen0) ? "32M"
             : ("0x4000000".equalsIgnoreCase(gen0) ? "64M" : gen0));
-        return ("0".equals(pgo) ? "热点关" : "热点开") + " · GC" + gc + " · " + genLabel;
+        String heapHex = effectiveHeapHardLimitHex(c, 0L);
+        String heapPart = heapHex.isEmpty() ? "堆不限" : ("堆顶" + formatHeapLimitLabel(heapHex));
+        return ("0".equals(pgo) ? "热点关" : "热点开") + " · GC" + gc + " · " + genLabel + " · " + heapPart;
     }
 
     static int countCustomAdvancedOverrides(Context c)
@@ -3083,7 +3152,7 @@ final class LauncherBackend
         StringBuilder sb = new StringBuilder();
         sb.append("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n");
         sb.append("<ModsConfigData>\n");
-        sb.append("  <version>").append(xmlEscape(version != null && !version.isEmpty() ? version : "1.7.5028")).append("</version>\n");
+        sb.append("  <version>").append(xmlEscape(version != null && !version.isEmpty() ? version : "1.7.5036")).append("</version>\n");
         sb.append("  <activeMods>\n");
         for (String id : activeIds)
         {
@@ -3227,7 +3296,7 @@ final class LauncherBackend
             int nl = ver.indexOf('\n');
             if (nl > 0) ver = ver.substring(0, nl).trim();
         }
-        if (ver.isEmpty()) ver = "1.7.5028";
+        if (ver.isEmpty()) ver = "1.7.5036";
 
         StringBuilder metaIds = new StringBuilder();
         StringBuilder metaSteamIds = new StringBuilder();
@@ -8708,7 +8777,7 @@ final class LauncherBackend
         StringBuilder sb = new StringBuilder();
         sb.append("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n");
         sb.append("<ModsConfigData>\n");
-        sb.append("  <version>").append(xmlEscape(!ver.isEmpty() ? ver : "1.7.5005 rev1082")).append("</version>\n");
+        sb.append("  <version>").append(xmlEscape(!ver.isEmpty() ? ver : "1.7.5036")).append("</version>\n");
         sb.append("  <activeMods>\n");
         for (String id : newActiveIds)
         {

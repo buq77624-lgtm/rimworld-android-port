@@ -297,6 +297,43 @@ public final class MainActivity extends NativeActivity
     }
 
     private boolean resumed, focusLossTrailed;
+    private long lastTrimSignalMs;
+
+    private void writeMemTrimSignal(String cmd)
+    {
+        try
+        {
+            long now = android.os.SystemClock.uptimeMillis();
+            if (cmd.startsWith("trim ") && now - lastTrimSignalMs < 3000L)
+            {
+                return;
+            }
+            if (cmd.startsWith("trim "))
+            {
+                lastTrimSignalMs = now;
+            }
+            File gameDir = new File(getExternalFilesDir(null), "game");
+            if (!gameDir.isDirectory())
+            {
+                return;
+            }
+            File tmp = new File(gameDir, ".memtrim_req.tmp");
+            File dst = new File(gameDir, ".memtrim_req");
+            FileOutputStream fos = new FileOutputStream(tmp);
+            try
+            {
+                fos.write((cmd + " " + now + "\n").getBytes("UTF-8"));
+            }
+            finally
+            {
+                fos.close();
+            }
+            tmp.renameTo(dst);
+        }
+        catch (Throwable ignored)
+        {
+        }
+    }
 
     // In the trail (logs/import.txt, in the zip of "导出日志"): when the app was away, and when the system wanted memory
     // back, to read a report against (the game's own record, logs/record.txt, shows the gap in its frames).
@@ -542,6 +579,10 @@ public final class MainActivity extends NativeActivity
     {
         super.onTrimMemory(level);
         Diagnostics.trail(this, "the system asks for memory back (level " + level + ")");
+        if (level >= TRIM_MEMORY_RUNNING_MODERATE)
+        {
+            writeMemTrimSignal("trim " + level);
+        }
     }
 
     private static final int PICK_FILES = 7101, PICK_FOLDER = 7102;

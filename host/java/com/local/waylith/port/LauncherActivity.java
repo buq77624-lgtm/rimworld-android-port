@@ -139,6 +139,24 @@ public final class LauncherActivity extends Activity
     private boolean showAllAiMods = false;
     private android.graphics.Bitmap geminiAvatarBmp;
     private int geminiPokeIdx = 0;
+    private android.graphics.Bitmap baAronaBmp;
+    private android.graphics.Bitmap baPlanaBmp;
+    private boolean baBmpLoadedDark = false;
+    private int baPokeIdx = 0;
+
+    private static final String[] BA_POKE_LINES_ARONA = {
+        "老师，什亭之匣已就绪——今天打算开启哪个殖民地存档呢？",
+        "晴空高对比界面已加载，模组与排序状态都在掌控之中哦～",
+        "已确认 1.7.5036 环境兼容，点按右侧即可切换普拉娜暗色主题。",
+        "零报错开局是最棒的汇报！需要重排模组或下载工坊内容随时吩咐～"
+    };
+
+    private static final String[] BA_POKE_LINES_PLANA = {
+        "老师，夜间低噪护眼配色已启用，系统调度与内存监测待命中。",
+        "已同步核心补丁与后台回收策略，大型存档请安心继续调试。",
+        "什亭之匣静默监视中。需要高亮度日间界面时，可随时切回阿罗娜。",
+        "当前核心运行参数稳定，未检测到异常阻断信号。"
+    };
 
     private static final String[] GEMINI_BOOT_QUOTES = {
         "喵～运行时醒啦，殖民地正在开灯。",
@@ -690,6 +708,16 @@ public final class LauncherActivity extends Activity
             geminiAvatarBmp.recycle();
             geminiAvatarBmp = null;
         }
+        if (baAronaBmp != null && !baAronaBmp.isRecycled())
+        {
+            baAronaBmp.recycle();
+            baAronaBmp = null;
+        }
+        if (baPlanaBmp != null && !baPlanaBmp.isRecycled())
+        {
+            baPlanaBmp.recycle();
+            baPlanaBmp = null;
+        }
         if (rootFrame != null) rootFrame.removeAllViews();
         super.onDestroy();
         if (handedOffToGame && !isAnyInstanceAlive() && !AiTranslateService.running && !LauncherTaskManager.hasRunningTasks())
@@ -832,16 +860,107 @@ public final class LauncherActivity extends Activity
         renderActiveTab();
     }
 
+    private static String normalizeUiStyle(String style)
+    {
+        if ("gemini".equals(style)) return "gemini";
+        if ("ba".equals(style)) return "ba";
+        return "default";
+    }
+
+    private static String uiStyleLabel(String style, boolean dark)
+    {
+        if ("gemini".equals(style)) return "双子星";
+        if ("ba".equals(style)) return dark ? "夏莱 · 普拉娜" : "夏莱 · 阿罗娜";
+        return "默认极简";
+    }
+
+    private static String bgPresetLabel(String preset, boolean dark)
+    {
+        if ("arona_sky".equals(preset)) return "阿罗娜 · 晴空蚀刻";
+        if ("plana_night".equals(preset)) return "普拉娜 · 深夜绯环";
+        if ("schale_duo".equals(preset)) return "夏莱 · 双人蚀刻";
+        if ("vector".equals(preset)) return "纯净矢量背景（无背景图）";
+        return dark ? "自动跟随（普拉娜夜幕）" : "自动跟随（阿罗娜晴空）";
+    }
+
+    private void applyBgPreset(String preset)
+    {
+        String clean = ("arona_sky".equals(preset) || "plana_night".equals(preset)
+            || "schale_duo".equals(preset) || "vector".equals(preset)) ? preset : "auto";
+        getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString("ba_bg_style", clean).apply();
+        if (backdrop != null)
+        {
+            backdrop.setTheme(pal.dark, pal.uiStyle, clean);
+        }
+        renderActiveTab();
+        toast("已切换背景：" + bgPresetLabel(clean, pal.dark));
+    }
+
+    private void showBgPresetPickerDialog()
+    {
+        final String cur = getSharedPreferences(PREFS, MODE_PRIVATE).getString("ba_bg_style", "auto");
+        List<String> labels = new ArrayList<String>();
+        labels.add("自动跟随（浅色配阿罗娜晴空 / 暗色配普拉娜夜幕）");
+        labels.add("阿罗娜 · 晴空蚀刻壁纸");
+        labels.add("普拉娜 · 深夜绯环壁纸");
+        labels.add("夏莱 · 双人同屏蚀刻壁纸（随明暗切换）");
+        labels.add("纯净矢量蓝图（不加载壁纸图片）");
+        final String[] vals = new String[] { "auto", "arona_sky", "plana_night", "schale_duo", "vector" };
+        int sel = 0;
+        for (int i = 0; i < vals.length; i++) if (vals[i].equals(cur)) { sel = i; break; }
+        LauncherUi.showAppleChoiceListDialog(this, "选择启动器背景图", "蚀刻低干扰壁纸，不会影响卡片文字阅读", labels, sel, new LauncherUi.ChoiceListener()
+        {
+            @Override public void onPick(int index)
+            {
+                if (index >= 0 && index < vals.length && !vals[index].equals(cur))
+                {
+                    applyBgPreset(vals[index]);
+                }
+            }
+        });
+    }
+
+    private void showUiStylePickerDialog()
+    {
+        List<String> labels = new ArrayList<String>();
+        labels.add("默认极简（护眼矿物白 / 玄武岩暗）");
+        labels.add("双子星（星穹渐变 · Twin Starlight）");
+        labels.add("夏莱 BA 风格（浅色 阿罗娜 / 深色 普拉娜）");
+        final String[] vals = new String[] { "default", "gemini", "ba" };
+        int sel = "gemini".equals(pal.uiStyle) ? 1 : ("ba".equals(pal.uiStyle) ? 2 : 0);
+        LauncherUi.showAppleChoiceListDialog(this, "选择界面主题", "浅色与深色模式可与任意界面主题自由组合", labels, sel, new LauncherUi.ChoiceListener()
+        {
+            @Override public void onPick(int index)
+            {
+                if (index >= 0 && index < vals.length && !vals[index].equals(pal.uiStyle))
+                {
+                    toggleUiStyle(vals[index]);
+                }
+            }
+        });
+    }
+
     private void toggleUiStyle(String style)
     {
-        String clean = "gemini".equals(style) ? "gemini" : "default";
+        String clean = normalizeUiStyle(style);
         getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString("ui_style", clean).apply();
         pal = LauncherUi.currentPalette(this);
         applySystemBarColors();
         buildRootView();
         if (activeTab == TAB_WORKSHOP) refreshLocalWorkshopDirsAsync();
         renderActiveTab();
-        toast("gemini".equals(clean) ? "已切换为双子星主题（明暗模式均生效）" : "已切回默认极简主题");
+        if ("ba".equals(clean))
+        {
+            toast("已切换为夏莱 BA 主题（当前：" + (pal.dark ? "普拉娜 · 暗色" : "阿罗娜 · 浅色") + "）");
+        }
+        else if ("gemini".equals(clean))
+        {
+            toast("已切换为双子星主题（明暗模式均生效）");
+        }
+        else
+        {
+            toast("已切回默认极简主题");
+        }
     }
 
     private static String splashStyleLabel(String style)
@@ -1149,7 +1268,7 @@ public final class LauncherActivity extends Activity
         List<String> opts = new ArrayList<String>();
         opts.add("高级功能（热点重编译 · 进程 · 引擎）");
         opts.add("切换" + (pal.dark ? "浅色" : "深色") + "主题");
-        opts.add("界面风格：" + (pal.gemini ? "切回默认极简" : "切换为双子星主题"));
+        opts.add("界面风格：" + uiStyleLabel(pal.uiStyle, pal.dark) + "（点击切换）");
         opts.add("使用引导与功能说明");
         opts.add("后台任务与进度中心");
         opts.add("导出诊断日志");
@@ -1161,7 +1280,7 @@ public final class LauncherActivity extends Activity
             {
                 if (index == 0) showAdvancedFeaturesDialog(0);
                 else if (index == 1) toggleAppearance(!pal.dark);
-                else if (index == 2) toggleUiStyle(pal.gemini ? "default" : "gemini");
+                else if (index == 2) showUiStylePickerDialog();
                 else if (index == 3) showInteractiveGuideDialog(0);
                 else if (index == 4) showTaskCenterDialog();
                 else if (index == 5) runExportLogsFlow();
@@ -1220,8 +1339,9 @@ public final class LauncherActivity extends Activity
         lastActiveSegFingerprint = "";
         rootFrame = new FrameLayout(this);
 
-        // Layer 0: Living atmospheric canvas (frontier slate or optional Twin Starlight backdrop)
-        backdrop = new AmbientBackdropView(this, pal.dark, pal.gemini);
+        // Layer 0: Living atmospheric canvas (frontier slate, Twin Starlight, or Schale BA / optional etched wallpaper)
+        String bgPresetInit = getSharedPreferences(PREFS, MODE_PRIVATE).getString("ba_bg_style", "auto");
+        backdrop = new AmbientBackdropView(this, pal.dark, pal.uiStyle, bgPresetInit);
         backdrop.transitionToTab(activeTab);
         rootFrame.addView(backdrop, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
@@ -1250,7 +1370,13 @@ public final class LauncherActivity extends Activity
         titleCol.setOrientation(LinearLayout.VERTICAL);
         LinearLayout titleLine = LauncherUi.row(this);
         TextView brandTv = LauncherUi.text(this, "环世界", (phoneDev || veryNarrow) ? 15.5f : 18f, pal.label, true);
-        if (pal.gemini)
+        if (pal.ba)
+        {
+            ensureBaAvatars();
+            LauncherUi.attachLeadingBitmap(this, brandTv, (phoneDev || veryNarrow) ? 20f : 24f,
+                pal.dark ? baPlanaBmp : baAronaBmp, pal.dark);
+        }
+        else if (pal.gemini)
         {
             LauncherUi.attachLeadingSparkle(this, brandTv, (phoneDev || veryNarrow) ? 13f : 15f, true, false, pal.accent);
         }
@@ -1274,7 +1400,8 @@ public final class LauncherActivity extends Activity
         titleCol.addView(titleLine);
         if (!phoneDev && !veryNarrow && !shortH)
         {
-            titleCol.addView(LauncherUi.kicker(this, pal, "RIMEGUA // SPATIAL LAUNCHER"));
+            titleCol.addView(LauncherUi.kicker(this, pal,
+                pal.ba ? ("夏莱 // " + (pal.dark ? "S.C.H.A.L.E 普拉娜" : "S.C.H.A.L.E 阿罗娜")) : "RIMEGUA // SPATIAL LAUNCHER"));
         }
 
         // Live Background Task Capsule (top-right on wide screens, second row banner on compact screens)
@@ -1563,7 +1690,7 @@ public final class LauncherActivity extends Activity
 
         FrameLayout dockFrame = new FrameLayout(this);
         dockFrameRef = dockFrame;
-        dockFrame.setBackground(LauncherUi.roundRect(this, pal.dockBg, pal.dockBorder, phonePort ? 22f : 99f));
+        dockFrame.setBackground(LauncherUi.roundRect(this, pal.dockBg, pal.dockBorder, pal.ba ? 14f : (phonePort ? 22f : 99f)));
         dockFrame.setClipToOutline(true);
         dockFrame.setElevation(LauncherUi.dp(this, 10f));
         if (Build.VERSION.SDK_INT >= 28)
@@ -1579,7 +1706,8 @@ public final class LauncherActivity extends Activity
         if (phonePort) dockScroll.setFillViewport(true);
 
         FrameLayout dockInner = new FrameLayout(this);
-        dockIndicator = new DockIndicatorView(this, pal.primaryBg, pal.dark ? 0x33FFFFFF : 0);
+        dockIndicator = new DockIndicatorView(this, pal.primaryBg,
+            pal.ba ? (pal.dark ? 0x55FF8FA3 : 0xFF2D4C72) : (pal.dark ? 0x33FFFFFF : 0), false);
         dockInner.addView(dockIndicator, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         LinearLayout dock = LauncherUi.row(this);
         dockRow = dock;
@@ -2863,13 +2991,13 @@ public final class LauncherActivity extends Activity
         }
         catch (Throwable ignored)
         {
-            return "0.7.8.4";
+            return "0.7.8.20";
         }
     }
 
     private void showOpenSourceDialog()
     {
-        String header = "RimeGua 启动器 v" + appVersionName() + "（非官方 Fork 分支）\n"
+        String header = "RimeGua 启动器 v" + appVersionName() + "（适配 RimWorld 1.7.5036 · 非官方 Fork 分支）\n"
             + "本项目为上游开源项目 samilry/rimworld-android-port（MIT License）的 Fork 与二次定制版本：\n"
             + "https://github.com/samilry/rimworld-android-port\n"
             + "免费开源，不含任何 RimWorld 游戏本体或素材，需导入玩家自购正版 RimWorld 1.7。\n\n"
@@ -3143,6 +3271,157 @@ public final class LauncherActivity extends Activity
         return card;
     }
 
+    private void ensureBaAvatars()
+    {
+        boolean wantDark = pal.dark;
+        if (baBmpLoadedDark != wantDark)
+        {
+            baAronaBmp = null;
+            baPlanaBmp = null;
+            baBmpLoadedDark = wantDark;
+        }
+        if (baAronaBmp == null || baAronaBmp.isRecycled())
+        {
+            baAronaBmp = LauncherUi.loadThemeAssetBitmap(this,
+                wantDark ? "ba_arona_etched_dark.png" : "ba_arona_etched_light.png", 256);
+        }
+        if (baPlanaBmp == null || baPlanaBmp.isRecycled())
+        {
+            baPlanaBmp = LauncherUi.loadThemeAssetBitmap(this,
+                wantDark ? "ba_plana_etched_dark.png" : "ba_plana_etched_light.png", 256);
+        }
+    }
+
+    private View makeBaAvatarBox(android.graphics.Bitmap bmp, int szPx, int fillCol, int borderCol)
+    {
+        FrameLayout box = new FrameLayout(this);
+        box.setBackground(LauncherUi.roundRect(this, fillCol, borderCol, 10f));
+        box.setClipToOutline(true);
+        if (bmp != null && !bmp.isRecycled())
+        {
+            ImageView iv = new ImageView(this);
+            iv.setImageBitmap(bmp);
+            iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            int pad = LauncherUi.dp(this, 2);
+            iv.setPadding(pad, pad, pad, 0);
+            box.addView(iv, new FrameLayout.LayoutParams(szPx, szPx));
+        }
+        else
+        {
+            View fallback = new View(this);
+            fallback.setBackground(new LauncherUi.BaHaloDrawable(pal.dark));
+            int inset = LauncherUi.dp(this, 7);
+            box.addView(fallback, new FrameLayout.LayoutParams(szPx - inset * 2, szPx - inset * 2, Gravity.CENTER));
+        }
+        return box;
+    }
+
+    private View buildBaCompanionCard(boolean compact)
+    {
+        ensureBaAvatars();
+        FrameLayout cardWrap = new FrameLayout(this);
+        cardWrap.setBackground(LauncherUi.baPanelHeaderBg(this, pal));
+        cardWrap.setClipToOutline(true);
+        cardWrap.setElevation(LauncherUi.dp(this, pal.dark ? 2f : 2.5f));
+        cardWrap.setClickable(true);
+        cardWrap.setFocusable(true);
+        LauncherUi.attachPressMotion(cardWrap);
+
+        // Subtle etched character engraving watermark on the right side of the banner (modeled on Image #5)
+        android.graphics.Bitmap wmBmp = pal.dark ? baPlanaBmp : baPlanaBmp;
+        if (wmBmp != null && !wmBmp.isRecycled())
+        {
+            ImageView wmIv = new ImageView(this);
+            wmIv.setImageBitmap(wmBmp);
+            wmIv.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            wmIv.setAlpha(pal.dark ? 0.28f : 0.22f);
+            int wmW = LauncherUi.dp(this, compact ? 74 : 92);
+            int wmH = LauncherUi.dp(this, compact ? 74 : 88);
+            FrameLayout.LayoutParams wlp = new FrameLayout.LayoutParams(wmW, wmH, Gravity.END | Gravity.BOTTOM);
+            wlp.rightMargin = LauncherUi.dp(this, compact ? 4 : 112);
+            cardWrap.addView(wmIv, wlp);
+        }
+
+        LinearLayout row = LauncherUi.row(this);
+        row.setPadding(
+            LauncherUi.dp(this, compact ? 13f : 16f),
+            LauncherUi.dp(this, compact ? 12f : 14f),
+            LauncherUi.dp(this, compact ? 13f : 16f),
+            LauncherUi.dp(this, compact ? 11f : 13f));
+
+        final LinearLayout avatarCluster = LauncherUi.row(this);
+        int avSz = LauncherUi.dp(this, compact ? 42 : 48);
+        int boxBg = pal.dark ? 0xFF1F2640 : 0xFFEAF4FF;
+        int boxRim = pal.dark ? 0xFF47527A : 0xFF9ACDF2;
+        if (pal.dark)
+        {
+            avatarCluster.addView(makeBaAvatarBox(baPlanaBmp, avSz, boxBg, boxRim), new LinearLayout.LayoutParams(avSz, avSz));
+        }
+        else
+        {
+            int duoSz = LauncherUi.dp(this, compact ? 38 : 44);
+            avatarCluster.addView(makeBaAvatarBox(baAronaBmp, duoSz, boxBg, boxRim), new LinearLayout.LayoutParams(duoSz, duoSz));
+            avatarCluster.addView(LauncherUi.hGap(this, 6));
+            avatarCluster.addView(makeBaAvatarBox(baPlanaBmp, duoSz, 0xFFF2F6FC, 0xFFC5D5E8), new LinearLayout.LayoutParams(duoSz, duoSz));
+        }
+        row.addView(avatarCluster);
+        row.addView(LauncherUi.hGap(this, 12));
+
+        LinearLayout midCol = new LinearLayout(this);
+        midCol.setOrientation(LinearLayout.VERTICAL);
+
+        LinearLayout meta = LauncherUi.row(this);
+        String charTitle = pal.dark ? "普拉娜 · P.L.A.N.A" : "阿罗娜 & 普拉娜 · S.C.H.A.L.E";
+        meta.addView(LauncherUi.text(this, charTitle, compact ? 13f : 14f, pal.label, true),
+            new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        meta.addView(LauncherUi.hGap(this, 6));
+        meta.addView(LauncherUi.tag(this, pal.dark ? "暗色模式" : "浅色模式", pal.accentTint, pal.accent));
+        if (compact)
+        {
+            meta.addView(LauncherUi.hGap(this, 5));
+            TextView quickMode = LauncherUi.tag(this, pal.dark ? "切阿罗娜 ☀" : "切普拉娜 ☾", pal.gold, pal.goldInk);
+            quickMode.setClickable(true);
+            quickMode.setFocusable(true);
+            quickMode.setOnClickListener(new View.OnClickListener()
+            {
+                @Override public void onClick(View v) { toggleAppearance(!pal.dark); }
+            });
+            LauncherUi.attachPressMotion(quickMode);
+            meta.addView(quickMode);
+        }
+        midCol.addView(meta);
+        midCol.addView(LauncherUi.vGap(this, 5));
+
+        final String[] lines = pal.dark ? BA_POKE_LINES_PLANA : BA_POKE_LINES_ARONA;
+        final TextView speechTv = LauncherUi.text(this, lines[baPokeIdx % lines.length], compact ? 11.5f : 12.2f, pal.secondary, false);
+        speechTv.setLineSpacing(LauncherUi.dp(this, 1.5f), 1f);
+        midCol.addView(speechTv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        row.addView(midCol, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        if (!compact)
+        {
+            row.addView(LauncherUi.hGap(this, 12));
+            TextView switchBtn = LauncherUi.goldButton(this, pal, pal.dark ? "切阿罗娜 ☀" : "切普拉娜 ☾", new View.OnClickListener()
+            {
+                @Override public void onClick(View v) { toggleAppearance(!pal.dark); }
+            });
+            row.addView(switchBtn);
+        }
+        cardWrap.addView(row, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        cardWrap.setOnClickListener(new View.OnClickListener()
+        {
+            @Override public void onClick(View v)
+            {
+                baPokeIdx = (baPokeIdx + 1) % lines.length;
+                speechTv.setText(lines[baPokeIdx]);
+                LauncherUi.popBadge(avatarCluster);
+                LauncherUi.popBadge(speechTv);
+            }
+        });
+        return cardWrap;
+    }
+
     private void renderHomeTab()
     {
         final SharedPreferences spHome = getSharedPreferences(PREFS, MODE_PRIVATE);
@@ -3158,6 +3437,11 @@ public final class LauncherActivity extends Activity
         if (pal.gemini)
         {
             contentContainer.addView(buildGeminiCompanionCard(phonePort || isVeryNarrow()));
+            contentContainer.addView(LauncherUi.vGap(this, phone ? 10 : 12));
+        }
+        else if (pal.ba)
+        {
+            contentContainer.addView(buildBaCompanionCard(phonePort || isVeryNarrow()));
             contentContainer.addView(LauncherUi.vGap(this, phone ? 10 : 12));
         }
 
@@ -3326,6 +3610,39 @@ public final class LauncherActivity extends Activity
             heroBar.addView(LauncherUi.flexSpacer(this));
             heroBar.addView(perfSeg);
             heroCard.addView(heroBar);
+        }
+
+        // Crisp 1-line preset explanation so users immediately know what Fast/Balanced/LowMem set
+        {
+            File homeMob = LauncherBackend.mobileTxtFile(this);
+            String homeGc = LauncherBackend.effectiveGcConserveMemory(this, homeRamMb);
+            String homeHeapHex = LauncherBackend.effectiveHeapHardLimitHex(this, homeRamMb);
+            String homeHeap = homeHeapHex.isEmpty() ? "不限" : LauncherBackend.formatHeapLimitLabel(homeHeapHex);
+            String homeCold = LauncherBackend.getKv(homeMob, "coldTextureMinutes", "10");
+            String coldDesc = "0".equals(homeCold) ? "关" : (homeCold + "分");
+            String profNote;
+            if ("lowmem".equals(curPerf))
+            {
+                profNote = "省内存防杀：GC" + homeGc + " 强压缩 · 堆顶" + homeHeap + " · 冷贴图" + coldDesc + "卸载";
+            }
+            else if ("fast".equals(curPerf))
+            {
+                profNote = "极速开局：关 PGO 快进菜单 · GC" + homeGc + " · 堆" + homeHeap + " · 冷贴图" + coldDesc;
+            }
+            else
+            {
+                profNote = "均衡（推荐）：开 PGO 保后期帧率 · GC" + homeGc + " · 堆" + homeHeap + " · 冷贴图" + coldDesc;
+            }
+            TextView profHintTv = LauncherUi.text(this, profNote, 11f, pal.secondary, false);
+            profHintTv.setPadding(LauncherUi.dp(this, 2), LauncherUi.dp(this, 6), LauncherUi.dp(this, 2), 0);
+            profHintTv.setSingleLine(true);
+            profHintTv.setEllipsize(TextUtils.TruncateAt.END);
+            profHintTv.setClickable(true);
+            profHintTv.setOnClickListener(new View.OnClickListener()
+            {
+                @Override public void onClick(View v) { showAdvancedFeaturesDialog(2); }
+            });
+            heroCard.addView(profHintTv);
         }
 
         // Concise Chip Mode status strip (Snapdragon / Dimensity) -> opens Engine Tuning directly
@@ -3498,19 +3815,30 @@ public final class LauncherActivity extends Activity
             })));
         leftCtrl.addView(LauncherUi.insetDivider(this, pal));
 
+        String styleSub = pal.ba
+            ? ("当前：夏莱 · " + (pal.dark ? "普拉娜（暗色）" : "阿罗娜（浅色）"))
+            : (pal.gemini ? "当前：双子星（支持明暗配色切换）" : "当前：默认极简（可选双子星 / 夏莱 BA）");
         leftCtrl.addView(LauncherUi.settingRow(this, pal, "界面主题",
-            pal.gemini ? "当前：双子星（支持明暗配色切换）" : "当前：默认极简（可在双子星主题间切换）",
+            styleSub,
             LauncherUi.segmentedControl(this, pal,
-                new String[] { "默认极简", "双子星" },
-                new String[] { "default", "gemini" },
-                pal.gemini ? "gemini" : "default", false, new LauncherUi.SegmentListener()
+                new String[] { "默认极简", "双子星", "夏莱 · BA" },
+                new String[] { "default", "gemini", "ba" },
+                pal.uiStyle, false, new LauncherUi.SegmentListener()
                 {
                     @Override public void onSelect(String v)
                     {
-                        boolean wantGemini = "gemini".equals(v);
-                        if (wantGemini != pal.gemini) toggleUiStyle(v);
+                        if (v != null && !v.equals(pal.uiStyle)) toggleUiStyle(v);
                     }
                 })));
+        leftCtrl.addView(LauncherUi.insetDivider(this, pal));
+
+        String curBgPreset = spHome.getString("ba_bg_style", "auto");
+        leftCtrl.addView(LauncherUi.settingRow(this, pal, "启动器背景图",
+            "当前：" + bgPresetLabel(curBgPreset, pal.dark),
+            LauncherUi.neutralButton(this, pal, "切换壁纸 ›", new View.OnClickListener()
+            {
+                @Override public void onClick(View v) { showBgPresetPickerDialog(); }
+            })));
         leftCtrl.addView(LauncherUi.insetDivider(this, pal));
 
         final boolean splashOn = spHome.getBoolean("splash_enabled", true);
@@ -3668,9 +3996,11 @@ public final class LauncherActivity extends Activity
     {
         LinearLayout card = new LinearLayout(this);
         card.setOrientation(LinearLayout.VERTICAL);
-        int bgCol = pal.gemini
-            ? (pal.dark ? 0xFF161731 : 0xFFF0EEF9)
-            : (pal.dark ? 0xFF141310 : 0xFFF3EFE6);
+        int bgCol = pal.ba
+            ? (pal.dark ? 0xFF141827 : 0xFFEAF4FB)
+            : (pal.gemini
+                ? (pal.dark ? 0xFF161731 : 0xFFF0EEF9)
+                : (pal.dark ? 0xFF141310 : 0xFFF3EFE6));
         card.setBackground(LauncherUi.roundRect(this, bgCol, pal.separator, 14f));
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         lp.bottomMargin = LauncherUi.dp(this, 10);
@@ -4016,6 +4346,14 @@ public final class LauncherActivity extends Activity
                 }
             });
         summaryBox.addView(presetSeg, prLp);
+        TextView presetExplain = LauncherUi.text(this,
+            "• 极速：关 TieredPGO 加快进菜单；16G+ 不锁堆顶、≤12G 自动封顶防爆\n"
+            + "• 均衡（推荐）：开 PGO 保后期 TPS；16G+ 保持 GC0 与 10 分冷贴图，兼顾顺滑\n"
+            + "• 省内存防杀：GC7~9 压缩 + 收紧堆顶 + 4 分冷贴图/16 复用池，专治低内存杀后台",
+            11f, pal.secondary, false);
+        presetExplain.setLineSpacing(LauncherUi.dp(this, 2), 1f);
+        presetExplain.setPadding(0, LauncherUi.dp(this, 8), 0, 0);
+        summaryBox.addView(presetExplain);
         LinearLayout.LayoutParams sumLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         sumLp.bottomMargin = LauncherUi.dp(this, 10);
         box.addView(summaryBox, sumLp);
@@ -4136,6 +4474,49 @@ public final class LauncherActivity extends Activity
                         return;
                     }
                     LauncherBackend.setKv(env, "DOTNET_GCgen0size", val);
+                    syncHomeAndRebuild.run();
+                }
+            }));
+        gcCard.addView(LauncherUi.insetDivider(this, pal));
+
+        String rawHeap = LauncherBackend.getKv(env, "DOTNET_GCHeapHardLimit", "");
+        String curHeap = rawHeap.isEmpty() ? "auto" : rawHeap.toLowerCase(Locale.US);
+        if (!"auto".equals(curHeap) && !"0x78000000".equals(curHeap) && !"0x90000000".equals(curHeap)
+            && !"0xa0000000".equals(curHeap) && !"0xd0000000".equals(curHeap)
+            && !"0x100000000".equals(curHeap) && !"0x140000000".equals(curHeap))
+        {
+            curHeap = "auto";
+        }
+        String autoHeapHex = LauncherBackend.recommendedHeapHardLimitHex(curRamMb, false);
+        String autoHeapLbl = LauncherBackend.formatHeapLimitLabel(autoHeapHex);
+        boolean blockHeap4g = (guardLocked && curRamMb > 0L && curRamMb <= 12800L) || qcomLowRam8g;
+        boolean blockHeap3g = qcomLowRam8g || (guardLocked && curRamMb > 0L && curRamMb <= 8500L);
+        gcCard.addView(advSegRow(
+            "托管堆硬上限 (GCHeapHardLimit)",
+            "防止模组托管堆无限膨胀触发 OOM / 杀后台（本机推荐 " + autoHeapLbl + "）",
+            new String[] { "自动", "2.25G", "2.5G", "3.25G", "4G" },
+            new String[] { "auto", "0x90000000", "0xa0000000", "0xd0000000", "0x100000000" },
+            curHeap, new boolean[] { false, false, false, blockHeap3g, blockHeap4g }, new LauncherUi.SegmentListener()
+            {
+                @Override public void onSelect(String val)
+                {
+                    if ((guardLocked || qcomLocked) && curRamMb > 0L && curRamMb <= 8500L
+                        && ("0xd0000000".equalsIgnoreCase(val) || "0x100000000".equalsIgnoreCase(val)))
+                    {
+                        String msg = "8G 以下限堆顶 ≤ 2.5G 防杀后台";
+                        if (qcomLocked) showSnapdragonGuardBlockedToast(msg);
+                        else showDimensityGuardBlockedToast(msg);
+                        rebuild.run();
+                        return;
+                    }
+                    if (guardLocked && curRamMb > 0L && curRamMb <= 12800L && "0x100000000".equalsIgnoreCase(val))
+                    {
+                        showDimensityGuardBlockedToast("12G 以下限堆顶 ≤ 3.25G 防爆内存");
+                        rebuild.run();
+                        return;
+                    }
+                    if ("auto".equals(val)) LauncherBackend.removeKv(env, "DOTNET_GCHeapHardLimit");
+                    else LauncherBackend.setKv(env, "DOTNET_GCHeapHardLimit", val);
                     syncHomeAndRebuild.run();
                 }
             }));
@@ -4380,6 +4761,44 @@ public final class LauncherActivity extends Activity
                     rebuild.run();
                 }
             })));
+        miscCard.addView(LauncherUi.insetDivider(this, pal));
+
+        boolean ignoringBat = false;
+        if (Build.VERSION.SDK_INT >= 23)
+        {
+            try
+            {
+                android.os.PowerManager pm = (android.os.PowerManager) getSystemService(POWER_SERVICE);
+                ignoringBat = pm != null && pm.isIgnoringBatteryOptimizations(getPackageName());
+            }
+            catch (Throwable ignored) {}
+        }
+        TextView batBtn = LauncherUi.tintedButton(this, pal, ignoringBat ? "应用设置 ›" : "去开白名单 ›", new View.OnClickListener()
+        {
+            @Override public void onClick(View v)
+            {
+                try
+                {
+                    Intent it = new Intent(android.provider.Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS);
+                    it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                    startActivity(it);
+                }
+                catch (Throwable t)
+                {
+                    try
+                    {
+                        Intent it = new Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                            android.net.Uri.parse("package:" + getPackageName()));
+                        it.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                        startActivity(it);
+                    }
+                    catch (Throwable ignored) {}
+                }
+            }
+        });
+        miscCard.addView(LauncherUi.settingRow(this, pal, "系统后台白名单与通知（防 o-stop）",
+            ignoringBat ? "已豁免电池优化 · 建议同时在系统开启自启动/完全后台" : "尚未豁免电池优化 · ColorOS/小米切后台易停杀，点右侧去放行",
+            batBtn));
         miscCard.addView(LauncherUi.insetDivider(this, pal));
 
         String warmSub = warmingDlls[0]
@@ -4846,12 +5265,13 @@ public final class LauncherActivity extends Activity
         memCard.addView(LauncherUi.insetDivider(this, pal));
 
         String rawCold = LauncherBackend.getKv(mob, "coldTextureMinutes", "10");
-        String curCold = ("0".equals(rawCold) || "5".equals(rawCold) || "10".equals(rawCold) || "20".equals(rawCold)) ? rawCold : "10";
+        if ("5".equals(rawCold)) rawCold = "4";
+        String curCold = ("0".equals(rawCold) || "4".equals(rawCold) || "10".equals(rawCold) || "20".equals(rawCold)) ? rawCold : "10";
         memCard.addView(advSegRow(
             "冷贴图自动卸载 (coldTextureMinutes)",
-            "定时卸载闲置贴图省显存（8G 限 5 分）",
-            new String[] { "关闭", "5分", "10分", "20分" },
-            new String[] { "0", "5", "10", "20" },
+            "定时卸载闲置贴图省显存（默认 10 分，8G 限 4 分）",
+            new String[] { "关闭", "4分", "10分", "20分" },
+            new String[] { "0", "4", "10", "20" },
             curCold, new boolean[] { anyGuard, false, anyGuard && low8g, anyGuard && low8g }, new LauncherUi.SegmentListener()
             {
                 @Override public void onSelect(String val)
@@ -4864,10 +5284,10 @@ public final class LauncherActivity extends Activity
                         rebuild.run();
                         return;
                     }
-                    if ((guardLocked || qcomLocked) && ramMb > 0L && ramMb <= 8500L && !"5".equals(val))
+                    if ((guardLocked || qcomLocked) && ramMb > 0L && ramMb <= 8500L && !"4".equals(val))
                     {
-                        if (qcomLocked) showSnapdragonGuardBlockedToast("8G 以下锁定 5 分钟");
-                        else showDimensityGuardBlockedToast("8G 以下锁定 5 分钟");
+                        if (qcomLocked) showSnapdragonGuardBlockedToast("8G 以下锁定 4 分钟");
+                        else showDimensityGuardBlockedToast("8G 以下锁定 4 分钟");
                         rebuild.run();
                         return;
                     }
@@ -7152,7 +7572,7 @@ public final class LauncherActivity extends Activity
         {
             badge.setText("✓");
             int fill = destructive ? pal.red : pal.accent;
-            int ink = destructive ? (pal.dark ? pal.primaryInk : 0xFFFFFFFF) : pal.goldInk;
+            int ink = destructive ? (pal.dark ? pal.primaryInk : 0xFFFFFFFF) : ((pal.ba && !pal.dark) ? 0xFFFFFFFF : pal.goldInk);
             badge.setTextColor(ink);
             badge.setBackground(LauncherUi.roundRect(this, fill, 0, 99f));
         }

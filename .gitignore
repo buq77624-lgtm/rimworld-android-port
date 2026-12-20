@@ -21,3 +21,5 @@ vulkan-headers.zip
 # RimSort's community load-order rules, downloaded and converted at build time (host/modrules/build.js).
 host/modrules/communityRules.json
 host/modrules/ModRules.txt
+# Local packaging / scratch scripts
+port-build/

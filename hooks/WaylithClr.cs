@@ -56,6 +56,11 @@ namespace WaylithClr
 		{
 		}
 
+		/// <summary>Since Harmony 3.0.4 (HarmonyMod.RuntimeIL): prepares a method's body before patching; no-op without WaylithCLR.</summary>
+		public static void PrepareMethodBody(MethodBase method)
+		{
+		}
+
 		// The overloads that name the module the new IL is for (the game's Prepatcher layer since 1.7.4995).
 		public static int GetTokenFor(Module moduleForIL, MethodBase member)
 		{
@@ -169,6 +174,13 @@ namespace WaylithClr
 		{
 			ArgumentNullException.ThrowIfNull(method);
 			return method.MethodHandle;
+		}
+
+		/// <summary>Since 1.7.5000 (the Prepatcher layer's stages): the handle of the method's definition, by its metadata token.</summary>
+		public static RuntimeMethodHandle GetDefinitionHandle(MethodBase method)
+		{
+			ArgumentNullException.ThrowIfNull(method);
+			return ResolveMethodDef(method.Module, method.MetadataToken);
 		}
 
 		public static MethodBase GetMethodFromHandle(RuntimeMethodHandle method)

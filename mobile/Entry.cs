@@ -74,6 +74,7 @@ namespace PortMobile
 			}
 			VramBudget.Start(harmony);
 			ColdTextures.Start(harmony);
+			KeptSetUse.Start(harmony);
 			AtlasSeams.Start(harmony);
 			PlainIcons.Start(harmony);
 			BindKeys.Start(harmony);

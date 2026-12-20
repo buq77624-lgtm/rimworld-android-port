@@ -989,19 +989,52 @@ static void* run_runtime(void* arg)
             unsigned long long totalBytes = (unsigned long long)pages * (unsigned long long)pageSize;
             unsigned long long totalMb = totalBytes >> 20;
             const char* gcDefault;
+            const char* heapHardLimit = NULL;
             if (mtkMali)
             {
-                if (totalMb <= 10500ULL) gcDefault = "7";
-                else if (totalMb <= 18000ULL) gcDefault = "5";
-                else gcDefault = "0";
+                if (totalMb <= 10500ULL)
+                {
+                    gcDefault = "7";
+                    heapHardLimit = "0x90000000";
+                }
+                else if (totalMb <= 12800ULL)
+                {
+                    gcDefault = "5";
+                    heapHardLimit = "0xD0000000";
+                }
+                else if (totalMb <= 18000ULL)
+                {
+                    gcDefault = "5";
+                }
+                else
+                {
+                    gcDefault = "0";
+                }
             }
             else
             {
-                gcDefault = (totalMb <= 8500ULL) ? "7" : "0";
+                if (totalMb <= 8500ULL)
+                {
+                    gcDefault = "7";
+                    heapHardLimit = "0x90000000";
+                }
+                else if (totalMb <= 12800ULL)
+                {
+                    gcDefault = "5";
+                    heapHardLimit = "0xD0000000";
+                }
+                else
+                {
+                    gcDefault = "0";
+                }
             }
             setenv("DOTNET_GCConserveMemory", gcDefault, 1);
-            LOGI("device RAM %llu MB (mtkMali=%d): default DOTNET_GCConserveMemory=%s (overridable via runtime.env)",
-                 totalMb, mtkMali, gcDefault);
+            if (heapHardLimit)
+            {
+                setenv("DOTNET_GCHeapHardLimit", heapHardLimit, 1);
+            }
+            LOGI("device RAM %llu MB (mtkMali=%d): default DOTNET_GCConserveMemory=%s DOTNET_GCHeapHardLimit=%s (overridable via runtime.env)",
+                 totalMb, mtkMali, gcDefault, heapHardLimit ? heapHardLimit : "unlimited");
         }
     }
     // The tiered compiler's profile-guided optimisation stays on (the runtime's default, as on the PC). Weighed

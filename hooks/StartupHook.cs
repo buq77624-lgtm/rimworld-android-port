@@ -656,12 +656,44 @@ internal static class StartupHook
 		PortHooks.ShaderSessions.Start(new HarmonyLib.Harmony("port17.shadersessions"));
 		// The chip's name and the native heap figures, which the engine's Linux code reads from places Android has not.
 		PortHooks.HardwareInfo.Start(new HarmonyLib.Harmony("port17.hardwareinfo"));
+		PortHooks.FieldInjectionEmulation.Start(new HarmonyLib.Harmony("port17.fieldinjection"));
+		StartWindowingIfPresent();
 		PortHooks.LoadRecovery.Start();
 		// ICU as on the PC unless the host found the system's unusable (host.c system_icu) or runtime.properties says otherwise.
 		bool invariant = AppContext.TryGetSwitch("System.Globalization.Invariant", out bool on) && on;
 		Console.WriteLine("[port17] globalization: " + (invariant ? "invariant (no ICU)" : "ICU, as on the PC (zh-CN October: " + System.Globalization.CultureInfo.GetCultureInfo("zh-CN").DateTimeFormat.GetMonthName(10) + ")"));
 		Console.WriteLine("[port17] startup hook installed (Unity assembly names resolve to UnityStubs)");
 		PortDiag.StartIfRequested();
+	}
+
+	/// <summary>
+	/// 1.7.5028 replaced Brutal.Glfw with Waylith.Windowing: its Android backend expects Ludeon's own Java host,
+	/// whereas the port runs in a NativeActivity backed by libglfw.so. PortWindowing.dll (separate so PortHooks.dll
+	/// stays compatible with older 1.7 builds that have no Waylith.Windowing.dll) installs a Waylith.Windowing
+	/// IPlatform/IWindow over libglfw.so.
+	/// </summary>
+	private static void StartWindowingIfPresent()
+	{
+		try
+		{
+			string dir = AppContext.BaseDirectory;
+			if (!File.Exists(Path.Combine(dir, "Waylith.Windowing.dll")))
+			{
+				return;
+			}
+			string path = Path.Combine(dir, "PortWindowing.dll");
+			if (!File.Exists(path))
+			{
+				Console.WriteLine("[port17] windowing: Waylith.Windowing.dll is here, but PortWindowing.dll is missing");
+				return;
+			}
+			Assembly asm = AssemblyLoadContext.Default.LoadFromAssemblyPath(path);
+			asm.GetType("PortWindowing.Entry").GetMethod("Start").Invoke(null, new object[] { new HarmonyLib.Harmony("port17.windowing") });
+		}
+		catch (Exception e)
+		{
+			Console.WriteLine("[port17] windowing: failed to start: " + e);
+		}
 	}
 
 	/// <summary>
@@ -867,20 +899,30 @@ internal static class StartupHook
 			}
 			else
 			{
+				long totalMb = 0;
 				foreach (string line in File.ReadLines("/proc/meminfo"))
 				{
 					if (line.StartsWith("MemTotal:", StringComparison.Ordinal))
 					{
 						string[] parts = line.Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
-						megabytes = long.Parse(parts[1]) / 1024 * 3 / 8;
+						totalMb = long.Parse(parts[1]) / 1024;
 						break;
 					}
 				}
-				if (megabytes <= 0)
+				if (totalMb <= 0)
 				{
 					return;
 				}
-				megabytes = Math.Max(1536, Math.Min(4096, megabytes));
+				if (totalMb > 12800)
+				{
+					megabytes = Math.Max(3072, Math.Min(4096, totalMb * 3 / 8));
+				}
+				else
+				{
+					long maxCap = totalMb > 8500 ? 2816 : 2304;
+					long minCap = totalMb > 8500 ? 2048 : 1536;
+					megabytes = Math.Max(minCap, Math.Min(maxCap, totalMb / 4));
+				}
 			}
 			Environment.SetEnvironmentVariable(name, megabytes.ToString());
 			Console.WriteLine("[port17] graphics memory: the engine's heap is limited to " + megabytes + " MB (" + name + ")");

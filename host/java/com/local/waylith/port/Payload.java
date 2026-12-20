@@ -97,16 +97,19 @@ public final class Payload
         File marker = new File(ext, "payload.txt");
         try
         {
-            if (marker.exists() && readAll(new FileInputStream(marker)).trim().split("\n")[0].trim().equals(build))
+            if (marker.exists())
             {
-                if (hasCriticalPortFiles(ext))
+                String[] prev = readAll(new FileInputStream(marker)).trim().split("\n");
+                String prevBuild = prev.length > 0 ? prev[0].trim() : "";
+                long prevTotal = prev.length > 1 ? Long.parseLong(prev[1].trim()) : 0L;
+                if (prevBuild.equals(build) && (total <= 0 || prevTotal == total) && hasCriticalPortFiles(ext))
                 {
                     return null;
                 }
-                Log.w(TAG, "payload " + build + ": critical port files missing, repairing from payload.zip");
+                Log.w(TAG, "payload " + build + " (" + total + "): updating from " + prevBuild + " (" + prevTotal + ")");
             }
         }
-        catch (IOException ignored)
+        catch (Throwable ignored)
         {
         }
         long free = ext.getUsableSpace();
@@ -176,7 +179,7 @@ public final class Payload
         }
         try (OutputStream out = new FileOutputStream(marker))
         {
-            out.write((build + "\n").getBytes("UTF-8"));
+            out.write((build + "\n" + total + "\n").getBytes("UTF-8"));
         }
         catch (IOException e)
         {

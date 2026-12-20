@@ -119,6 +119,7 @@ namespace PortMobile
 			if (!IsOpen)
 			{
 				CaptureSnapshot();
+				Settings.SetDeferred(true);
 			}
 			if (closeOptions && Current.ProgramState == ProgramState.Playing && Find.WindowStack != null)
 			{
@@ -180,11 +181,17 @@ namespace PortMobile
 			OverlapCount = 0;
 			pendingHighlightZoneId = null;
 			HighlightZoneId = null;
-			if (save)
+			try
 			{
-				KeyWheel.SaveFlatButtons();
+				if (save)
+				{
+					KeyWheel.SaveFlatButtons();
+				}
 			}
-			Settings.Flush(true);
+			finally
+			{
+				Settings.SetDeferred(false, flushOnEnd: true);
+			}
 			var existing = Find.WindowStack?.WindowOfType<Dialog_HudAndKeys>();
 			if (existing != null)
 			{
@@ -836,7 +843,15 @@ namespace PortMobile
 	/// </summary>
 	internal sealed class Dialog_HudAndKeys : Window
 	{
+		private static readonly string[] ShapeIds = { "inherit", "rounded", "circle", "pill" };
+		private static readonly string[] ShapeNamesCn = { "全局", "圆角", "圆形", "胶囊" };
+		private static readonly string[] ShapeNamesEn = { "Auto", "Round", "Circle", "Pill" };
+		private static readonly string[] ColorIds = { "default", "accent", "blue", "green", "red" };
+		private static readonly string[] ColorNamesCn = { "默认", "琥珀", "蓝", "绿", "红" };
+		private static readonly string[] ColorNamesEn = { "Def", "Gold", "Blue", "Grn", "Red" };
+
 		private Vector2 hudScroll, keyScroll, sticksScroll;
+		private bool flatSizeDirty;
 
 		public Dialog_HudAndKeys(int initialTab = -1)
 		{
@@ -1519,7 +1534,12 @@ namespace PortMobile
 					if (DrawSteppedSlider(new Rect(76f, y, vw - 76f, 22f), sel.Size, 22f, 80f, 2f, 1f, out float nextBtnSz))
 					{
 						sel.Size = nextBtnSz;
+						flatSizeDirty = true;
+					}
+					if (flatSizeDirty && Event.current != null && (Event.current.rawType == EventType.MouseUp || Event.current.type == EventType.MouseUp))
+					{
 						KeyWheel.SaveFlatButtons();
+						flatSizeDirty = false;
 					}
 					y += 26f;
 				}
@@ -1528,14 +1548,14 @@ namespace PortMobile
 				Widgets.Label(new Rect(4f, y + 3f, 44f, 20f), cn ? "形状:" : "Shp:");
 				Text.Font = GameFont.Small;
 				float shW = (vw - 46f) / 4f;
-				string[] shapes = { "inherit", "rounded", "circle", "pill" };
-				string[] shapeNames = cn ? new[] { "全局", "圆角", "圆形", "胶囊" } : new[] { "Auto", "Round", "Circle", "Pill" };
+				string[] shapeNames = cn ? ShapeNamesCn : ShapeNamesEn;
 				for (int i = 0; i < 4; i++)
 				{
-					if (TabButton(new Rect(48f + i * shW, y, shW - 2f, 22f), shapeNames[i], sel.Shape == shapes[i]))
+					if (TabButton(new Rect(48f + i * shW, y, shW - 2f, 22f), shapeNames[i], sel.Shape == ShapeIds[i]))
 					{
-						sel.Shape = shapes[i];
+						sel.Shape = ShapeIds[i];
 						KeyWheel.SaveFlatButtons();
+						flatSizeDirty = false;
 					}
 				}
 				y += 26f;
@@ -1544,14 +1564,14 @@ namespace PortMobile
 				Widgets.Label(new Rect(4f, y + 3f, 44f, 20f), cn ? "配色:" : "Col:");
 				Text.Font = GameFont.Small;
 				float colW = (vw - 46f) / 5f;
-				string[] colors = { "default", "accent", "blue", "green", "red" };
-				string[] colorNames = cn ? new[] { "默认", "琥珀", "蓝", "绿", "红" } : new[] { "Def", "Gold", "Blue", "Grn", "Red" };
+				string[] colorNames = cn ? ColorNamesCn : ColorNamesEn;
 				for (int i = 0; i < 5; i++)
 				{
-					if (TabButton(new Rect(48f + i * colW, y, colW - 2f, 22f), colorNames[i], sel.Color == colors[i]))
+					if (TabButton(new Rect(48f + i * colW, y, colW - 2f, 22f), colorNames[i], sel.Color == ColorIds[i]))
 					{
-						sel.Color = colors[i];
+						sel.Color = ColorIds[i];
 						KeyWheel.SaveFlatButtons();
+						flatSizeDirty = false;
 					}
 				}
 				y += 26f;
@@ -1615,6 +1635,11 @@ namespace PortMobile
 		private string search = "";
 		private bool withCtrl, withShift, withAlt;
 		private Vector2 scroll;
+		private int cachedMods = -1, cachedSig = -1;
+		private bool cachedCn;
+		private string cachedNeedle;
+		private float cachedTotalH;
+		private readonly List<KeyWheel.Choice> cachedList = new List<KeyWheel.Choice>();
 
 		public Dialog_AddFlatKey(string replaceButtonId = null)
 		{
@@ -1650,64 +1675,96 @@ namespace PortMobile
 
 			int mods = (withCtrl ? LatchedKey.Ctrl.Mod : 0) | (withShift ? LatchedKey.Shift.Mod : 0) | (withAlt ? LatchedKey.Alt.Mod : 0);
 			string needle = search.Trim();
-			List<KeyWheel.Choice> list = KeyWheel.BuildChoices(mods, cn)
-				.Where(c => c.Key != null && (needle.Length == 0 || c.Text.IndexOf(needle, StringComparison.OrdinalIgnoreCase) >= 0 || c.Key.Name.IndexOf(needle, StringComparison.OrdinalIgnoreCase) >= 0))
-				.ToList();
-
-			float totalH = (mods != 0 ? 30f : 0f) + list.Count * 32f + 12f;
-			for (int i = 0; i < list.Count; i++)
+			int sig = KeyWheel.ChoiceSignature();
+			if (cachedMods != mods || cachedCn != cn || cachedSig != sig || !string.Equals(cachedNeedle, needle, StringComparison.Ordinal))
 			{
-				if (i == 0 || list[i].Category != list[i - 1].Category)
+				cachedList.Clear();
+				IReadOnlyList<KeyWheel.Choice> raw = KeyWheel.GetCachedChoices(mods, cn);
+				for (int i = 0; i < raw.Count; i++)
 				{
-					totalH += 28f;
+					KeyWheel.Choice c = raw[i];
+					if (c.Key == null)
+					{
+						continue;
+					}
+					if (needle.Length > 0 && c.Text.IndexOf(needle, StringComparison.OrdinalIgnoreCase) < 0 && c.Key.Name.IndexOf(needle, StringComparison.OrdinalIgnoreCase) < 0)
+					{
+						continue;
+					}
+					cachedList.Add(c);
 				}
+				float h = (mods != 0 ? 30f : 0f) + cachedList.Count * 32f + 12f;
+				for (int i = 0; i < cachedList.Count; i++)
+				{
+					if (i == 0 || cachedList[i].Category != cachedList[i - 1].Category)
+					{
+						h += 28f;
+					}
+				}
+				cachedTotalH = h;
+				cachedMods = mods;
+				cachedCn = cn;
+				cachedSig = sig;
+				cachedNeedle = needle;
 			}
 
 			Rect box = new Rect(inRect.x, comboY + 32f, inRect.width, inRect.yMax - (comboY + 32f) - 42f);
-			Rect view = new Rect(0f, 0f, box.width - 18f, Mathf.Max(box.height, totalH));
+			Rect view = new Rect(0f, 0f, box.width - 18f, Mathf.Max(box.height, cachedTotalH));
 			Widgets.DrawMenuSection(box);
 			Widgets.BeginScrollView(box, ref scroll, view);
 
 			float y = 2f;
+			float visTop = scroll.y - 4f, visBot = scroll.y + box.height + 4f;
 			if (mods != 0)
 			{
-				GUI.color = new Color(0.7f, 0.85f, 1f);
-				Widgets.Label(new Rect(8f, y, view.width - 16f, 26f), (cn ? "当前将设置组合键: " : "Combination: ") + KeyWheel.ModifierText(mods) + "...");
-				GUI.color = Color.white;
+				if (y + 28f >= visTop && y <= visBot)
+				{
+					GUI.color = new Color(0.7f, 0.85f, 1f);
+					Widgets.Label(new Rect(8f, y, view.width - 16f, 26f), (cn ? "当前将设置组合键: " : "Combination: ") + KeyWheel.ModifierText(mods) + "...");
+					GUI.color = Color.white;
+				}
 				y += 28f;
 			}
 			string lastCat = null;
 			int rowIdx = 0;
-			foreach (KeyWheel.Choice choice in list)
+			for (int i = 0; i < cachedList.Count; i++)
 			{
+				KeyWheel.Choice choice = cachedList[i];
 				if (choice.Category != lastCat)
 				{
 					lastCat = choice.Category;
-					GUI.color = new Color(1f, 0.85f, 0.5f);
-					Widgets.Label(new Rect(8f, y, view.width - 16f, 24f), choice.Category);
-					GUI.color = Color.white;
+					if (y + 26f >= visTop && y <= visBot)
+					{
+						GUI.color = new Color(1f, 0.85f, 0.5f);
+						Widgets.Label(new Rect(8f, y, view.width - 16f, 24f), choice.Category);
+						GUI.color = Color.white;
+					}
 					y += 26f;
 				}
-				Rect row = new Rect(4f, y, view.width - 8f, 30f);
-				if ((rowIdx++ & 1) == 1)
+				if (y + 32f >= visTop && y <= visBot)
 				{
-					Widgets.DrawLightHighlight(row);
-				}
-				if (Widgets.ButtonInvisible(row))
-				{
-					if (replaceButtonId != null)
+					Rect row = new Rect(4f, y, view.width - 8f, 30f);
+					if ((rowIdx & 1) == 1)
 					{
-						KeyWheel.ReplaceFlatKey(replaceButtonId, choice.Key);
+						Widgets.DrawLightHighlight(row);
 					}
-					else
+					if (Widgets.ButtonInvisible(row))
 					{
-						KeyWheel.AddFlatKey(choice.Key);
+						if (replaceButtonId != null)
+						{
+							KeyWheel.ReplaceFlatKey(replaceButtonId, choice.Key);
+						}
+						else
+						{
+							KeyWheel.AddFlatKey(choice.Key);
+						}
+						SoundDefOf.Tick_High.PlayOneShotOnCamera();
+						Close();
+						return;
 					}
-					SoundDefOf.Tick_High.PlayOneShotOnCamera();
-					Close();
-					return;
+					Widgets.Label(new Rect(row.x + 10f, row.y + 3f, row.width - 14f, 26f), choice.Text);
 				}
-				Widgets.Label(new Rect(row.x + 10f, row.y + 3f, row.width - 14f, 26f), choice.Text);
+				rowIdx++;
 				y += 32f;
 			}
 			Widgets.EndScrollView();

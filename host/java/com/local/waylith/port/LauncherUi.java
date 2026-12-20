@@ -40,6 +40,8 @@ final class LauncherUi
     {
         final boolean dark;
         final boolean gemini;
+        final boolean ba;
+        final String uiStyle;
         final int canvas;        // Fallback canvas background
         final int sidebar;       // Header / surface tint
         final int card;          // Translucent frosted glass Bento card
@@ -70,13 +72,88 @@ final class LauncherUi
 
         Palette(boolean dark)
         {
-            this(dark, false);
+            this(dark, "default");
         }
 
         Palette(boolean dark, boolean gemini)
         {
+            this(dark, gemini ? "gemini" : "default");
+        }
+
+        Palette(boolean dark, String style)
+        {
+            String s = "gemini".equals(style) ? "gemini" : ("ba".equals(style) ? "ba" : "default");
             this.dark = dark;
+            this.uiStyle = s;
+            final boolean gemini = "gemini".equals(s);
             this.gemini = gemini;
+            this.ba = "ba".equals(s);
+            if (this.ba)
+            {
+                if (dark)
+                {
+                    // Plana Dark (普拉娜 · 暗色): dark navy trenchcoat + silver ink + crimson oval halo & paperclip
+                    canvas         = 0xFF101422;
+                    sidebar        = 0xFF15192A;
+                    card           = 0xF2191F33;
+                    cardBorder     = 0xFF343D5E;
+                    dockBg         = 0xF5151929;
+                    dockBorder     = 0xFF3B4468;
+                    inputBg        = 0xFF222940;
+                    segThumb       = 0xFF2F3756;
+                    rowPressed     = 0xFF2B334F;
+                    separator      = 0xFF2C344F;
+                    label          = 0xFFF1F4FA;
+                    secondary      = 0xFFB0BAD2;
+                    tertiary       = 0xFF7B86A6;
+                    primaryBg      = 0xFFE83654;
+                    primaryPressed = 0xFFC72642;
+                    primaryInk     = 0xFFFFFFFF;
+                    gold           = 0xFFE9C2DA;
+                    goldInk        = 0xFF171C2E;
+                    accent         = 0xFFFF6B84;
+                    accentPressed  = 0xFFE04863;
+                    accentTint     = 0x2CE83654;
+                    green          = 0xFF42D6A4;
+                    greenTint      = 0x2442D6A4;
+                    orange         = 0xFFFFB55C;
+                    orangeTint     = 0x24FFB55C;
+                    red            = 0xFFFF5A76;
+                    redTint        = 0x28FF5A76;
+                }
+                else
+                {
+                    // Arona Light (阿罗娜 · 浅色): ba-frontend-style Schale sky paper + navy ink + #72DAFF cyan + #FFD340 yellow
+                    canvas         = 0xFFEAF4FB;
+                    sidebar        = 0xFFFFFFFF;
+                    card           = 0xFCFFFFFF;
+                    cardBorder     = 0xFFD4E2EB;
+                    dockBg         = 0xF7FFFFFF;
+                    dockBorder     = 0xFFB4D3EA;
+                    inputBg        = 0xFFEAF4FF;
+                    segThumb       = 0xFFFFFFFF;
+                    rowPressed     = 0xFFD6ECFC;
+                    separator      = 0xFFD4E2EB;
+                    label          = 0xFF2D4664;
+                    secondary      = 0xFF466397;
+                    tertiary       = 0xFF5D7491;
+                    primaryBg      = 0xFF72DAFF;
+                    primaryPressed = 0xFF4BC8F8;
+                    primaryInk     = 0xFF2D4664;
+                    gold           = 0xFFFFD340;
+                    goldInk        = 0xFF2D4664;
+                    accent         = 0xFF127ED6;
+                    accentPressed  = 0xFF0C65B3;
+                    accentTint     = 0xFFE3F4FF;
+                    green          = 0xFF16A36E;
+                    greenTint      = 0x1A16A36E;
+                    orange         = 0xFFD97706;
+                    orangeTint     = 0x1AD97706;
+                    red            = 0xFFE03E5A;
+                    redTint        = 0x1CE03E5A;
+                }
+                return;
+            }
             if (gemini)
             {
                 if (!dark)
@@ -301,9 +378,16 @@ final class LauncherUi
         return tv;
     }
 
-    /** iPadOS uppercase/muted section caption sitting cleanly ABOVE a grouped card. */
+    /** iPadOS uppercase/muted section caption sitting cleanly ABOVE a grouped card (slanted Schale bar + underline in BA mode). */
     static TextView groupLabel(Context c, Palette p, String title)
     {
+        if (p.ba)
+        {
+            TextView tv = text(c, title, 13.5f, p.label, true);
+            tv.setBackground(new BaSectionTitleDrawable(c, p));
+            tv.setPadding(dp(c, 22), dp(c, 15), dp(c, 14), dp(c, 8));
+            return tv;
+        }
         TextView tv = text(c, title, 12.5f, p.secondary, true);
         tv.setPadding(dp(c, 14), dp(c, 14), dp(c, 14), dp(c, 6));
         return tv;
@@ -341,16 +425,21 @@ final class LauncherUi
     /** Tactile surface: subtle vertical sheen (lit top rim -> settled base) + crisp hairline rim. */
     static GradientDrawable surface(Context c, Palette p, float radiusDp)
     {
-        int top = p.gemini
-            ? (p.dark ? 0xFF232448 : 0xFFFFFFFF)
-            : (p.dark ? 0xFF22201C : 0xFFFDFCF9);
-        int bottom = p.gemini
-            ? (p.dark ? 0xFF1A1B36 : 0xFFF7F5FE)
-            : (p.dark ? 0xFF1A1916 : 0xFFF6F3EE);
+        int top = p.ba
+            ? (p.dark ? 0xFF1D2338 : 0xFFFFFFFF)
+            : (p.gemini
+                ? (p.dark ? 0xFF232448 : 0xFFFFFFFF)
+                : (p.dark ? 0xFF22201C : 0xFFFDFCF9));
+        int bottom = p.ba
+            ? (p.dark ? 0xFF161B2B : 0xFFF3F9FE)
+            : (p.gemini
+                ? (p.dark ? 0xFF1A1B36 : 0xFFF7F5FE)
+                : (p.dark ? 0xFF1A1916 : 0xFFF6F3EE));
+        float effRadius = (p.ba && radiusDp > 12f && radiusDp < 50f) ? 12f : radiusDp;
         GradientDrawable d = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, new int[] { top, bottom });
         d.setShape(GradientDrawable.RECTANGLE);
-        d.setCornerRadius(dp(c, radiusDp));
-        d.setStroke(px1(c), p.cardBorder);
+        d.setCornerRadius(dp(c, effRadius));
+        d.setStroke(p.ba ? Math.max(px1(c), dp(c, 0.9f)) : px1(c), p.cardBorder);
         return d;
     }
 
@@ -363,9 +452,11 @@ final class LauncherUi
         box.setElevation(dp(c, p.dark ? 2f : 2.5f));
         if (android.os.Build.VERSION.SDK_INT >= 28)
         {
-            int sh = p.gemini
-                ? (p.dark ? 0xFF05040E : 0xFF42367A)
-                : (p.dark ? 0xFF000000 : 0xFF5A4A32);
+            int sh = p.ba
+                ? (p.dark ? 0xFF040610 : 0xFF1D3E66)
+                : (p.gemini
+                    ? (p.dark ? 0xFF05040E : 0xFF42367A)
+                    : (p.dark ? 0xFF000000 : 0xFF5A4A32));
             box.setOutlineAmbientShadowColor(sh);
             box.setOutlineSpotShadowColor(sh);
         }
@@ -409,13 +500,15 @@ final class LauncherUi
         return states;
     }
 
-    /** Prominent highlight pill CTA button (iridescent prism gradient in Gemini mode). */
+    /** Prominent highlight pill CTA button (skewed yellow/sakura in BA mode, iridescent prism gradient in Gemini mode). */
     static TextView goldButton(Context c, Palette p, String label, View.OnClickListener onClick)
     {
         TextView b = text(c, label, 13.5f, p.goldInk, true);
         b.setGravity(Gravity.CENTER);
-        b.setBackground(p.gemini ? geminiPrismButtonBg(c, p.dark) : tapBg(c, p.gold, p.accentPressed, 0, 99f));
-        b.setPadding(dp(c, 18), dp(c, 9.5f), dp(c, 18), dp(c, 9.5f));
+        b.setBackground(p.ba
+            ? baSkewTapBg(c, p.gold, p.dark ? 0xFFD4A8C3 : 0xFFF0BE22, p.dark ? 0x66FF8FA3 : 0xFF2D4C72)
+            : (p.gemini ? geminiPrismButtonBg(c, p.dark) : tapBg(c, p.gold, p.accentPressed, 0, 99f)));
+        b.setPadding(dp(c, p.ba ? 20 : 18), dp(c, 9.5f), dp(c, p.ba ? 20 : 18), dp(c, 9.5f));
         b.setClickable(true);
         b.setFocusable(true);
         b.setOnClickListener(onClick);
@@ -659,7 +752,7 @@ final class LauncherUi
         boolean phone = isPhone(c);
         LinearLayout track = new LinearLayout(c);
         track.setOrientation(LinearLayout.HORIZONTAL);
-        track.setBackground(roundRect(c, p.inputBg, 0, 14f));
+        track.setBackground(roundRect(c, p.inputBg, p.ba ? p.cardBorder : 0, p.ba ? 10f : 14f));
         int pad = dp(c, 3f);
         track.setPadding(pad, pad, pad, pad);
         if (equalWidth)
@@ -701,7 +794,7 @@ final class LauncherUi
                 }
                 if (sel)
                 {
-                    seg.setBackground(roundRect(c, p.segThumb, 0, 11f));
+                    seg.setBackground(roundRect(c, p.segThumb, p.ba ? (p.dark ? p.cardBorder : 0xFFB8D4EA) : 0, p.ba ? 8f : 11f));
                     seg.setElevation(dp(c, 1.2f));
                 }
                 seg.setClickable(true);
@@ -741,7 +834,7 @@ final class LauncherUi
 
                 if (sel)
                 {
-                    segBox.setBackground(roundRect(c, p.segThumb, 0, 11f));
+                    segBox.setBackground(roundRect(c, p.segThumb, p.ba ? (p.dark ? p.cardBorder : 0xFFB8D4EA) : 0, p.ba ? 8f : 11f));
                     segBox.setElevation(dp(c, 1.2f));
                 }
                 segBox.setClickable(true);
@@ -901,8 +994,10 @@ final class LauncherUi
     {
         TextView b = text(c, label, 13.5f, p.primaryInk, true);
         b.setGravity(Gravity.CENTER);
-        b.setBackground(tapBg(c, p.primaryBg, p.primaryPressed, 0, 99f));
-        b.setPadding(dp(c, 18), dp(c, 9.5f), dp(c, 18), dp(c, 9.5f));
+        b.setBackground(p.ba
+            ? baSkewTapBg(c, p.primaryBg, p.primaryPressed, p.dark ? 0x66FF8FA3 : 0xFF2D4C72)
+            : tapBg(c, p.primaryBg, p.primaryPressed, 0, 99f));
+        b.setPadding(dp(c, p.ba ? 20 : 18), dp(c, 9.5f), dp(c, p.ba ? 20 : 18), dp(c, 9.5f));
         b.setClickable(true);
         b.setFocusable(true);
         b.setOnClickListener(onClick);
@@ -914,7 +1009,10 @@ final class LauncherUi
     {
         TextView b = text(c, label, 13f, p.accent, true);
         b.setGravity(Gravity.CENTER);
-        b.setBackground(tapBg(c, p.accentTint, p.inputBg, p.dark ? ((p.accent & 0x00FFFFFF) | 0x44000000) : p.cardBorder, 99f));
+        int rimCol = p.dark ? ((p.accent & 0x00FFFFFF) | 0x44000000) : p.cardBorder;
+        b.setBackground(p.ba
+            ? tapBg(c, p.accentTint, p.inputBg, p.dark ? rimCol : 0xFF9ACDF2, 8f)
+            : tapBg(c, p.accentTint, p.inputBg, rimCol, 99f));
         b.setPadding(dp(c, 15), dp(c, 8.5f), dp(c, 15), dp(c, 8.5f));
         b.setClickable(true);
         b.setFocusable(true);
@@ -927,7 +1025,9 @@ final class LauncherUi
     {
         TextView b = text(c, label, 13f, p.label, true);
         b.setGravity(Gravity.CENTER);
-        b.setBackground(tapBg(c, p.inputBg, p.separator, 0, 99f));
+        b.setBackground(p.ba
+            ? tapBg(c, p.dark ? p.inputBg : 0xFFFFFFFF, p.rowPressed, p.cardBorder, 8f)
+            : tapBg(c, p.inputBg, p.separator, 0, 99f));
         b.setPadding(dp(c, 14), dp(c, 8.5f), dp(c, 14), dp(c, 8.5f));
         b.setClickable(true);
         b.setFocusable(true);
@@ -940,7 +1040,9 @@ final class LauncherUi
     {
         TextView b = text(c, label, 13f, p.red, true);
         b.setGravity(Gravity.CENTER);
-        b.setBackground(tapBg(c, p.redTint, p.inputBg, 0, 99f));
+        b.setBackground(p.ba
+            ? tapBg(c, p.redTint, p.inputBg, (p.red & 0x00FFFFFF) | 0x55000000, 8f)
+            : tapBg(c, p.redTint, p.inputBg, 0, 99f));
         b.setPadding(dp(c, 14), dp(c, 8.5f), dp(c, 14), dp(c, 8.5f));
         b.setClickable(true);
         b.setFocusable(true);
@@ -1128,13 +1230,18 @@ final class LauncherUi
     {
         android.content.SharedPreferences sp = c.getSharedPreferences("port17_launcher", Context.MODE_PRIVATE);
         boolean dark = sp.getBoolean("dark_theme", false);
-        boolean gemini = "gemini".equals(sp.getString("ui_style", "default"));
-        return new Palette(dark, gemini);
+        String style = sp.getString("ui_style", "default");
+        return new Palette(dark, style);
     }
 
     static boolean isGeminiTheme(Context c)
     {
         return "gemini".equals(c.getSharedPreferences("port17_launcher", Context.MODE_PRIVATE).getString("ui_style", "default"));
+    }
+
+    static boolean isBaTheme(Context c)
+    {
+        return "ba".equals(c.getSharedPreferences("port17_launcher", Context.MODE_PRIVATE).getString("ui_style", "default"));
     }
 
     static android.graphics.Bitmap loadThemeAssetBitmap(Context c, String assetName, int maxSidePx)
@@ -2221,5 +2328,236 @@ final class LauncherUi
         android.graphics.drawable.Drawable d = sparkleDrawable(c, sizeDp, prism, heterochromia, solidColor);
         tv.setCompoundDrawablesRelative(d, null, null, null);
         tv.setCompoundDrawablePadding(dp(c, 4.5f));
+    }
+
+    // ---- Blue Archive (S.C.H.A.L.E / Arona Light & Plana Dark) Vector Drawables ----
+
+    private static final float BA_SKEW_TAN = 0.12278456f; // subtle 7 deg skew reserved for hero CTA buttons only
+
+    /** Skewed (-10deg) rounded parallelogram background with upright label text inside. */
+    private static final class BaSkewBgDrawable extends android.graphics.drawable.Drawable
+    {
+        private final android.graphics.Paint fillPaint = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+        private final android.graphics.Paint strokePaint = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+        private final android.graphics.Path path = new android.graphics.Path();
+        private final float strokeW;
+
+        BaSkewBgDrawable(int fill, int stroke, float cornerPx, float strokeW)
+        {
+            this.strokeW = stroke != 0 ? strokeW : 0f;
+            fillPaint.setStyle(android.graphics.Paint.Style.FILL);
+            fillPaint.setColor(fill);
+            strokePaint.setStyle(android.graphics.Paint.Style.STROKE);
+            strokePaint.setStrokeWidth(this.strokeW);
+            strokePaint.setColor(stroke);
+            android.graphics.CornerPathEffect cpe = new android.graphics.CornerPathEffect(cornerPx);
+            fillPaint.setPathEffect(cpe);
+            strokePaint.setPathEffect(cpe);
+        }
+
+        @Override
+        protected void onBoundsChange(android.graphics.Rect b)
+        {
+            super.onBoundsChange(b);
+            float w = b.width();
+            float h = b.height();
+            float m = Math.max(0.5f, strokeW * 0.6f);
+            float dx = Math.min(w * 0.14f, Math.max(0f, (h - 2f * m) * BA_SKEW_TAN));
+            path.reset();
+            path.moveTo(b.left + dx + m, b.top + m);
+            path.lineTo(b.right - m, b.top + m);
+            path.lineTo(b.right - dx - m, b.bottom - m);
+            path.lineTo(b.left + m, b.bottom - m);
+            path.close();
+        }
+
+        @Override
+        public void draw(android.graphics.Canvas canvas)
+        {
+            canvas.drawPath(path, fillPaint);
+            if (strokeW > 0f && strokePaint.getColor() != 0) canvas.drawPath(path, strokePaint);
+        }
+
+        @Override public void setAlpha(int alpha) { fillPaint.setAlpha(alpha); strokePaint.setAlpha(alpha); }
+        @Override public void setColorFilter(android.graphics.ColorFilter cf) { fillPaint.setColorFilter(cf); strokePaint.setColorFilter(cf); }
+        @Override @SuppressWarnings("deprecation") public int getOpacity() { return android.graphics.PixelFormat.TRANSLUCENT; }
+    }
+
+    static android.graphics.drawable.StateListDrawable baSkewTapBg(Context c, int normal, int pressed, int stroke)
+    {
+        float corner = dp(c, 5.5f);
+        float sw = dp(c, 1f);
+        android.graphics.drawable.StateListDrawable s = new android.graphics.drawable.StateListDrawable();
+        s.addState(new int[] { android.R.attr.state_pressed }, new BaSkewBgDrawable(pressed, stroke, corner, sw));
+        s.addState(new int[0], new BaSkewBgDrawable(normal, stroke, corner, sw));
+        return s;
+    }
+
+    /** BA-style slanted (-22deg) left vertical accent bar + thin yellow/crimson underline beneath section label. */
+    private static final class BaSectionTitleDrawable extends android.graphics.drawable.Drawable
+    {
+        private final android.graphics.Paint barPaint = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+        private final android.graphics.Paint rulePaint = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+        private final android.graphics.Path barPath = new android.graphics.Path();
+        private final float d;
+
+        BaSectionTitleDrawable(Context c, Palette p)
+        {
+            this.d = c.getResources().getDisplayMetrics().density;
+            barPaint.setStyle(android.graphics.Paint.Style.FILL);
+            barPaint.setColor(p.dark ? 0xFFE83654 : 0xFF72DAFF);
+            rulePaint.setStyle(android.graphics.Paint.Style.FILL);
+            rulePaint.setColor(p.dark ? 0x55E9C2DA : 0xCCFFD340);
+        }
+
+        @Override
+        protected void onBoundsChange(android.graphics.Rect b)
+        {
+            super.onBoundsChange(b);
+            float top = b.top + 13f * d;
+            float bot = b.bottom - 5.5f * d;
+            if (bot <= top) bot = top + 12f * d;
+            float bx = b.left + 11f * d;
+            float bw = 3.8f * d;
+            barPath.reset();
+            barPath.addRoundRect(new android.graphics.RectF(bx, top, bx + bw, bot), 2f * d, 2f * d, android.graphics.Path.Direction.CW);
+        }
+
+        @Override
+        public void draw(android.graphics.Canvas canvas)
+        {
+            android.graphics.Rect b = getBounds();
+            canvas.drawPath(barPath, barPaint);
+            float ry = b.bottom - 2.5f * d;
+            canvas.drawRect(b.left + 21f * d, ry, Math.min(b.right - 14f * d, b.left + 132f * d), ry + 2f * d, rulePaint);
+        }
+
+        @Override public void setAlpha(int alpha) { barPaint.setAlpha(alpha); rulePaint.setAlpha(alpha); }
+        @Override public void setColorFilter(android.graphics.ColorFilter cf) { barPaint.setColorFilter(cf); rulePaint.setColorFilter(cf); }
+        @Override @SuppressWarnings("deprecation") public int getOpacity() { return android.graphics.PixelFormat.TRANSLUCENT; }
+    }
+
+    /** Crisp Arona/Plana Halo vector badge (slanted cyan halo in Light, Plana crimson halo + clip motif in Dark). */
+    static final class BaHaloDrawable extends android.graphics.drawable.Drawable
+    {
+        private final android.graphics.Paint p1 = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+        private final android.graphics.Paint p2 = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+        private final boolean dark;
+        private final android.graphics.RectF oval = new android.graphics.RectF();
+
+        BaHaloDrawable(boolean dark)
+        {
+            this.dark = dark;
+            p1.setStyle(android.graphics.Paint.Style.STROKE);
+            p1.setStrokeCap(android.graphics.Paint.Cap.ROUND);
+            p2.setStyle(android.graphics.Paint.Style.STROKE);
+            p2.setStrokeCap(android.graphics.Paint.Cap.ROUND);
+            p1.setColor(dark ? 0xFFE83654 : 0xFF128AFA);
+            p2.setColor(dark ? 0xFFE9C2DA : 0xFF72DAFF);
+        }
+
+        @Override
+        public void draw(android.graphics.Canvas canvas)
+        {
+            android.graphics.Rect b = getBounds();
+            float w = b.width();
+            float h = b.height();
+            float min = Math.min(w, h);
+            if (min <= 1f) return;
+            float cx = b.exactCenterX();
+            float cy = b.exactCenterY();
+            p1.setStrokeWidth(Math.max(1.6f, min * 0.13f));
+            p2.setStrokeWidth(Math.max(1.1f, min * 0.08f));
+            canvas.save();
+            canvas.rotate(-16f, cx, cy);
+            oval.set(cx - min * 0.40f, cy - min * 0.21f, cx + min * 0.40f, cy + min * 0.21f);
+            canvas.drawOval(oval, p1);
+            oval.set(cx - min * 0.23f, cy - min * 0.11f, cx + min * 0.23f, cy + min * 0.11f);
+            canvas.drawOval(oval, p2);
+            canvas.restore();
+        }
+
+        @Override public void setAlpha(int alpha) { p1.setAlpha(alpha); p2.setAlpha(alpha); }
+        @Override public void setColorFilter(android.graphics.ColorFilter cf) { p1.setColorFilter(cf); p2.setColorFilter(cf); }
+        @Override @SuppressWarnings("deprecation") public int getOpacity() { return android.graphics.PixelFormat.TRANSLUCENT; }
+    }
+
+    static void attachLeadingBaHalo(Context c, TextView tv, float sizeDp, boolean dark)
+    {
+        if (tv == null || c == null) return;
+        BaHaloDrawable d = new BaHaloDrawable(dark);
+        int px = dp(c, sizeDp);
+        d.setBounds(0, 0, px, px);
+        tv.setCompoundDrawablesRelative(d, null, null, null);
+        tv.setCompoundDrawablePadding(dp(c, 5f));
+    }
+
+    static void attachLeadingBitmap(Context c, TextView tv, float sizeDp, android.graphics.Bitmap bmp, boolean baDarkFallback)
+    {
+        if (tv == null || c == null) return;
+        if (bmp != null && !bmp.isRecycled())
+        {
+            android.graphics.drawable.BitmapDrawable bd = new android.graphics.drawable.BitmapDrawable(c.getResources(), bmp);
+            int px = dp(c, sizeDp);
+            bd.setBounds(0, 0, px, px);
+            tv.setCompoundDrawablesRelative(bd, null, null, null);
+            tv.setCompoundDrawablePadding(dp(c, 5f));
+        }
+        else
+        {
+            attachLeadingBaHalo(c, tv, sizeDp * 0.8f, baDarkFallback);
+        }
+    }
+
+    /** Clean BA tactical panel background with subtle split dual-tone top rule (zero parallelogram clutter). */
+    static android.graphics.drawable.Drawable baPanelHeaderBg(Context c, Palette p)
+    {
+        final float d = c.getResources().getDisplayMetrics().density;
+        final float r = dp(c, 12f);
+        final int topCol = p.dark ? 0xFF1E243B : 0xFFFFFFFF;
+        final int botCol = p.dark ? 0xFF161C2E : 0xFFF2F9FE;
+        final int borderCol = p.cardBorder;
+        final int stripeCol = p.dark ? 0xFFE83654 : 0xFF72DAFF;
+        final int accentCol = p.dark ? 0xFFE9C2DA : 0xFFFFD340;
+        return new android.graphics.drawable.Drawable()
+        {
+            private final android.graphics.Paint fill = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+            private final android.graphics.Paint stroke = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+            private final android.graphics.Paint stripe = new android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG);
+            private final android.graphics.Path clip = new android.graphics.Path();
+            private final android.graphics.RectF rf = new android.graphics.RectF();
+            {
+                stroke.setStyle(android.graphics.Paint.Style.STROKE);
+                stroke.setStrokeWidth(Math.max(1f, d));
+                stroke.setColor(borderCol);
+                stripe.setStyle(android.graphics.Paint.Style.FILL);
+            }
+            @Override protected void onBoundsChange(android.graphics.Rect b)
+            {
+                super.onBoundsChange(b);
+                fill.setShader(new android.graphics.LinearGradient(0, b.top, 0, b.bottom, topCol, botCol, android.graphics.Shader.TileMode.CLAMP));
+                rf.set(b.left + 0.5f, b.top + 0.5f, b.right - 0.5f, b.bottom - 0.5f);
+                clip.reset();
+                clip.addRoundRect(rf, r, r, android.graphics.Path.Direction.CW);
+            }
+            @Override public void draw(android.graphics.Canvas canvas)
+            {
+                android.graphics.Rect b = getBounds();
+                canvas.save();
+                canvas.clipPath(clip);
+                canvas.drawRect(b, fill);
+                float h = 2.6f * d;
+                float split = b.left + b.width() * 0.68f;
+                stripe.setColor(stripeCol);
+                canvas.drawRect(b.left, b.top, split, b.top + h, stripe);
+                stripe.setColor(accentCol);
+                canvas.drawRect(split, b.top, b.right, b.top + h, stripe);
+                canvas.restore();
+                canvas.drawRoundRect(rf, r, r, stroke);
+            }
+            @Override public void setAlpha(int a) { fill.setAlpha(a); stroke.setAlpha(a); stripe.setAlpha(a); }
+            @Override public void setColorFilter(android.graphics.ColorFilter cf) { fill.setColorFilter(cf); stroke.setColorFilter(cf); stripe.setColorFilter(cf); }
+            @Override @SuppressWarnings("deprecation") public int getOpacity() { return android.graphics.PixelFormat.TRANSLUCENT; }
+        };
     }
 }

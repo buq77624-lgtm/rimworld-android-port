@@ -17,11 +17,28 @@ namespace PortMobile
 		private static readonly string FilePath = System.IO.Path.Combine(AppContext.BaseDirectory, "mobile.txt");
 		private static readonly Dictionary<string, string> values = new Dictionary<string, string>();
 		private static readonly Dictionary<string, string> pendingWrites = new Dictionary<string, string>();
+		private static bool deferred;
 		private static long flushDueTicks;
 		private static DateTime lastWriteUtc = DateTime.MinValue;
 		private static long lastFileSize = -1;
 		private static string lastRawContent;
 		private static float lastPollTime = -10f;
+
+		internal static bool IsDeferred => deferred;
+		internal static bool HasPendingWrites => pendingWrites.Count > 0;
+
+		/// <summary>
+		/// Keeps Settings.Set() purely in memory while an interactive editor (e.g. HudEditor) is open,
+		/// then flushes all changes in one atomic write on exit without losing unrelated external keys.
+		/// </summary>
+		public static void SetDeferred(bool value, bool flushOnEnd = false)
+		{
+			deferred = value;
+			if (!value && flushOnEnd)
+			{
+				Flush(true);
+			}
+		}
 
 		static Settings()
 		{
@@ -81,7 +98,15 @@ namespace PortMobile
 			{
 				if (pendingWrites.Count > 0)
 				{
-					Flush(true);
+					if (deferred && !force)
+					{
+						return false;
+					}
+					Flush(force);
+					if (pendingWrites.Count > 0)
+					{
+						return false;
+					}
 				}
 				if (!File.Exists(FilePath))
 				{
@@ -190,7 +215,7 @@ namespace PortMobile
 			{
 				return;
 			}
-			if (!force && System.Diagnostics.Stopwatch.GetTimestamp() < flushDueTicks)
+			if (!force && (deferred || System.Diagnostics.Stopwatch.GetTimestamp() < flushDueTicks))
 			{
 				return;
 			}

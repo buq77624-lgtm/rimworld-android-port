@@ -25,8 +25,14 @@ import java.util.Random;
 final class AmbientBackdropView extends View
 {
     private boolean dark;
-    private boolean gemini;
+    private String uiStyle = "default";
+    private String bgPreset = "auto";
     private final float density;
+    private Bitmap bgBitmap;
+    private String loadedBgAsset = "";
+    private final Paint bgBmpPaint = new Paint(Paint.FILTER_BITMAP_FLAG);
+    private final android.graphics.Rect srcBgRect = new android.graphics.Rect();
+    private final android.graphics.RectF dstBgRect = new android.graphics.RectF();
 
     /** Continuous page position: 0..5 (fractional while swiping). */
     private float page = 0f;
@@ -75,24 +81,57 @@ final class AmbientBackdropView extends View
         0.88f, 0.24f
     };
 
+    private final android.graphics.Path facetPath = new android.graphics.Path();
+    private final Paint gridPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+    private final Paint glyphPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
+
+    /** { xFrac, yFrac, sizeDp, kind (0=circle, 1=plus, 2=cross, 3=triangle) } */
+    private static final float[][] BA_GLYPHS = new float[][] {
+        { 0.08f, 0.16f, 9f, 0f },
+        { 0.14f, 0.21f, 8f, 1f },
+        { 0.87f, 0.13f, 8.5f, 2f },
+        { 0.92f, 0.19f, 9.5f, 3f },
+        { 0.10f, 0.81f, 8.5f, 3f },
+        { 0.85f, 0.77f, 9f, 0f },
+        { 0.91f, 0.83f, 7.5f, 1f },
+        { 0.52f, 0.07f, 7f, 2f }
+    };
+
     private int builtW = -1, builtH = -1;
     private boolean builtDark;
-    private boolean builtGemini;
+    private String builtUiStyle = "";
 
     AmbientBackdropView(Context c, boolean dark)
     {
-        this(c, dark, false);
+        this(c, dark, "default");
     }
 
     AmbientBackdropView(Context c, boolean dark, boolean gemini)
     {
+        this(c, dark, gemini ? "gemini" : "default");
+    }
+
+    AmbientBackdropView(Context c, boolean dark, String uiStyle)
+    {
+        this(c, dark, uiStyle, "auto");
+    }
+
+    AmbientBackdropView(Context c, boolean dark, String uiStyle, String bgPreset)
+    {
         super(c);
         this.dark = dark;
-        this.gemini = gemini;
+        this.uiStyle = normalizeStyle(uiStyle);
+        this.bgPreset = normalizeBgPreset(bgPreset);
         this.density = c.getResources().getDisplayMetrics().density;
         rimPaint.setStyle(Paint.Style.STROKE);
         contourPaint.setStyle(Paint.Style.STROKE);
         contourPaint.setStrokeWidth(Math.max(1f, 0.8f * density));
+        gridPaint.setStyle(Paint.Style.STROKE);
+        gridPaint.setStrokeWidth(Math.max(1f, 0.9f * density));
+        glyphPaint.setStyle(Paint.Style.STROKE);
+        glyphPaint.setStrokeCap(Paint.Cap.ROUND);
+        glyphPaint.setStrokeJoin(Paint.Join.ROUND);
+        glyphPaint.setStrokeWidth(Math.max(1.2f, 1.35f * density));
         grainPaint.setShader(new BitmapShader(buildGrain(), Shader.TileMode.REPEAT, Shader.TileMode.REPEAT));
         starPaint.setStyle(Paint.Style.FILL);
         Random sr = new Random(1707L);
@@ -118,6 +157,13 @@ final class AmbientBackdropView extends View
         return Bitmap.createBitmap(px, s, s, Bitmap.Config.ARGB_8888);
     }
 
+    private static String normalizeStyle(String s)
+    {
+        if ("gemini".equals(s)) return "gemini";
+        if ("ba".equals(s)) return "ba";
+        return "default";
+    }
+
     void setDarkMode(boolean dark)
     {
         this.dark = dark;
@@ -127,9 +173,62 @@ final class AmbientBackdropView extends View
 
     void setTheme(boolean dark, boolean gemini)
     {
+        setTheme(dark, gemini ? "gemini" : "default");
+    }
+
+    private static String normalizeBgPreset(String s)
+    {
+        if ("arona_sky".equals(s) || "plana_night".equals(s) || "schale_duo".equals(s) || "vector".equals(s)) return s;
+        return "auto";
+    }
+
+    private String resolveBgAsset()
+    {
+        if ("vector".equals(bgPreset)) return null;
+        if ("arona_sky".equals(bgPreset)) return "ba_bg_arona_sky.jpg";
+        if ("plana_night".equals(bgPreset)) return "ba_bg_plana_night.jpg";
+        if ("schale_duo".equals(bgPreset)) return dark ? "ba_bg_duo_dark.jpg" : "ba_bg_duo_light.jpg";
+        if ("ba".equals(uiStyle)) return dark ? "ba_bg_plana_night.jpg" : "ba_bg_arona_sky.jpg";
+        return null;
+    }
+
+    private void syncBgBitmap()
+    {
+        String want = resolveBgAsset();
+        String wantKey = want == null ? "" : want;
+        if (wantKey.equals(loadedBgAsset)) return;
+        loadedBgAsset = wantKey;
+        if (bgBitmap != null && !bgBitmap.isRecycled())
+        {
+            bgBitmap.recycle();
+        }
+        bgBitmap = want != null ? LauncherUi.loadThemeAssetBitmap(getContext(), want, 1280) : null;
+    }
+
+    @Override
+    protected void onDetachedFromWindow()
+    {
+        super.onDetachedFromWindow();
+        if (bgBitmap != null && !bgBitmap.isRecycled())
+        {
+            bgBitmap.recycle();
+        }
+        bgBitmap = null;
+        loadedBgAsset = "";
+    }
+
+    void setTheme(boolean dark, String uiStyle)
+    {
+        setTheme(dark, uiStyle, bgPreset);
+    }
+
+    void setTheme(boolean dark, String uiStyle, String bgPreset)
+    {
         this.dark = dark;
-        this.gemini = gemini;
+        this.uiStyle = normalizeStyle(uiStyle);
+        this.bgPreset = normalizeBgPreset(bgPreset);
         builtW = -1;
+        syncBgBitmap();
         invalidate();
     }
 
@@ -165,11 +264,30 @@ final class AmbientBackdropView extends View
 
     private void ensureShaders(int w, int h)
     {
-        if (w == builtW && h == builtH && dark == builtDark && gemini == builtGemini) return;
-        builtW = w; builtH = h; builtDark = dark; builtGemini = gemini;
+        if (w == builtW && h == builtH && dark == builtDark && uiStyle.equals(builtUiStyle)) return;
+        builtW = w; builtH = h; builtDark = dark; builtUiStyle = uiStyle;
+        syncBgBitmap();
         float limbR = Math.max(w, h) * 0.95f;
-        if (gemini)
+        boolean isGemini = "gemini".equals(uiStyle);
+        boolean isBa = "ba".equals(uiStyle);
+        if (isBa)
         {
+            bgPaint.setShader(new LinearGradient(0, 0, w * 0.35f, h,
+                dark
+                    ? new int[] { 0xFF0E1220, 0xFF13192C, 0xFF101423 }
+                    : new int[] { 0xFFF3FAFF, 0xFFEAF4FB, 0xFFE1F0FB },
+                new float[] { 0f, 0.55f, 1f },
+                Shader.TileMode.CLAMP));
+            hazePaint.setShader(new RadialGradient(w * 0.85f, h * 0.14f, Math.max(w, h) * 0.65f,
+                new int[] { dark ? 0x1EE83654 : 0x2272DAFF, dark ? 0x12E9C2DA : 0x10FFD340, 0x00000000 },
+                new float[] { 0f, 0.45f, 1f }, Shader.TileMode.CLAMP));
+            nebula2Paint.setShader(new RadialGradient(w * 0.14f, h * 0.86f, Math.max(w, h) * 0.60f,
+                new int[] { dark ? 0x1C3B4875 : 0x1C128AFA, 0x00000000 },
+                new float[] { 0f, 1f }, Shader.TileMode.CLAMP));
+        }
+        else if (isGemini)
+        {
+            bgPaint.setShader(null);
             int core = dark ? 0xFF1E1F42 : 0xFFE7E5FA;
             int edge = dark ? 0xFF151632 : 0xFFF2F1FC;
             limbPaint.setShader(new RadialGradient(0, 0, limbR,
@@ -197,6 +315,7 @@ final class AmbientBackdropView extends View
         }
         else
         {
+            bgPaint.setShader(null);
             // Planet body: soft dim sphere, lit from upper-left
             int core = dark ? 0xFF1E1C18 : 0xFFE4DFD5;
             int edge = dark ? 0xFF171613 : 0xFFE9E5DD;
@@ -217,14 +336,125 @@ final class AmbientBackdropView extends View
         if (w <= 0 || h <= 0) return;
         ensureShaders(w, h);
 
-        bgPaint.setColor(gemini
+        boolean isGemini = "gemini".equals(uiStyle);
+        boolean isBa = "ba".equals(uiStyle);
+        float drift = page / 5f;
+
+        if (bgBitmap != null && !bgBitmap.isRecycled())
+        {
+            float bw = bgBitmap.getWidth();
+            float bh = bgBitmap.getHeight();
+            float scale = Math.max(w / Math.max(1f, bw), h / Math.max(1f, bh));
+            float drawW = bw * scale;
+            float drawH = bh * scale;
+            float slackX = Math.max(0f, drawW - w);
+            float panX = -slackX * (0.35f + 0.30f * drift);
+            float drawY = (h - drawH) * 0.5f;
+            srcBgRect.set(0, 0, (int) bw, (int) bh);
+            dstBgRect.set(panX, drawY, panX + drawW, drawY + drawH);
+            canvas.drawBitmap(bgBitmap, srcBgRect, dstBgRect, bgBmpPaint);
+            return;
+        }
+
+        if (isBa)
+        {
+            canvas.drawRect(0, 0, w, h, bgPaint);
+            canvas.drawRect(0, 0, w, h, hazePaint);
+            canvas.drawRect(0, 0, w, h, nebula2Paint);
+
+            // Subtle architectural blueprint crosshairs (Schale drafting table)
+            float step = 42f * density;
+            float gxShift = (-0.08f * drift * w) % step;
+            gridPaint.setColor(dark ? 0x127889B8 : 0x142D4C72);
+            float arm = 3.2f * density;
+            for (float gx = gxShift; gx < w + step; gx += step)
+            {
+                if (gx < -step) continue;
+                for (float gy = step * 0.5f; gy < h; gy += step)
+                {
+                    canvas.drawLine(gx - arm, gy, gx + arm, gy, gridPaint);
+                    canvas.drawLine(gx, gy - arm, gx, gy + arm, gridPaint);
+                }
+            }
+
+            // Subtle faceted angular accent corner planes (minimal, no repeating chevrons)
+            float polyDrift = -0.14f * drift * w;
+            facetPath.reset();
+            facetPath.moveTo(w * 0.54f + polyDrift, 0f);
+            facetPath.lineTo(w * 1.12f + polyDrift, 0f);
+            facetPath.lineTo(w * 1.12f + polyDrift, h * 0.42f);
+            facetPath.close();
+            starPaint.setColor(dark ? 0x1C2A3354 : 0x1E72DAFF);
+            canvas.drawPath(facetPath, starPaint);
+
+            facetPath.reset();
+            facetPath.moveTo(w * 0.72f + polyDrift * 0.7f, 0f);
+            facetPath.lineTo(w * 1.04f + polyDrift * 0.7f, h * 0.25f);
+            facetPath.lineTo(w * 0.86f + polyDrift * 0.7f, h * 0.34f);
+            facetPath.close();
+            starPaint.setColor(dark ? 0x18E83654 : 0x14FFFFFF);
+            canvas.drawPath(facetPath, starPaint);
+
+            facetPath.reset();
+            facetPath.moveTo(-w * 0.08f - polyDrift * 0.5f, h * 0.68f);
+            facetPath.lineTo(w * 0.36f - polyDrift * 0.5f, h);
+            facetPath.lineTo(-w * 0.08f - polyDrift * 0.5f, h);
+            facetPath.close();
+            starPaint.setColor(dark ? 0x18252E4A : 0x18BCE6FA);
+            canvas.drawPath(facetPath, starPaint);
+
+            // Delicate floating Shittim Chest watermark glyphs: O + X Δ
+            float glyphDrift = -0.10f * drift * w;
+            for (int i = 0; i < BA_GLYPHS.length; i++)
+            {
+                float[] g = BA_GLYPHS[i];
+                float gx = g[0] * w + glyphDrift;
+                float gy = g[1] * h;
+                float sz = g[2] * density * 0.5f;
+                int kind = (int) g[3];
+                if (dark)
+                {
+                    glyphPaint.setColor(kind == 0 ? 0x28E83654 : (kind == 3 ? 0x22E9C2DA : 0x208896BF));
+                }
+                else
+                {
+                    glyphPaint.setColor(kind == 0 ? 0x2C128AFA : (kind == 3 ? 0x26D9A50B : 0x242D4C72));
+                }
+                if (kind == 0)
+                {
+                    canvas.drawCircle(gx, gy, sz, glyphPaint);
+                }
+                else if (kind == 1)
+                {
+                    canvas.drawLine(gx - sz, gy, gx + sz, gy, glyphPaint);
+                    canvas.drawLine(gx, gy - sz, gx, gy + sz, glyphPaint);
+                }
+                else if (kind == 2)
+                {
+                    float d = sz * 0.78f;
+                    canvas.drawLine(gx - d, gy - d, gx + d, gy + d, glyphPaint);
+                    canvas.drawLine(gx + d, gy - d, gx - d, gy + d, glyphPaint);
+                }
+                else
+                {
+                    facetPath.reset();
+                    facetPath.moveTo(gx, gy - sz);
+                    facetPath.lineTo(gx + sz * 0.92f, gy + sz * 0.78f);
+                    facetPath.lineTo(gx - sz * 0.92f, gy + sz * 0.78f);
+                    facetPath.close();
+                    canvas.drawPath(facetPath, glyphPaint);
+                }
+            }
+            return;
+        }
+
+        bgPaint.setColor(isGemini
             ? (dark ? 0xFF12132A : 0xFFF2F1FC)
             : (dark ? 0xFF131210 : 0xFFEDEAE3));
         canvas.drawRect(0, 0, w, h, bgPaint);
 
         // Planet limb rising from the lower right; drifts left at 0.35x parallax as pages advance
         float limbR = Math.max(w, h) * 0.95f;
-        float drift = page / 5f;
         float cx = w * (1.02f - 0.38f * drift);
         float cy = h + limbR * 0.72f;
         canvas.save();
@@ -234,15 +464,15 @@ final class AmbientBackdropView extends View
 
         // Thin atmospheric rim
         rimPaint.setShader(new LinearGradient(cx - limbR * 0.6f, 0, cx + limbR * 0.6f, 0,
-            gemini
+            isGemini
                 ? new int[] { 0x00000000, dark ? 0x667B8CFF : 0x455D4AE0, dark ? 0x556CD6E8 : 0x361B8FA8, dark ? 0x44E88CE6 : 0x2CB849B0, 0x00000000 }
                 : new int[] { 0x00000000, dark ? 0x5593C2AC : 0x402E6B5E, 0x00000000 },
-            gemini ? new float[] { 0f, 0.28f, 0.56f, 0.80f, 1f } : new float[] { 0f, 0.5f, 1f },
+            isGemini ? new float[] { 0f, 0.28f, 0.56f, 0.80f, 1f } : new float[] { 0f, 0.5f, 1f },
             Shader.TileMode.CLAMP));
         canvas.drawCircle(cx, cy, limbR, rimPaint);
 
         // Faint topographic contour arcs, slower parallax layer
-        contourPaint.setColor(gemini
+        contourPaint.setColor(isGemini
             ? (dark ? 0x14A99BFF : 0x145D4AE0)
             : (dark ? 0x0FFFFFFF : 0x121C1A16));
         float ccx = w * (0.18f - 0.12f * drift);
@@ -252,7 +482,7 @@ final class AmbientBackdropView extends View
             canvas.drawCircle(ccx, ccy, (110f + i * 64f) * density, contourPaint);
         }
 
-        if (gemini)
+        if (isGemini)
         {
             canvas.drawRect(0, 0, w, h, nebula2Paint);
 
