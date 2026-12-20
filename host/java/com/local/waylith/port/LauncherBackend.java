@@ -2,9 +2,11 @@ package com.local.waylith.port;
 
 import android.app.ActivityManager;
 import android.content.ContentResolver;
+import android.content.ContentUris;
 import android.content.ContentValues;
 import android.content.Context;
 import android.content.Intent;
+import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.net.ConnectivityManager;
@@ -27,6 +29,8 @@ import org.json.JSONObject;
 import org.xmlpull.v1.XmlPullParser;
 import org.xmlpull.v1.XmlPullParserFactory;
 
+import java.io.BufferedInputStream;
+import java.io.BufferedOutputStream;
 import java.io.BufferedReader;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
@@ -59,6 +63,10 @@ import java.util.Set;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
+import java.util.zip.Deflater;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipInputStream;
+import java.util.zip.ZipOutputStream;
 
 /**
  * Pure-Java backend for Port17 Launcher:
@@ -1686,30 +1694,46 @@ final class LauncherBackend
 
     static void setKv(File f, String key, String value)
     {
+        LinkedHashMap<String, String> one = new LinkedHashMap<String, String>();
+        one.put(key, value);
+        setKvs(f, one);
+    }
+
+    /** Atomically updates or removes (null value) multiple key=value entries in one read/write pass. */
+    static void setKvs(File f, LinkedHashMap<String, String> updates)
+    {
+        if (updates == null || updates.isEmpty()) return;
         String raw = readUtf8(f);
         List<String> out = new ArrayList<String>();
-        boolean replaced = false;
+        java.util.HashSet<String> handled = new java.util.HashSet<String>();
         if (!raw.isEmpty())
         {
             String[] lines = raw.split("\r?\n");
             for (String line : lines)
             {
                 int eq = line.indexOf('=');
-                if (eq > 0 && line.substring(0, eq).trim().equals(key))
+                if (eq > 0)
                 {
-                    if (!replaced)
+                    String k = line.substring(0, eq).trim();
+                    if (updates.containsKey(k))
                     {
-                        if (value != null) out.add(key + "=" + value);
-                        replaced = true;
+                        if (handled.add(k))
+                        {
+                            String v = updates.get(k);
+                            if (v != null) out.add(k + "=" + v);
+                        }
+                        continue;
                     }
-                    continue;
                 }
                 if (!line.trim().isEmpty()) out.add(line);
             }
         }
-        if (!replaced && value != null)
+        for (Map.Entry<String, String> e : updates.entrySet())
         {
-            out.add(key + "=" + value);
+            if (!handled.contains(e.getKey()) && e.getValue() != null)
+            {
+                out.add(e.getKey() + "=" + e.getValue());
+            }
         }
         StringBuilder sb = new StringBuilder();
         for (String l : out) sb.append(l).append('\n');
@@ -2188,18 +2212,18 @@ final class LauncherBackend
 
     static String recommendedPerfProfile(long totalRamMb)
     {
-        if (totalRamMb > 0L && totalRamMb <= 8500L) return "lowmem";
-        if (totalRamMb > 0L && totalRamMb <= 12800L) return "balanced";
-        return "fast";
+        if (totalRamMb <= 0L) return "balanced";
+        if (totalRamMb <= 8500L) return "lowmem";
+        return "balanced";
     }
 
     static String recommendedPerfProfile(Context c, long totalRamMb)
     {
+        if (totalRamMb <= 0L) return "balanced";
         if (c != null && isDimensityModeActive(c))
         {
-            if (totalRamMb > 0L && totalRamMb <= 10500L) return "lowmem";
-            if (totalRamMb > 0L && totalRamMb <= 18000L) return "balanced";
-            return "fast";
+            if (totalRamMb <= 10500L) return "lowmem";
+            return "balanced";
         }
         return recommendedPerfProfile(totalRamMb);
     }
@@ -2231,12 +2255,14 @@ final class LauncherBackend
     {
         if (lowMem)
         {
-            if (totalRamMb > 0L && totalRamMb <= 8500L) return "0x78000000";
-            if (totalRamMb > 0L && totalRamMb <= 12800L) return "0xA0000000";
+            if (totalRamMb <= 0L) return "0xA0000000";
+            if (totalRamMb <= 8500L) return "0x78000000";
+            if (totalRamMb <= 12800L) return "0xA0000000";
             return "0x100000000";
         }
-        if (totalRamMb > 0L && totalRamMb <= 8500L) return "0x90000000";
-        if (totalRamMb > 0L && totalRamMb <= 12800L) return "0xD0000000";
+        if (totalRamMb <= 0L) return "0xD0000000";
+        if (totalRamMb <= 8500L) return "0x90000000";
+        if (totalRamMb <= 12800L) return "0xD0000000";
         return "";
     }
 
@@ -2283,52 +2309,64 @@ final class LauncherBackend
         {
             safeGcNonLow = (totalMb > 0L && totalMb <= 12800L) ? "5" : "0";
         }
-        boolean capGen0 = (mtkGuard && totalMb <= 12800L) || qcomLowRamGuard;
+        boolean capGen0 = (mtkGuard && (totalMb <= 0L || totalMb <= 12800L)) || qcomLowRamGuard;
         boolean tightDevice = totalMb > 0L && totalMb <= 8500L;
         String recHeap = recommendedHeapHardLimitHex(totalMb, false);
+        LinkedHashMap<String, String> envUpdates = new LinkedHashMap<String, String>();
+        LinkedHashMap<String, String> mobUpdates = new LinkedHashMap<String, String>();
         if ("fast".equals(profile))
         {
-            setKv(env, "DOTNET_TieredPGO", "0");
-            setKv(env, "DOTNET_TC_QuickJitForLoops", "1");
-            setKv(env, "DOTNET_GCgen0size", capGen0 ? "0x2000000" : "0x4000000");
-            setKv(env, "DOTNET_GCConserveMemory", safeGcNonLow);
-            if (recHeap.isEmpty()) removeKv(env, "DOTNET_GCHeapHardLimit");
-            else setKv(env, "DOTNET_GCHeapHardLimit", recHeap);
-            setKv(mob, "trimAfterLoad", "1");
-            setKv(mob, "trimSwapLimit", tightDevice ? "256" : "512");
-            setKv(mob, "coldTextureMinutes", tightDevice ? "4" : "10");
-            setKv(mob, "keepTemporaries", tightDevice ? "16" : "32");
+            envUpdates.put("DOTNET_TieredPGO", "0");
+            envUpdates.put("DOTNET_TC_QuickJitForLoops", "1");
+            envUpdates.put("DOTNET_GCgen0size", capGen0 ? "0x2000000" : "0x4000000");
+            envUpdates.put("DOTNET_GCConserveMemory", safeGcNonLow);
+            envUpdates.put("DOTNET_GCHeapHardLimit", recHeap.isEmpty() ? null : recHeap);
+            mobUpdates.put("trimAfterLoad", "1");
+            mobUpdates.put("trimSwapLimit", tightDevice ? "256" : "512");
+            mobUpdates.put("coldTextureMinutes", tightDevice ? "4" : "10");
+            mobUpdates.put("keepTemporaries", tightDevice ? "16" : "32");
         }
         else if ("lowmem".equals(profile))
         {
             boolean ultraTight = totalMb > 0L && totalMb <= 6500L;
-            setKv(env, "DOTNET_TieredPGO", "0");
-            setKv(env, "DOTNET_TC_QuickJitForLoops", "1");
-            setKv(env, "DOTNET_GCgen0size", ultraTight ? "0x1800000" : "0x2000000");
-            setKv(env, "DOTNET_GCConserveMemory", ultraTight ? "9" : "7");
-            setKv(env, "DOTNET_GCHeapHardLimit", recommendedHeapHardLimitHex(totalMb, true));
-            setKv(mob, "trimAfterLoad", "1");
-            setKv(mob, "trimSwapLimit", "256");
-            setKv(mob, "coldTextureMinutes", "4");
-            setKv(mob, "keepTemporaries", "16");
+            envUpdates.put("DOTNET_TieredPGO", "0");
+            envUpdates.put("DOTNET_TC_QuickJitForLoops", "1");
+            envUpdates.put("DOTNET_GCgen0size", ultraTight ? "0x1800000" : "0x2000000");
+            envUpdates.put("DOTNET_GCConserveMemory", ultraTight ? "9" : "7");
+            envUpdates.put("DOTNET_GCHeapHardLimit", recommendedHeapHardLimitHex(totalMb, true));
+            mobUpdates.put("trimAfterLoad", "1");
+            mobUpdates.put("trimSwapLimit", "256");
+            mobUpdates.put("coldTextureMinutes", "4");
+            mobUpdates.put("keepTemporaries", "16");
         }
         else
         {
             // balanced / late-game throughput
-            setKv(env, "DOTNET_TieredPGO", "1");
-            setKv(env, "DOTNET_TC_QuickJitForLoops", "1");
-            setKv(env, "DOTNET_GCgen0size", capGen0 ? "0x2000000" : "0x4000000");
-            setKv(env, "DOTNET_GCConserveMemory", safeGcNonLow);
-            if (recHeap.isEmpty()) removeKv(env, "DOTNET_GCHeapHardLimit");
-            else setKv(env, "DOTNET_GCHeapHardLimit", recHeap);
-            setKv(mob, "trimAfterLoad", "1");
-            setKv(mob, "trimSwapLimit", tightDevice ? "256" : "512");
-            setKv(mob, "coldTextureMinutes", tightDevice ? "4" : "10");
-            setKv(mob, "keepTemporaries", tightDevice ? "16" : "32");
+            envUpdates.put("DOTNET_TieredPGO", "1");
+            envUpdates.put("DOTNET_TC_QuickJitForLoops", "1");
+            envUpdates.put("DOTNET_GCgen0size", capGen0 ? "0x2000000" : "0x4000000");
+            envUpdates.put("DOTNET_GCConserveMemory", safeGcNonLow);
+            envUpdates.put("DOTNET_GCHeapHardLimit", recHeap.isEmpty() ? null : recHeap);
+            mobUpdates.put("trimAfterLoad", "1");
+            mobUpdates.put("trimSwapLimit", tightDevice ? "256" : "512");
+            mobUpdates.put("coldTextureMinutes", tightDevice ? "4" : "10");
+            mobUpdates.put("keepTemporaries", tightDevice ? "16" : "32");
         }
         if (mtkGuard)
         {
-            setKv(env, "DOTNET_EnableWriteXorExecute", "0");
+            envUpdates.put("DOTNET_EnableWriteXorExecute", "0");
+        }
+        String prevEnv = env.isFile() ? readUtf8(env) : null;
+        setKvs(env, envUpdates);
+        try
+        {
+            setKvs(mob, mobUpdates);
+        }
+        catch (RuntimeException ex)
+        {
+            if (prevEnv != null) writeUtf8Atomic(env, prevEnv);
+            else env.delete();
+            throw ex;
         }
     }
 
@@ -7410,6 +7448,19 @@ final class LauncherBackend
         int childCount;
         long lastModified;
         String extTag;
+        Uri contentUri;
+        String displayLocation;
+    }
+
+    static final class ExportedZipInfo
+    {
+        String name;
+        long sizeBytes;
+        long lastModified;
+        Uri contentUri;
+        File localFile;
+        String locationLabel;
+        String displayPath;
     }
 
     static final class ModInspectItem
@@ -7496,6 +7547,7 @@ final class LauncherBackend
         addShortcut(list, c, "game",     "游戏本体",     "Data、Assets 与核心程序集", game,     cachedOrNeg(cachedBytesByKey, "game"));
         addShortcut(list, c, "versions", "多版本归档库", "已归档的备用游戏版本",      vers,     cachedOrNeg(cachedBytesByKey, "versions"));
         addShortcut(list, c, "modpacks", "模组包方案",   "已保存的多套排序配置",      packs,    cachedOrNeg(cachedBytesByKey, "modpacks"));
+        addModBackupAndExportShortcuts(list, c);
         addShortcut(list, c, "texbak",   "贴图原图备份", "瘦身压缩前的可还原原图",    texBak,   cachedOrNeg(cachedBytesByKey, "texbak"));
         addShortcut(list, c, "cache",    "贴图缓存",     "ASTC 硬件贴图缓存目录",     texCache, cachedOrNeg(cachedBytesByKey, "cache"));
         addShortcut(list, c, "logs",     "日志与诊断",   "启动耗时与运行错误记录",    logs,     cachedOrNeg(cachedBytesByKey, "logs"));
@@ -7627,7 +7679,8 @@ final class LauncherBackend
         long logsBytes = dirSize(logs);
         long cfgBytes = dirSize(cfg);
         long packsBytes = dirSize(packs);
-        sb.otherBytes = logsBytes + cfgBytes + packsBytes + dirSize(new File(ext, "runtime")) + dirSize(new File(ext, "setup"));
+        long modBackupsBytes = dirSize(new File(ext, "backups")) + dirSize(modExportsDir(c));
+        sb.otherBytes = logsBytes + cfgBytes + packsBytes + modBackupsBytes + dirSize(new File(ext, "runtime")) + dirSize(new File(ext, "setup"));
         sb.totalAppBytes = sb.modsBytes + sb.gameCoreBytes + sb.savesBytes + sb.cacheBytes + sb.versionsBytes + sb.otherBytes;
         sb.scannedAtMs = System.currentTimeMillis();
         sb.fromCache = false;
@@ -7721,6 +7774,11 @@ final class LauncherBackend
 
     static List<ModInspectItem> loadModIndexCache(Context c)
     {
+        return loadModIndexCache(c, null);
+    }
+
+    static List<ModInspectItem> loadModIndexCache(Context c, String knownLiveFp)
+    {
         File cacheFile = modsIndexCacheFile(c);
         if (!cacheFile.isFile()) return null;
         try
@@ -7731,7 +7789,7 @@ final class LauncherBackend
             // Schema 3 includes steamId, forceLoadAfter/Before, and dependency alternativePackageIds
             if (root.optInt("schema", 1) < 3) return null;
             String savedFp = root.optString("fp", "");
-            String liveFp = computeModDirsFingerprint(c);
+            String liveFp = (knownLiveFp != null && !knownLiveFp.isEmpty()) ? knownLiveFp : computeModDirsFingerprint(c);
             if (savedFp.isEmpty() || !savedFp.equals(liveFp)) return null;
             JSONArray arr = root.optJSONArray("mods");
             if (arr == null) return null;
@@ -8514,6 +8572,15 @@ final class LauncherBackend
 
     static List<FileEntry> listDirectoryEntries(File dir, String filterQuery)
     {
+        return listDirectoryEntries(dir, filterQuery, true);
+    }
+
+    /**
+     * Lists directory entries. Passing countChildren=false avoids N expensive FUSE dir.list() calls
+     * on folders like game/Mods with 500+ mod subdirectories (childCount is set to -1).
+     */
+    static List<FileEntry> listDirectoryEntries(File dir, String filterQuery, boolean countChildren)
+    {
         List<FileEntry> out = new ArrayList<FileEntry>();
         if (dir == null || !dir.isDirectory()) return out;
         File[] list = dir.listFiles();
@@ -8530,8 +8597,15 @@ final class LauncherBackend
             e.lastModified = f.lastModified();
             if (e.isDir)
             {
-                String[] ch = f.list();
-                e.childCount = ch != null ? ch.length : 0;
+                if (countChildren)
+                {
+                    String[] ch = f.list();
+                    e.childCount = ch != null ? ch.length : 0;
+                }
+                else
+                {
+                    e.childCount = -1;
+                }
                 e.extTag = "DIR";
             }
             else
@@ -8602,20 +8676,871 @@ final class LauncherBackend
         return idx >= 0 ? p.substring(idx + 1) : p;
     }
 
+    private static void addModBackupAndExportShortcuts(List<DirShortcut> list, Context c)
+    {
+        File bakDir = fileBackupsDir(c);
+        List<File> baks = listFileBackupZips(c);
+        long bakBytes = 0L;
+        for (File f : baks) bakBytes += Math.max(0L, f.length());
+        DirShortcut sBak = new DirShortcut();
+        sBak.key = "mod_backups";
+        sBak.title = "备份模组";
+        sBak.desc = "模组与文件 ZIP 备份档案";
+        sBak.dir = bakDir;
+        sBak.bytes = bakBytes;
+        sBak.itemCount = baks.size();
+        sBak.canOpenSystemFiles = FilesProvider.folderIntent(c, bakDir) != null;
+        list.add(sBak);
+
+        File expDir = modExportsDir(c);
+        List<ExportedZipInfo> exps = listExportedModZips(c);
+        long expBytes = 0L;
+        for (ExportedZipInfo ez : exps) expBytes += Math.max(0L, ez.sizeBytes);
+        DirShortcut sExp = new DirShortcut();
+        sExp.key = "mod_exports";
+        sExp.title = "模组 ZIP 导出";
+        sExp.desc = "Download/Port17 导出的模组包";
+        sExp.dir = expDir;
+        sExp.bytes = expBytes;
+        sExp.itemCount = exps.size();
+        sExp.canOpenSystemFiles = true;
+        list.add(sExp);
+    }
+
+    static void refreshBackupExportShortcutsInCache(Context c, StorageBreakdown sb)
+    {
+        if (sb == null) return;
+        List<File> baks = listFileBackupZips(c);
+        long bakBytes = 0L;
+        for (File f : baks) bakBytes += Math.max(0L, f.length());
+        List<ExportedZipInfo> exps = listExportedModZips(c);
+        long expBytes = 0L;
+        for (ExportedZipInfo ez : exps) expBytes += Math.max(0L, ez.sizeBytes);
+        for (DirShortcut s : sb.shortcuts)
+        {
+            if ("mod_backups".equals(s.key))
+            {
+                s.itemCount = baks.size();
+                s.bytes = bakBytes;
+            }
+            else if ("mod_exports".equals(s.key))
+            {
+                s.itemCount = exps.size();
+                s.bytes = expBytes;
+            }
+        }
+        saveStorageCache(c, sb);
+    }
+
+    static File fileBackupsDir(Context c)
+    {
+        return new File(new File(extDir(c), "backups"), "files");
+    }
+
+    static File modExportsDir(Context c)
+    {
+        return new File(extDir(c), "exports");
+    }
+
+    static boolean isLogOrCrashArchiveName(String name)
+    {
+        if (name == null) return false;
+        String low = name.toLowerCase(Locale.US);
+        return low.startsWith("日志-")
+            || low.startsWith("崩溃报告-")
+            || low.startsWith("port17-log")
+            || low.startsWith("crash-");
+    }
+
+    private static void cleanStalePartFiles(File dir)
+    {
+        if (dir == null || !dir.isDirectory()) return;
+        File[] ch = dir.listFiles();
+        if (ch == null) return;
+        long cutoff = System.currentTimeMillis() - 600_000L;
+        for (File f : ch)
+        {
+            if (f != null && f.isFile() && f.getName().toLowerCase(Locale.US).endsWith(".part") && f.lastModified() < cutoff)
+            {
+                f.delete();
+            }
+        }
+    }
+
+    static List<File> listFileBackupZips(Context c)
+    {
+        List<File> out = new ArrayList<File>();
+        File dir = fileBackupsDir(c);
+        cleanStalePartFiles(dir);
+        File[] ch = dir.isDirectory() ? dir.listFiles() : null;
+        if (ch != null)
+        {
+            for (File f : ch)
+            {
+                if (f != null && f.isFile() && f.getName().toLowerCase(Locale.US).endsWith(".zip"))
+                {
+                    out.add(f);
+                }
+            }
+        }
+        Collections.sort(out, new Comparator<File>()
+        {
+            @Override public int compare(File a, File b)
+            {
+                long diff = b.lastModified() - a.lastModified();
+                return diff == 0L ? a.getName().compareToIgnoreCase(b.getName()) : (diff > 0L ? 1 : -1);
+            }
+        });
+        return out;
+    }
+
+    static List<ExportedZipInfo> listExportedModZips(Context c)
+    {
+        List<ExportedZipInfo> out = new ArrayList<ExportedZipInfo>();
+        HashSet<String> seenNames = new HashSet<String>();
+        if (Build.VERSION.SDK_INT >= 29)
+        {
+            Cursor cur = null;
+            try
+            {
+                ContentResolver resolver = c.getContentResolver();
+                String[] proj = new String[] {
+                    MediaStore.MediaColumns._ID,
+                    MediaStore.MediaColumns.DISPLAY_NAME,
+                    MediaStore.MediaColumns.SIZE,
+                    MediaStore.MediaColumns.DATE_MODIFIED,
+                    MediaStore.MediaColumns.RELATIVE_PATH
+                };
+                String sel = MediaStore.MediaColumns.RELATIVE_PATH + " LIKE ?";
+                String[] args = new String[] { "Download/Port17%" };
+                cur = resolver.query(MediaStore.Downloads.EXTERNAL_CONTENT_URI, proj, sel, args, null);
+                if (cur != null)
+                {
+                    File pubDir = new File(Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS), "Port17");
+                    while (cur.moveToNext())
+                    {
+                        long id = cur.getLong(0);
+                        String name = cur.getString(1);
+                        long size = cur.getLong(2);
+                        long modSec = cur.getLong(3);
+                        if (name == null || name.isEmpty()) continue;
+                        if (!name.toLowerCase(Locale.US).endsWith(".zip")) continue;
+                        if (isLogOrCrashArchiveName(name)) continue;
+                        if (size <= 0L) continue;
+                        ExportedZipInfo ez = new ExportedZipInfo();
+                        ez.name = name;
+                        ez.sizeBytes = size;
+                        ez.lastModified = modSec > 0L ? (modSec * 1000L) : 0L;
+                        ez.contentUri = ContentUris.withAppendedId(MediaStore.Downloads.EXTERNAL_CONTENT_URI, id);
+                        ez.localFile = new File(pubDir, name);
+                        ez.locationLabel = "下载/Port17";
+                        ez.displayPath = "Download/Port17/" + name;
+                        if (seenNames.add(name.toLowerCase(Locale.US)))
+                        {
+                            out.add(ez);
+                        }
+                    }
+                }
+            }
+            catch (Throwable ignored) {}
+            finally
+            {
+                if (cur != null)
+                {
+                    try { cur.close(); } catch (Throwable ignored) {}
+                }
+            }
+        }
+
+        File expDir = modExportsDir(c);
+        cleanStalePartFiles(expDir);
+        File[] ch = expDir.isDirectory() ? expDir.listFiles() : null;
+        if (ch != null)
+        {
+            for (File f : ch)
+            {
+                if (f == null || !f.isFile()) continue;
+                String name = f.getName();
+                if (!name.toLowerCase(Locale.US).endsWith(".zip")) continue;
+                if (isLogOrCrashArchiveName(name)) continue;
+                if (!seenNames.add(name.toLowerCase(Locale.US))) continue;
+                ExportedZipInfo ez = new ExportedZipInfo();
+                ez.name = name;
+                ez.sizeBytes = f.length();
+                ez.lastModified = f.lastModified();
+                ez.contentUri = null;
+                ez.localFile = f;
+                ez.locationLabel = "应用目录/exports";
+                ez.displayPath = displayCompactPath(c, f);
+                out.add(ez);
+            }
+        }
+
+        Collections.sort(out, new Comparator<ExportedZipInfo>()
+        {
+            @Override public int compare(ExportedZipInfo a, ExportedZipInfo b)
+            {
+                long diff = b.lastModified - a.lastModified;
+                return diff == 0L ? a.name.compareToIgnoreCase(b.name) : (diff > 0L ? 1 : -1);
+            }
+        });
+        return out;
+    }
+
+    static List<FileEntry> listExportedModZipEntries(Context c)
+    {
+        List<ExportedZipInfo> list = listExportedModZips(c);
+        List<FileEntry> out = new ArrayList<FileEntry>(list.size());
+        for (ExportedZipInfo ez : list)
+        {
+            FileEntry e = new FileEntry();
+            e.file = ez.localFile;
+            e.name = ez.name;
+            e.isDir = false;
+            e.sizeBytes = ez.sizeBytes;
+            e.childCount = 0;
+            e.lastModified = ez.lastModified;
+            e.extTag = "ZIP";
+            e.contentUri = ez.contentUri;
+            e.displayLocation = ez.locationLabel;
+            out.add(e);
+        }
+        return out;
+    }
+
+    static String inspectModZipSummary(Context c, File localFile, Uri contentUri, Map<String, String> folderNameMap)
+    {
+        InputStream raw = null;
+        ZipInputStream zis = null;
+        try
+        {
+            if (contentUri != null)
+            {
+                raw = c.getContentResolver().openInputStream(contentUri);
+            }
+            else if (localFile != null && localFile.isFile())
+            {
+                raw = new FileInputStream(localFile);
+            }
+            if (raw == null) return "无法打开该压缩包。";
+            zis = new ZipInputStream(new BufferedInputStream(raw, 65536), ZipNames.RAW);
+            List<String> modFolders = new ArrayList<String>();
+            HashSet<String> modSet = new HashSet<String>();
+            List<String> topItems = new ArrayList<String>();
+            HashSet<String> topSet = new HashSet<String>();
+            int totalFiles = 0;
+            ZipEntry ze;
+            while ((ze = zis.getNextEntry()) != null)
+            {
+                String nm = ZipNames.decode(ze.getName()).replace('\\', '/');
+                while (nm.startsWith("/")) nm = nm.substring(1);
+                if (nm.isEmpty()) continue;
+                int slash = nm.indexOf('/');
+                String top = slash >= 0 ? nm.substring(0, slash) : nm;
+                if (!top.isEmpty() && topSet.add(top) && topItems.size() < 40)
+                {
+                    topItems.add(top);
+                }
+                if (!ze.isDirectory() && !nm.endsWith("/"))
+                {
+                    totalFiles++;
+                    String low = nm.toLowerCase(Locale.US);
+                    if (low.endsWith("about/about.xml"))
+                    {
+                        String pref = nm.substring(0, nm.length() - "about/about.xml".length());
+                        String clean = pref.endsWith("/") ? pref.substring(0, pref.length() - 1) : pref;
+                        String folder = clean.isEmpty() ? "(根目录模组)" : (clean.contains("/") ? clean.substring(clean.lastIndexOf('/') + 1) : clean);
+                        if (modSet.add(folder)) modFolders.add(folder);
+                    }
+                }
+            }
+            StringBuilder sb = new StringBuilder();
+            if (!modFolders.isEmpty())
+            {
+                sb.append("识别到 ").append(modFolders.size()).append(" 个模组 · 共 ").append(totalFiles).append(" 个文件\n\n");
+                sb.append("【模组列表】\n");
+                for (int i = 0; i < modFolders.size(); i++)
+                {
+                    String fn = modFolders.get(i);
+                    String human = folderNameMap != null ? folderNameMap.get(fn) : null;
+                    if (human != null && !human.isEmpty() && !human.equals(fn))
+                    {
+                        sb.append(i + 1).append(". ").append(human).append("  (").append(fn).append(")\n");
+                    }
+                    else
+                    {
+                        sb.append(i + 1).append(". ").append(fn).append("\n");
+                    }
+                }
+            }
+            else
+            {
+                sb.append("未检测到 About/About.xml（可能为普通文件备份）\n");
+                sb.append("共 ").append(totalFiles).append(" 个文件\n");
+            }
+            if (!topItems.isEmpty())
+            {
+                sb.append("\n【顶层目录 / 文件】\n");
+                for (int i = 0; i < topItems.size(); i++)
+                {
+                    sb.append("• ").append(topItems.get(i)).append("\n");
+                }
+                if (topSet.size() > topItems.size())
+                {
+                    sb.append("…等其余 ").append(topSet.size() - topItems.size()).append(" 项\n");
+                }
+            }
+            return sb.toString().trim();
+        }
+        catch (Throwable e)
+        {
+            return "解析压缩包失败：" + e.getMessage();
+        }
+        finally
+        {
+            if (zis != null) { try { zis.close(); } catch (Throwable ignored) {} }
+            else if (raw != null) { try { raw.close(); } catch (Throwable ignored) {} }
+        }
+    }
+
+    static ModImportResult restoreModZip(Context c, File localFile, Uri contentUri, AtomicBoolean cancel, ProgressCallback cb)
+    {
+        Uri uri = contentUri != null ? contentUri : (localFile != null ? Uri.fromFile(localFile) : null);
+        if (uri == null) return new ModImportResult();
+        return importModZips(c, Collections.singletonList(uri), cancel, cb);
+    }
+
+    static String copyBackupZipToDownloads(Context c, File backupZip)
+    {
+        return copyBackupZipToDownloads(c, backupZip, backupZip != null ? backupZip.getName() : null);
+    }
+
+    static String copyBackupZipToDownloads(Context c, File backupZip, String customFileName)
+    {
+        if (backupZip == null || !backupZip.isFile()) return null;
+        String fileName = normalizeZipFileName(customFileName, backupZip.getName());
+        byte[] buf = new byte[65536];
+        if (Build.VERSION.SDK_INT >= 29)
+        {
+            ContentValues values = new ContentValues();
+            values.put(MediaStore.MediaColumns.DISPLAY_NAME, fileName);
+            values.put(MediaStore.MediaColumns.MIME_TYPE, "application/zip");
+            values.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/Port17");
+            ContentResolver resolver = c.getContentResolver();
+            Uri uri = null;
+            try
+            {
+                uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+                if (uri != null)
+                {
+                    OutputStream os = resolver.openOutputStream(uri);
+                    InputStream in = new FileInputStream(backupZip);
+                    if (os != null)
+                    {
+                        try
+                        {
+                            int n;
+                            while ((n = in.read(buf)) > 0) os.write(buf, 0, n);
+                        }
+                        finally
+                        {
+                            in.close();
+                            os.close();
+                        }
+                        return "下载/Port17/" + fileName;
+                    }
+                    else
+                    {
+                        in.close();
+                    }
+                }
+            }
+            catch (Throwable e)
+            {
+                if (uri != null)
+                {
+                    try { resolver.delete(uri, null, null); } catch (Throwable ignored) {}
+                }
+            }
+        }
+        File expDir = modExportsDir(c);
+        if (!expDir.isDirectory() && !expDir.mkdirs()) return null;
+        String outName = uniqueZipNameInDir(expDir, fileName);
+        File dst = new File(expDir, outName);
+        File part = new File(expDir, outName + ".part");
+        try
+        {
+            InputStream in = new FileInputStream(backupZip);
+            OutputStream out = new BufferedOutputStream(new FileOutputStream(part), 65536);
+            try
+            {
+                int n;
+                while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+            }
+            finally
+            {
+                in.close();
+                out.close();
+            }
+            if (dst.exists()) dst.delete();
+            if (!part.renameTo(dst)) return null;
+            return "应用目录/exports/" + outName;
+        }
+        catch (Throwable e)
+        {
+            part.delete();
+            return null;
+        }
+    }
+
+    static String copyExportZipToBackups(Context c, File localFile, Uri contentUri, String fileName)
+    {
+        File bakDir = fileBackupsDir(c);
+        if (!bakDir.isDirectory() && !bakDir.mkdirs()) return null;
+        String baseName = (fileName != null && !fileName.isEmpty()) ? sanitizeName(fileName) : (localFile != null ? localFile.getName() : "ModExport.zip");
+        if (!baseName.toLowerCase(Locale.US).endsWith(".zip")) baseName += ".zip";
+        String outName = uniqueZipNameInDir(bakDir, baseName);
+        File dst = new File(bakDir, outName);
+        File part = new File(bakDir, outName + ".part");
+        InputStream in = null;
+        OutputStream out = null;
+        byte[] buf = new byte[65536];
+        try
+        {
+            if (contentUri != null) in = c.getContentResolver().openInputStream(contentUri);
+            else if (localFile != null && localFile.isFile()) in = new FileInputStream(localFile);
+            if (in == null) return null;
+            out = new BufferedOutputStream(new FileOutputStream(part), 65536);
+            int n;
+            while ((n = in.read(buf)) > 0) out.write(buf, 0, n);
+            out.close(); out = null;
+            in.close(); in = null;
+            if (!part.renameTo(dst)) return null;
+            return "应用目录/backups/files/" + outName;
+        }
+        catch (Throwable e)
+        {
+            if (out != null) { try { out.close(); } catch (Throwable ignored) {} }
+            if (in != null) { try { in.close(); } catch (Throwable ignored) {} }
+            part.delete();
+            return null;
+        }
+    }
+
+    static String normalizeZipFileName(String rawName, String fallbackStem)
+    {
+        String s = rawName != null ? rawName.trim() : "";
+        if (s.toLowerCase(Locale.US).endsWith(".zip"))
+        {
+            s = s.substring(0, s.length() - 4).trim();
+        }
+        s = sanitizeName(s).replaceAll("^[. ]+|[. ]+$", "");
+        if (s.isEmpty())
+        {
+            String fb = fallbackStem != null ? fallbackStem.trim() : "";
+            if (fb.toLowerCase(Locale.US).endsWith(".zip")) fb = fb.substring(0, fb.length() - 4).trim();
+            fb = sanitizeName(fb).replaceAll("^[. ]+|[. ]+$", "");
+            s = fb.isEmpty() ? "Archive" : fb;
+        }
+        return s + ".zip";
+    }
+
+    static String renameExportedOrLocalZip(Context c, File localFile, Uri contentUri, String newRawName)
+    {
+        String fallback = localFile != null ? localFile.getName() : "Archive";
+        String finalName = normalizeZipFileName(newRawName, fallback);
+        if (contentUri != null)
+        {
+            try
+            {
+                ContentValues cv = new ContentValues();
+                cv.put(MediaStore.MediaColumns.DISPLAY_NAME, finalName);
+                return c.getContentResolver().update(contentUri, cv, null, null) > 0 ? finalName : null;
+            }
+            catch (Throwable e)
+            {
+                return null;
+            }
+        }
+        if (localFile == null || !localFile.isFile()) return null;
+        File parent = localFile.getParentFile();
+        if (parent == null) return null;
+        File dst = new File(parent, finalName);
+        if (dst.equals(localFile)) return finalName;
+        if (dst.exists()) return null;
+        return localFile.renameTo(dst) ? finalName : null;
+    }
+
+    static File renameLocalFile(Context c, File target, String newRawName)
+    {
+        if (target == null || !target.exists() || isProtectedRootDir(c, target)) return null;
+        String clean = sanitizeName(newRawName != null ? newRawName.trim() : "");
+        if (clean.isEmpty() || clean.equals(".") || clean.equals("..") || clean.contains("/") || clean.contains("\\")) return null;
+        File parent = target.getParentFile();
+        if (parent == null) return null;
+        File dst = new File(parent, clean);
+        if (dst.equals(target)) return target;
+        if (dst.exists()) return null;
+        return target.renameTo(dst) ? dst : null;
+    }
+
+    private static String uniqueZipNameInDir(File dir, String name)
+    {
+        File probe = new File(dir, name);
+        if (!probe.exists()) return name;
+        String stem = name.toLowerCase(Locale.US).endsWith(".zip") ? name.substring(0, name.length() - 4) : name;
+        String stamp = new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(new Date());
+        String cand = stem + "-" + stamp + ".zip";
+        int idx = 2;
+        while (new File(dir, cand).exists())
+        {
+            cand = stem + "-" + stamp + "-" + idx + ".zip";
+            idx++;
+        }
+        return cand;
+    }
+
+    static boolean deleteExportedOrLocalEntry(Context c, FileEntry fe)
+    {
+        if (fe == null) return false;
+        if (fe.contentUri != null)
+        {
+            try
+            {
+                return c.getContentResolver().delete(fe.contentUri, null, null) > 0;
+            }
+            catch (Throwable e)
+            {
+                return false;
+            }
+        }
+        if (fe.file == null) return false;
+        deleteRecursive(fe.file);
+        return !fe.file.exists();
+    }
+
+    static boolean deleteExportedZip(Context c, ExportedZipInfo ez)
+    {
+        if (ez == null) return false;
+        if (ez.contentUri != null)
+        {
+            try
+            {
+                return c.getContentResolver().delete(ez.contentUri, null, null) > 0;
+            }
+            catch (Throwable e)
+            {
+                return false;
+            }
+        }
+        if (ez.localFile == null) return false;
+        deleteRecursive(ez.localFile);
+        return !ez.localFile.exists();
+    }
+
+    /**
+     * Streams the selected files/directories into a ZIP archive.
+     * - When saveAsBackup == true, saves atomically to <ext>/backups/files/.
+     * - Otherwise saves to public Download/Port17/ via MediaStore on Android 10+ (or <ext>/exports/ fallback).
+     * Returns a display path on success, or null on failure.
+     */
+    static String zipFilesBatch(Context c, List<File> items, String labelPrefix, boolean saveAsBackup, ProgressCallback cb)
+    {
+        return zipFilesBatch(c, items, labelPrefix, saveAsBackup, Deflater.DEFAULT_COMPRESSION, false, cb);
+    }
+
+    /**
+     * Streams the selected files/directories into a standard UTF-8 DEFLATE ZIP archive.
+     * NOTE: Always writes UTF-8 entry names (bit 11 flag) for full compatibility with launcher import, Windows, 7-Zip, and MT Manager.
+     */
+    static String zipFilesBatch(
+        Context c,
+        List<File> items,
+        String nameInput,
+        boolean saveAsBackup,
+        int compressionLevel,
+        boolean exactName,
+        ProgressCallback cb)
+    {
+        if (items == null || items.isEmpty()) return null;
+        int level = (compressionLevel == Deflater.NO_COMPRESSION
+            || compressionLevel == Deflater.BEST_SPEED
+            || compressionLevel == Deflater.DEFAULT_COMPRESSION)
+            ? compressionLevel
+            : Deflater.DEFAULT_COMPRESSION;
+        String fileName;
+        if (exactName)
+        {
+            fileName = normalizeZipFileName(nameInput, saveAsBackup ? "Backup" : "Export");
+        }
+        else
+        {
+            String safePrefix = sanitizeName(nameInput);
+            if (safePrefix.isEmpty()) safePrefix = saveAsBackup ? "Backup" : "Export";
+            String stamp = new SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(new Date());
+            fileName = safePrefix + "-" + stamp + ".zip";
+        }
+
+        List<File> validItems = new ArrayList<File>();
+        HashSet<String> seen = new HashSet<String>();
+        for (File item : items)
+        {
+            if (item == null || !item.exists()) continue;
+            try
+            {
+                String cp = item.getCanonicalPath();
+                if (seen.add(cp)) validItems.add(item);
+            }
+            catch (IOException ignored) {}
+        }
+        if (validItems.isEmpty()) return null;
+
+        if (cb != null) cb.onProgress(5, "统计待打包文件…");
+        long[] totalEntriesAndBytes = { 0L, 0L };
+        for (File item : validItems)
+        {
+            countFilesForZip(item, totalEntriesAndBytes);
+        }
+        long totalBytes = Math.max(1L, totalEntriesAndBytes[1]);
+        long[] doneBytes = { 0L };
+        byte[] buf = new byte[65536];
+
+        if (saveAsBackup)
+        {
+            File dir = fileBackupsDir(c);
+            if (!dir.isDirectory() && !dir.mkdirs()) return null;
+            fileName = uniqueZipNameInDir(dir, fileName);
+            File dst = new File(dir, fileName);
+            File part = new File(dir, fileName + ".part");
+            String skipCanonical = null;
+            try { skipCanonical = part.getCanonicalPath(); } catch (IOException ignored) {}
+            try
+            {
+                FileOutputStream fos = new FileOutputStream(part);
+                ZipOutputStream zos = new ZipOutputStream(new BufferedOutputStream(fos, 65536), java.nio.charset.StandardCharsets.UTF_8);
+                zos.setLevel(level);
+                try
+                {
+                    writeItemsToZip(zos, validItems, buf, doneBytes, totalBytes, skipCanonical, cb);
+                }
+                finally
+                {
+                    zos.close();
+                }
+                if (dst.exists()) dst.delete();
+                if (!part.renameTo(dst)) return null;
+                return "应用目录/backups/files/" + fileName;
+            }
+            catch (Throwable e)
+            {
+                part.delete();
+                return null;
+            }
+        }
+
+        if (Build.VERSION.SDK_INT >= 29)
+        {
+            ContentValues values = new ContentValues();
+            values.put(MediaStore.MediaColumns.DISPLAY_NAME, fileName);
+            values.put(MediaStore.MediaColumns.MIME_TYPE, "application/zip");
+            values.put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/Port17");
+            ContentResolver resolver = c.getContentResolver();
+            Uri uri = null;
+            try
+            {
+                uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values);
+                if (uri != null)
+                {
+                    OutputStream os = resolver.openOutputStream(uri);
+                    if (os != null)
+                    {
+                        ZipOutputStream zos = new ZipOutputStream(new BufferedOutputStream(os, 65536), java.nio.charset.StandardCharsets.UTF_8);
+                        zos.setLevel(level);
+                        try
+                        {
+                            writeItemsToZip(zos, validItems, buf, doneBytes, totalBytes, null, cb);
+                        }
+                        finally
+                        {
+                            zos.close();
+                        }
+                        return "下载/Port17/" + fileName;
+                    }
+                }
+            }
+            catch (Throwable e)
+            {
+                if (uri != null)
+                {
+                    try { resolver.delete(uri, null, null); } catch (Throwable ignored) {}
+                }
+            }
+        }
+
+        File expDir = new File(extDir(c), "exports");
+        if (!expDir.isDirectory() && !expDir.mkdirs()) return null;
+        fileName = uniqueZipNameInDir(expDir, fileName);
+        File dst = new File(expDir, fileName);
+        File part = new File(expDir, fileName + ".part");
+        String skipCanonical = null;
+        try { skipCanonical = part.getCanonicalPath(); } catch (IOException ignored) {}
+        try
+        {
+            FileOutputStream fos = new FileOutputStream(part);
+            ZipOutputStream zos = new ZipOutputStream(new BufferedOutputStream(fos, 65536), java.nio.charset.StandardCharsets.UTF_8);
+            zos.setLevel(level);
+            try
+            {
+                writeItemsToZip(zos, validItems, buf, doneBytes, totalBytes, skipCanonical, cb);
+            }
+            finally
+            {
+                zos.close();
+            }
+            if (dst.exists()) dst.delete();
+            if (!part.renameTo(dst)) return null;
+            return "应用目录/exports/" + fileName;
+        }
+        catch (Throwable e)
+        {
+            part.delete();
+            return null;
+        }
+    }
+
+    private static void countFilesForZip(File f, long[] acc)
+    {
+        if (f == null || !f.exists()) return;
+        if (f.isFile())
+        {
+            acc[0]++;
+            acc[1] += Math.max(0L, f.length());
+            return;
+        }
+        File[] ch = f.listFiles();
+        if (ch == null) return;
+        for (File c : ch) countFilesForZip(c, acc);
+    }
+
+    private static void writeItemsToZip(
+        ZipOutputStream zos,
+        List<File> items,
+        byte[] buf,
+        long[] doneBytes,
+        long totalBytes,
+        String skipCanonical,
+        ProgressCallback cb
+    ) throws IOException
+    {
+        int lastPct = 5;
+        for (File item : items)
+        {
+            lastPct = writeNodeToZip(zos, item, item.getName(), buf, doneBytes, totalBytes, skipCanonical, lastPct, cb);
+        }
+        if (cb != null) cb.onProgress(100, "打包完成");
+    }
+
+    private static int writeNodeToZip(
+        ZipOutputStream zos,
+        File node,
+        String entryPath,
+        byte[] buf,
+        long[] doneBytes,
+        long totalBytes,
+        String skipCanonical,
+        int lastPct,
+        ProgressCallback cb
+    ) throws IOException
+    {
+        if (node == null || !node.exists()) return lastPct;
+        if (skipCanonical != null)
+        {
+            try
+            {
+                if (skipCanonical.equals(node.getCanonicalPath())) return lastPct;
+            }
+            catch (IOException ignored) {}
+        }
+        String cleanPath = entryPath.replace('\\', '/');
+        if (node.isDirectory())
+        {
+            String dirEntry = cleanPath.endsWith("/") ? cleanPath : (cleanPath + "/");
+            zos.putNextEntry(new ZipEntry(dirEntry));
+            zos.closeEntry();
+            File[] ch = node.listFiles();
+            if (ch != null)
+            {
+                Arrays.sort(ch, new Comparator<File>()
+                {
+                    @Override public int compare(File a, File b) { return a.getName().compareToIgnoreCase(b.getName()); }
+                });
+                for (File child : ch)
+                {
+                    lastPct = writeNodeToZip(zos, child, dirEntry + child.getName(), buf, doneBytes, totalBytes, skipCanonical, lastPct, cb);
+                }
+            }
+            return lastPct;
+        }
+        ZipEntry ze = new ZipEntry(cleanPath);
+        ze.setTime(node.lastModified());
+        zos.putNextEntry(ze);
+        FileInputStream fis = new FileInputStream(node);
+        try
+        {
+            int n;
+            while ((n = fis.read(buf)) > 0)
+            {
+                zos.write(buf, 0, n);
+                doneBytes[0] += n;
+                if (cb != null)
+                {
+                    int pct = Math.min(99, Math.max(lastPct, (int) (doneBytes[0] * 95L / totalBytes) + 5));
+                    if (pct >= lastPct + 8)
+                    {
+                        lastPct = pct;
+                        cb.onProgress(pct, "正在打包 " + node.getName() + "…");
+                    }
+                }
+            }
+        }
+        finally
+        {
+            fis.close();
+        }
+        zos.closeEntry();
+        return lastPct;
+    }
+
+    private static volatile String cachedProtectedExtKey = "";
+    private static volatile HashSet<String> cachedProtectedPaths = null;
+
     static boolean isProtectedRootDir(Context c, File target)
     {
         if (target == null) return true;
         try
         {
-            String t = target.getCanonicalPath();
-            File[] protectedDirs = {
-                extDir(c), gameDir(c), modsDir(c), savesDir(c), rwUserDir(c),
-                new File(rwUserDir(c), "Config"), new File(extDir(c), "runtime"), new File(extDir(c), "setup")
-            };
-            for (File p : protectedDirs)
+            File ext = extDir(c);
+            String extKey = ext != null ? ext.getAbsolutePath() : "";
+            HashSet<String> set = cachedProtectedPaths;
+            if (set == null || !extKey.equals(cachedProtectedExtKey))
             {
-                if (p != null && t.equals(p.getCanonicalPath())) return true;
+                HashSet<String> built = new HashSet<String>(16);
+                File[] protectedDirs = {
+                    ext, gameDir(c), modsDir(c), savesDir(c), rwUserDir(c),
+                    new File(rwUserDir(c), "Config"), new File(ext, "runtime"), new File(ext, "setup"),
+                    new File(ext, "backups"), fileBackupsDir(c), modExportsDir(c)
+                };
+                for (File p : protectedDirs)
+                {
+                    if (p == null) continue;
+                    built.add(p.getAbsolutePath());
+                    try { built.add(p.getCanonicalPath()); } catch (Throwable ignored) {}
+                }
+                cachedProtectedExtKey = extKey;
+                cachedProtectedPaths = built;
+                set = built;
             }
+            return set.contains(target.getAbsolutePath());
         }
         catch (Throwable ignored) {}
         return false;
@@ -8731,6 +9656,22 @@ final class LauncherBackend
         File cur = modsConfigFile(c);
         if (!cur.isFile()) return null;
         File dir = orderSnapshotsDir(c);
+        File[] existing = dir.listFiles();
+        if (existing != null && existing.length > 0)
+        {
+            File newest = null;
+            for (File f : existing)
+            {
+                if (f != null && f.isFile() && f.getName().toLowerCase(Locale.US).endsWith(".xml"))
+                {
+                    if (newest == null || f.lastModified() > newest.lastModified()) newest = f;
+                }
+            }
+            if (newest != null && newest.length() == cur.length() && readUtf8(newest).equals(readUtf8(cur)))
+            {
+                return newest;
+            }
+        }
         String ts = new java.text.SimpleDateFormat("yyyyMMdd_HHmmss", Locale.US).format(new java.util.Date());
         String safe = sanitizeName(reason != null && !reason.isEmpty() ? reason : "backup");
         File snap = new File(dir, "ModsConfig_" + ts + "_" + safe + ".xml");

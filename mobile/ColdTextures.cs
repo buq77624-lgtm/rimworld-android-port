@@ -41,6 +41,16 @@ namespace PortMobile
 		private static int frames;
 		private static readonly List<Texture> candidates = new List<Texture>();
 
+		// Monotonic clock <-> render frameSerial ring buffer so coldTextureMinutes stays real wall-clock minutes at 30/60/90/120/165 FPS.
+		private const int ClockRingSize = 1024;
+		private static readonly long[] sampleFrames = new long[ClockRingSize];
+		private static readonly double[] sampleSecs = new double[ClockRingSize];
+		private static int sampleHead;
+		private static int sampleCount;
+		private static readonly Stopwatch monoClock = Stopwatch.StartNew();
+		private static double lastSampleSec = -10.0;
+		private static double lastScanSec;
+
 		// What bringing textures back cost since the last report.
 		private static int broughtBack;
 		private static double broughtBackMs, slowestMs;
@@ -135,12 +145,116 @@ namespace PortMobile
 		/// <summary>Once a frame, on the main thread (where the engine does its own residency work).</summary>
 		public static void OnFrame()
 		{
-			if (!ready || minutes <= 0 || ++frames % 600 != 0)
+			if (!ready)
 			{
 				return;
 			}
-			// Sixty frames a second at most: the age is counted in frames the engine rendered.
-			Evict(minutes * 3600L, false, 512, false);
+			frames++;
+			double nowSec = monoClock.Elapsed.TotalSeconds;
+			if (nowSec - lastSampleSec >= 1.0)
+			{
+				lastSampleSec = nowSec;
+				try
+				{
+					long serial = (long)frameSerial.GetValue(null);
+					RecordClockSample(serial, nowSec);
+				}
+				catch
+				{
+				}
+			}
+			if (minutes <= 0 || nowSec - lastScanSec < 10.0)
+			{
+				return;
+			}
+			lastScanSec = nowSec;
+			EvictBySeconds(minutes * 60.0, false, 512, false);
+		}
+
+		private static void RecordClockSample(long serial, double sec)
+		{
+			if (sampleCount > 0)
+			{
+				int prev = (sampleHead - 1 + ClockRingSize) % ClockRingSize;
+				if (serial <= sampleFrames[prev])
+				{
+					return;
+				}
+			}
+			sampleFrames[sampleHead] = serial;
+			sampleSecs[sampleHead] = sec;
+			sampleHead = (sampleHead + 1) % ClockRingSize;
+			if (sampleCount < ClockRingSize)
+			{
+				sampleCount++;
+			}
+		}
+
+		private static long ComputeOlderThanFrames(double olderThanSeconds, long nowSerial)
+		{
+			if (olderThanSeconds <= 0.0)
+			{
+				return 0;
+			}
+			double nowSec = monoClock.Elapsed.TotalSeconds;
+			double targetSec = nowSec - olderThanSeconds;
+			if (sampleCount >= 2)
+			{
+				int oldest = (sampleHead - sampleCount + ClockRingSize) % ClockRingSize;
+				if (targetSec >= sampleSecs[oldest])
+				{
+					long cutoffSerial = sampleFrames[oldest];
+					for (int k = 1; k < sampleCount; k++)
+					{
+						int idx = (oldest + k) % ClockRingSize;
+						if (sampleSecs[idx] <= targetSec)
+						{
+							cutoffSerial = sampleFrames[idx];
+						}
+						else
+						{
+							int prevIdx = (idx - 1 + ClockRingSize) % ClockRingSize;
+							double dt = sampleSecs[idx] - sampleSecs[prevIdx];
+							if (dt > 0.001)
+							{
+								double frac = (targetSec - sampleSecs[prevIdx]) / dt;
+								cutoffSerial = sampleFrames[prevIdx] + (long)(frac * (sampleFrames[idx] - sampleFrames[prevIdx]));
+							}
+							break;
+						}
+					}
+					long delta = nowSerial - cutoffSerial;
+					return delta > 0 ? delta : 0;
+				}
+			}
+			// Fallback before enough clock history exists: wait at least longer than 60Hz assumption only when frame rate isn't known yet.
+			if (sampleCount >= 2)
+			{
+				int oldest = (sampleHead - sampleCount + ClockRingSize) % ClockRingSize;
+				int newest = (sampleHead - 1 + ClockRingSize) % ClockRingSize;
+				double spanSec = sampleSecs[newest] - sampleSecs[oldest];
+				long spanFrames = sampleFrames[newest] - sampleFrames[oldest];
+				if (spanSec >= 5.0 && spanFrames > 0)
+				{
+					double avgFps = Math.Max(15.0, Math.Min(240.0, spanFrames / spanSec));
+					return (long)(olderThanSeconds * avgFps);
+				}
+			}
+			return (long)(olderThanSeconds * 60.0);
+		}
+
+		private static long EvictBySeconds(double olderThanSeconds, bool neverDrawnToo, int atMost, bool say)
+		{
+			try
+			{
+				long now = (long)frameSerial.GetValue(null);
+				long olderThanFrames = ComputeOlderThanFrames(olderThanSeconds, now);
+				return Evict(olderThanFrames, neverDrawnToo, atMost, say, olderThanSeconds);
+			}
+			catch
+			{
+				return 0;
+			}
 		}
 
 		/// <summary>perfcmd "evict=all" or "evict=SECONDS".</summary>
@@ -155,15 +269,15 @@ namespace PortMobile
 				Report();
 				return;
 			}
-			long olderThanFrames = value == "all" ? 0 : (long)(double.Parse(value, CultureInfo.InvariantCulture) * 60);
+			double seconds = value == "all" ? 0.0 : double.Parse(value, CultureInfo.InvariantCulture);
 			Report();
-			Evict(olderThanFrames, true, int.MaxValue, true);
+			EvictBySeconds(seconds, true, int.MaxValue, true);
 		}
 
 		/// <summary>After a load (MemTrim): what has never been drawn, and what has not been for the set time. Megabytes let go.</summary>
 		public static long AfterLoad()
 		{
-			return ready && minutes > 0 ? Evict(minutes * 3600L, true, int.MaxValue, false) >> 20 : 0;
+			return ready && minutes > 0 ? EvictBySeconds(minutes * 60.0, true, int.MaxValue, false) >> 20 : 0;
 		}
 
 		/// <summary>Emergency zero-GC eviction triggered by Android onTrimMemory / backgrounding. Returns MiB evicted.</summary>
@@ -173,7 +287,7 @@ namespace PortMobile
 			{
 				return 0;
 			}
-			return Evict(olderThanSeconds * 60L, true, 1024, true) >> 20;
+			return EvictBySeconds(olderThanSeconds, true, 1024, true) >> 20;
 		}
 
 		private static void Report()
@@ -185,7 +299,7 @@ namespace PortMobile
 			slowestName = "";
 		}
 
-		private static long Evict(long olderThanFrames, bool neverDrawnToo, int atMost, bool say)
+		private static long Evict(long olderThanFrames, bool neverDrawnToo, int atMost, bool say, double olderThanSeconds)
 		{
 			try
 			{
@@ -238,10 +352,9 @@ namespace PortMobile
 				}
 				if (say || count > 0)
 				{
-					Console.WriteLine("[mobile] cold textures: " + count + " of " + candidates.Count + " not drawn for " + (olderThanFrames / 60) + " s" + (neverDrawnToo ? " or never" : "") + " let go, " + (bytes >> 20) + " MiB, in "
+					Console.WriteLine("[mobile] cold textures: " + count + " of " + candidates.Count + " not drawn for " + olderThanSeconds.ToString("0", CultureInfo.InvariantCulture) + " s (" + olderThanFrames + " frames)" + (neverDrawnToo ? " or never" : "") + " let go, " + (bytes >> 20) + " MiB, in "
 						+ watch.Elapsed.TotalMilliseconds.ToString("0.0", CultureInfo.InvariantCulture) + " ms");
 				}
-				candidates.Clear();
 				return bytes;
 			}
 			catch (Exception e)
@@ -249,6 +362,10 @@ namespace PortMobile
 				ready = false;
 				Console.WriteLine("[mobile] cold textures switched off: " + e.Message);
 				return 0;
+			}
+			finally
+			{
+				candidates.Clear();
 			}
 		}
 	}

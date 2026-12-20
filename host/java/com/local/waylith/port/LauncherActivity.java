@@ -336,60 +336,105 @@ public final class LauncherActivity extends Activity
     private ListView wsQueueListView;
     private WorkshopQueueAdapter wsQueueAdapter;
 
+    private volatile boolean workshopPollInFlight = false;
+    private final ExecutorService wsPollWorker = Executors.newSingleThreadExecutor();
+
     private final Runnable workshopPollTicker = new Runnable()
     {
         @Override public void run()
         {
             if (isFinishing() || isDestroyed()) return;
-            boolean svcRunning = isProcessRunning(":workshop");
-            if (LauncherBackend.checkAndConsumeModsDirtyFlag(LauncherActivity.this))
+            if (workshopPollInFlight)
             {
-                refreshStatsAsync();
-                refreshModIndexAsync(true);
-                refreshLocalWorkshopDirsAsync();
+                uiHandler.postDelayed(this, 600L);
+                return;
             }
-            LauncherBackend.WorkshopStateSnapshot fresh = LauncherBackend.readWorkshopState(LauncherActivity.this);
-            String fp = computeWorkshopFingerprint(svcRunning, fresh);
-            if (svcRunning && fresh.valid)
+            workshopPollInFlight = true;
+            final Context appCtx = getApplicationContext();
+            final boolean autoPendingSnapshot = wsAutoUpdateCheckPending;
+            try
             {
-                if (wsAutoUpdateCheckPending && "Online".equals(fresh.sessionState) && !fresh.busy)
+                wsPollWorker.execute(new Runnable()
+            {
+                @Override public void run()
                 {
-                    wsAutoUpdateCheckPending = false;
+                    final boolean svcRunning;
+                    final boolean dirty;
+                    final LauncherBackend.WorkshopStateSnapshot fresh;
+                    final String fp;
                     try
                     {
-                        String today = new java.text.SimpleDateFormat("yyyy-MM-dd", Locale.US).format(new java.util.Date());
-                        getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString("ws_auto_check_day", today).apply();
+                        svcRunning = isProcessRunning(":workshop");
+                        dirty = LauncherBackend.checkAndConsumeModsDirtyFlag(appCtx);
+                        fresh = LauncherBackend.readWorkshopState(appCtx);
+                        fp = computeWorkshopFingerprint(svcRunning, fresh);
                     }
-                    catch (Throwable ignored) {}
-                    sendWsSimpleCmd("check_updates");
+                    finally
+                    {
+                        workshopPollInFlight = false;
+                    }
+                    uiHandler.post(new Runnable()
+                    {
+                        @Override public void run()
+                        {
+                            if (isFinishing() || isDestroyed()) return;
+                            if (dirty)
+                            {
+                                refreshStatsAsync();
+                                refreshModIndexAsync(true);
+                                refreshLocalWorkshopDirsAsync();
+                            }
+                            if (svcRunning && fresh != null && fresh.valid)
+                            {
+                                if (autoPendingSnapshot && wsAutoUpdateCheckPending && "Online".equals(fresh.sessionState) && !fresh.busy)
+                                {
+                                    wsAutoUpdateCheckPending = false;
+                                    try
+                                    {
+                                        String today = new java.text.SimpleDateFormat("yyyy-MM-dd", Locale.US).format(new java.util.Date());
+                                        getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString("ws_auto_check_day", today).apply();
+                                    }
+                                    catch (Throwable ignored) {}
+                                    sendWsSimpleCmd("check_updates");
+                                }
+                                else if (autoPendingSnapshot && wsAutoUpdateCheckPending && ("SignedOut".equals(fresh.sessionState) || "Off".equals(fresh.sessionState)))
+                                {
+                                    wsAutoUpdateCheckPending = false;
+                                }
+                            }
+                            boolean validFresh = fresh != null && fresh.valid;
+                            boolean shouldTick = (activeTab == TAB_WORKSHOP) || svcRunning || (validFresh && fresh.busy) || wsAutoUpdateCheckPending;
+                            if ((validFresh || wsSnapshot == null || !svcRunning) && (!fp.equals(lastWsFingerprint) || svcRunning != wsServiceKnownRunning))
+                            {
+                                lastWsFingerprint = fp;
+                                wsServiceKnownRunning = svcRunning;
+                                if (validFresh || wsSnapshot == null) wsSnapshot = fresh;
+                                updateHeaderAndDockMeta();
+                                updateHeaderTaskPill();
+                                refreshTaskCenterIfShowing(false);
+                                if (activeTab == TAB_WORKSHOP)
+                                {
+                                    if (wsWorkspaceBuilt) updateWorkshopTabInPlace();
+                                    else renderActiveTab();
+                                }
+                                else if (activeTab == TAB_HOME)
+                                {
+                                    if (!(getCurrentFocus() instanceof EditText)) renderActiveTab();
+                                }
+                            }
+                            if (shouldTick)
+                            {
+                                uiHandler.removeCallbacks(workshopPollTicker);
+                                uiHandler.postDelayed(workshopPollTicker, svcRunning ? 600L : 1400L);
+                            }
+                        }
+                    });
                 }
-                else if (wsAutoUpdateCheckPending && ("SignedOut".equals(fresh.sessionState) || "Off".equals(fresh.sessionState)))
-                {
-                    wsAutoUpdateCheckPending = false;
-                }
+                });
             }
-            boolean shouldTick = (activeTab == TAB_WORKSHOP) || svcRunning || (fresh.valid && fresh.busy) || wsAutoUpdateCheckPending;
-            if (!fp.equals(lastWsFingerprint) || svcRunning != wsServiceKnownRunning)
+            catch (Throwable ignored)
             {
-                lastWsFingerprint = fp;
-                wsServiceKnownRunning = svcRunning;
-                wsSnapshot = fresh;
-                updateHeaderAndDockMeta();
-                updateHeaderTaskPill();
-                refreshTaskCenterIfShowing(false);
-                if (activeTab == TAB_WORKSHOP)
-                {
-                    if (wsWorkspaceBuilt) updateWorkshopTabInPlace();
-                    else renderActiveTab();
-                }
-                else if (activeTab == TAB_HOME)
-                {
-                    if (!(getCurrentFocus() instanceof EditText)) renderActiveTab();
-                }
-            }
-            if (shouldTick)
-            {
-                uiHandler.postDelayed(this, svcRunning ? 600L : 1400L);
+                workshopPollInFlight = false;
             }
         }
     };
@@ -400,7 +445,35 @@ public final class LauncherActivity extends Activity
     private File currentBrowseDir;
     private String fileFilterQuery = "";
     private boolean showAllBrowseEntries = false;
+    private boolean fileMultiSelectMode = false;
+    private boolean fileRangeMode = false;
+    private String fileAnchorPath = null;
+    private volatile boolean fileBatchBusy = false;
+    private final java.util.LinkedHashSet<String> selectedFilePaths = new java.util.LinkedHashSet<String>();
+    private final java.util.LinkedHashSet<String> fileSwipeBaseSelected = new java.util.LinkedHashSet<String>();
+    private String cachedBrowseDirPath = "";
+    private List<LauncherBackend.FileEntry> cachedBrowseEntries = null;
+    private final List<LauncherBackend.FileEntry> filteredFileEntries = new ArrayList<LauncherBackend.FileEntry>();
+    private volatile boolean browseLoading = false;
     private String filesSubView = "browse"; // "browse" | "backups" | "tex" | "quick"
+    private boolean filesWorkspaceBuilt = false;
+    private String compactFilesPane = "browse"; // "browse" | "storage"
+    private LinearLayout filesViewportContainer;
+    private LinearLayout filesCompactSwitchRow;
+    private TextView btnCompactFilesBrowse, btnCompactFilesStorage;
+    private ScrollView filesLeftScrollRef;
+    private LinearLayout filesStorageCardSlot;
+    private LinearLayout filesRightPaneRef;
+    private TextView btnFileMulti, btnFileUp, btnFileSysOpen;
+    private TextView tvFilePathPill, tvFileEmpty;
+    private EditText etFileFilter;
+    private TextView btnFileFilterClear;
+    private LinearLayout fileBatchBanner;
+    private TextView tvFileBatchMeta, btnFileSelectAll, btnFileRange, btnFileInvert, btnFileClearSel;
+    private TextView btnFileExportZip, btnFileBackupZip, btnFileDeleteBatch;
+    private DragReorderListView fileListView;
+    private FileBrowserAdapter fileBrowserAdapter;
+    private final SimpleDateFormat fileListSdf = new SimpleDateFormat("MM/dd HH:mm", Locale.US);
     private List<LauncherBackend.ModInspectItem> modInspectCache;
     private final java.util.Map<String, String> modFolderNameMap = new java.util.HashMap<String, String>();
     private volatile boolean indexingMods = false;
@@ -696,6 +769,7 @@ public final class LauncherActivity extends Activity
         uiHandler.removeCallbacks(aiPollTicker);
         uiHandler.removeCallbacks(workshopPollTicker);
         uiHandler.removeCallbacks(wsMetaFlushRunnable);
+        try { wsPollWorker.shutdownNow(); } catch (Throwable ignored) {}
         statsWorker.shutdownNow();
         aiEditorWorker.shutdownNow();
         thumbLoader.shutdownNow();
@@ -1027,9 +1101,12 @@ public final class LauncherActivity extends Activity
             renderActiveTab();
             boolean isModsViewport = (idx == TAB_MODS && !showModToolsDrawer);
             boolean isWsViewport = (idx == TAB_WORKSHOP);
-            View animTarget = isWsViewport ? workshopViewportContainer : (isModsViewport ? modsViewportContainer : contentContainer);
+            boolean isFilesViewport = (idx == TAB_FILES && "browse".equals(filesSubView));
+            View animTarget = isWsViewport ? workshopViewportContainer
+                : (isModsViewport ? modsViewportContainer
+                : (isFilesViewport ? filesViewportContainer : contentContainer));
             animTarget.requestFocus();
-            if (!isModsViewport && !isWsViewport)
+            if (!isModsViewport && !isWsViewport && !isFilesViewport)
             {
                 contentScroll.scrollTo(0, 0);
                 contentScroll.post(new Runnable() { @Override public void run() { contentScroll.scrollTo(0, 0); } });
@@ -1257,6 +1334,11 @@ public final class LauncherActivity extends Activity
             int botPad = insetBottom + LauncherUi.dp(this, phoneLand ? 54 : (phonePort ? 78 : (shortH ? 66 : 82)));
             workshopViewportContainer.setPadding(sidePx, LauncherUi.dp(this, 4), sidePx, botPad);
         }
+        if (filesViewportContainer != null)
+        {
+            int botPad = insetBottom + LauncherUi.dp(this, phoneLand ? 54 : (phonePort ? 78 : (shortH ? 66 : 82)));
+            filesViewportContainer.setPadding(sidePx, LauncherUi.dp(this, 4), sidePx, botPad);
+        }
         if (splashOverlayRef != null)
         {
             splashOverlayRef.setPadding(insetLeft, insetTop, insetRight, insetBottom);
@@ -1320,6 +1402,15 @@ public final class LauncherActivity extends Activity
         btnCompactModsActive = null;
         btnCompactModsInactive = null;
         wsWorkspaceBuilt = false;
+        filesWorkspaceBuilt = false;
+        filesCompactSwitchRow = null;
+        btnCompactFilesBrowse = null;
+        btnCompactFilesStorage = null;
+        filesLeftScrollRef = null;
+        filesStorageCardSlot = null;
+        filesRightPaneRef = null;
+        fileListView = null;
+        fileBrowserAdapter = null;
         lastWsAuthFingerprint = "";
         wsAuthBodySlot = null;
         wsNetBodySlot = null;
@@ -1668,6 +1759,13 @@ public final class LauncherActivity extends Activity
         workshopViewportContainer.setDescendantFocusability(ViewGroup.FOCUS_BEFORE_DESCENDANTS);
         workshopViewportContainer.setVisibility(View.GONE);
         bodySlot.addView(workshopViewportContainer, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        filesViewportContainer = new LinearLayout(this);
+        filesViewportContainer.setOrientation(LinearLayout.VERTICAL);
+        filesViewportContainer.setFocusableInTouchMode(true);
+        filesViewportContainer.setDescendantFocusability(ViewGroup.FOCUS_BEFORE_DESCENDANTS);
+        filesViewportContainer.setVisibility(View.GONE);
+        bodySlot.addView(filesViewportContainer, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
         mainShell.addView(bodySlot, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
         rootFrame.addView(mainShell, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
@@ -2991,7 +3089,7 @@ public final class LauncherActivity extends Activity
         }
         catch (Throwable ignored)
         {
-            return "0.7.8.20";
+            return "0.7.8.27";
         }
     }
 
@@ -3078,6 +3176,7 @@ public final class LauncherActivity extends Activity
         {
             if (contentScroll != null) contentScroll.setVisibility(View.GONE);
             if (workshopViewportContainer != null) workshopViewportContainer.setVisibility(View.GONE);
+            if (filesViewportContainer != null) filesViewportContainer.setVisibility(View.GONE);
             if (modsViewportContainer != null) modsViewportContainer.setVisibility(View.VISIBLE);
             renderModsTab();
             return;
@@ -3086,12 +3185,23 @@ public final class LauncherActivity extends Activity
         {
             if (contentScroll != null) contentScroll.setVisibility(View.GONE);
             if (modsViewportContainer != null) modsViewportContainer.setVisibility(View.GONE);
+            if (filesViewportContainer != null) filesViewportContainer.setVisibility(View.GONE);
             if (workshopViewportContainer != null) workshopViewportContainer.setVisibility(View.VISIBLE);
             renderWorkshopTab();
             return;
         }
+        if (activeTab == TAB_FILES && "browse".equals(filesSubView) && filesViewportContainer != null)
+        {
+            if (contentScroll != null) contentScroll.setVisibility(View.GONE);
+            if (modsViewportContainer != null) modsViewportContainer.setVisibility(View.GONE);
+            if (workshopViewportContainer != null) workshopViewportContainer.setVisibility(View.GONE);
+            filesViewportContainer.setVisibility(View.VISIBLE);
+            renderFilesBrowseViewport();
+            return;
+        }
         if (modsViewportContainer != null) modsViewportContainer.setVisibility(View.GONE);
         if (workshopViewportContainer != null) workshopViewportContainer.setVisibility(View.GONE);
+        if (filesViewportContainer != null) filesViewportContainer.setVisibility(View.GONE);
         if (contentScroll != null) contentScroll.setVisibility(View.VISIBLE);
         contentContainer.removeAllViews();
         switch (activeTab)
@@ -3614,8 +3724,13 @@ public final class LauncherActivity extends Activity
 
         // Crisp 1-line preset explanation so users immediately know what Fast/Balanced/LowMem set
         {
+            File homeEnv = LauncherBackend.runtimeEnvFile(this);
             File homeMob = LauncherBackend.mobileTxtFile(this);
             String homeGc = LauncherBackend.effectiveGcConserveMemory(this, homeRamMb);
+            String homeGen0Raw = LauncherBackend.getKv(homeEnv, "DOTNET_GCgen0size", "0x2000000");
+            String homeGen0 = "0x1800000".equalsIgnoreCase(homeGen0Raw) ? "24M"
+                : ("0x2000000".equalsIgnoreCase(homeGen0Raw) ? "32M"
+                : ("0x4000000".equalsIgnoreCase(homeGen0Raw) ? "64M" : homeGen0Raw));
             String homeHeapHex = LauncherBackend.effectiveHeapHardLimitHex(this, homeRamMb);
             String homeHeap = homeHeapHex.isEmpty() ? "不限" : LauncherBackend.formatHeapLimitLabel(homeHeapHex);
             String homeCold = LauncherBackend.getKv(homeMob, "coldTextureMinutes", "10");
@@ -3623,15 +3738,15 @@ public final class LauncherActivity extends Activity
             String profNote;
             if ("lowmem".equals(curPerf))
             {
-                profNote = "省内存防杀：GC" + homeGc + " 强压缩 · 堆顶" + homeHeap + " · 冷贴图" + coldDesc + "卸载";
+                profNote = "省内存防杀：GC" + homeGc + " · Gen0 " + homeGen0 + " · 堆顶" + homeHeap + " · 冷贴图" + coldDesc;
             }
             else if ("fast".equals(curPerf))
             {
-                profNote = "极速开局：关 PGO 快进菜单 · GC" + homeGc + " · 堆" + homeHeap + " · 冷贴图" + coldDesc;
+                profNote = "极速开局：关 PGO · GC" + homeGc + " · Gen0 " + homeGen0 + " · 堆" + homeHeap + " · 冷贴图" + coldDesc;
             }
             else
             {
-                profNote = "均衡（推荐）：开 PGO 保后期帧率 · GC" + homeGc + " · 堆" + homeHeap + " · 冷贴图" + coldDesc;
+                profNote = "均衡（推荐）：开 PGO · GC" + homeGc + " · Gen0 " + homeGen0 + " · 堆" + homeHeap + " · 冷贴图" + coldDesc;
             }
             TextView profHintTv = LauncherUi.text(this, profNote, 11f, pal.secondary, false);
             profHintTv.setPadding(LauncherUi.dp(this, 2), LauncherUi.dp(this, 6), LauncherUi.dp(this, 2), 0);
@@ -4347,9 +4462,9 @@ public final class LauncherActivity extends Activity
             });
         summaryBox.addView(presetSeg, prLp);
         TextView presetExplain = LauncherUi.text(this,
-            "• 极速：关 TieredPGO 加快进菜单；16G+ 不锁堆顶、≤12G 自动封顶防爆\n"
-            + "• 均衡（推荐）：开 PGO 保后期 TPS；16G+ 保持 GC0 与 10 分冷贴图，兼顾顺滑\n"
-            + "• 省内存防杀：GC7~9 压缩 + 收紧堆顶 + 4 分冷贴图/16 复用池，专治低内存杀后台",
+            "• 极速：关 TieredPGO 加快进菜单；Gen0 64M(低配32M) · 16G+ 堆不限 / ≤12G 封顶3.25G / ≤8G 封顶2.25G · 冷贴图10分\n"
+            + "• 均衡（推荐）：开 PGO 保后期 TPS；Gen0 64M(低配32M) · GC0(中低配5/7) · 16G+ 堆不限 / 未知或≤12G 封顶防爆 · 冷贴图10分\n"
+            + "• 省内存防杀：关 PGO · GC7~9 强压缩 · Gen0 32M(极低配24M) · 堆顶 1.88G/2.5G/4G · 冷贴图4分 · 临时池16",
             11f, pal.secondary, false);
         presetExplain.setLineSpacing(LauncherUi.dp(this, 2), 1f);
         presetExplain.setPadding(0, LauncherUi.dp(this, 8), 0, 0);
@@ -6473,11 +6588,10 @@ public final class LauncherActivity extends Activity
         String liveFp = LauncherBackend.computeModDirsFingerprint(this);
         if (modInspectCache == null)
         {
-            List<LauncherBackend.ModInspectItem> cached = LauncherBackend.loadModIndexCache(this);
+            List<LauncherBackend.ModInspectItem> cached = LauncherBackend.loadModIndexCache(this, liveFp);
             if (cached != null)
             {
-                lastModDirsFingerprint = liveFp;
-                applyModInspectCache(cached);
+                applyModInspectCache(cached, liveFp);
             }
             else if (!indexingMods)
             {
@@ -14953,7 +15067,7 @@ public final class LauncherActivity extends Activity
     // TAB 5: 目录管理 — 高对比简洁目录栏 + 持久化零重扫缓存 + RimCrow 模组展示与备份查看
     // =========================================================================
 
-    private void renderFilesTab()
+    private void renderFilesBrowseViewport()
     {
         final File extRoot = LauncherBackend.extDir(this);
         if (currentBrowseDir == null || !currentBrowseDir.exists())
@@ -14961,7 +15075,6 @@ public final class LauncherActivity extends Activity
             currentBrowseDir = LauncherBackend.modsDir(this);
             if (!currentBrowseDir.exists()) currentBrowseDir = extRoot;
         }
-        // Instant (<4ms) disk cache load — NEVER auto-rescans on every open once cached!
         if (storageBreakdown == null)
         {
             storageBreakdown = LauncherBackend.loadStorageCache(this);
@@ -14970,23 +15083,522 @@ public final class LauncherActivity extends Activity
                 refreshStorageAsync(false);
             }
         }
-        // Instant (<25ms) disk-cached mod index
-        if (modInspectCache == null)
+        // Never block UI thread parsing 500+ mod JSON on tab switch; populate modFolderNameMap asynchronously
+        if (modInspectCache == null && !indexingMods)
         {
-            List<LauncherBackend.ModInspectItem> cached = LauncherBackend.loadModIndexCache(this);
-            if (cached != null)
+            refreshModIndexAsync(false);
+        }
+        ensureFilesWorkspaceBuilt();
+        refreshFilesWorkspaceInPlace();
+    }
+
+    private void ensureFilesWorkspaceBuilt()
+    {
+        if (filesWorkspaceBuilt || filesViewportContainer == null) return;
+        filesViewportContainer.removeAllViews();
+        final boolean compactW = isCompactWidth();
+        final boolean phonePort = isPhonePortrait();
+        final boolean phoneLand = isPhoneLandscape();
+        final boolean shortH = isShortHeight();
+
+        if (compactW)
+        {
+            filesCompactSwitchRow = LauncherUi.row(this);
+            btnCompactFilesBrowse = LauncherUi.text(this, "文件浏览", 12.5f, pal.label, true);
+            btnCompactFilesBrowse.setGravity(Gravity.CENTER);
+            btnCompactFilesBrowse.setPadding(LauncherUi.dp(this, 10), LauncherUi.dp(this, 7.5f), LauncherUi.dp(this, 10), LauncherUi.dp(this, 7.5f));
+            btnCompactFilesBrowse.setClickable(true);
+            btnCompactFilesBrowse.setOnClickListener(new View.OnClickListener()
             {
-                applyModInspectCache(cached);
-            }
-            else if (!indexingMods)
+                @Override public void onClick(View v) { compactFilesPane = "browse"; refreshFilesWorkspaceInPlace(); }
+            });
+            btnCompactFilesStorage = LauncherUi.text(this, "存储与目录", 12.5f, pal.secondary, true);
+            btnCompactFilesStorage.setGravity(Gravity.CENTER);
+            btnCompactFilesStorage.setPadding(LauncherUi.dp(this, 10), LauncherUi.dp(this, 7.5f), LauncherUi.dp(this, 10), LauncherUi.dp(this, 7.5f));
+            btnCompactFilesStorage.setClickable(true);
+            btnCompactFilesStorage.setOnClickListener(new View.OnClickListener()
             {
-                refreshModIndexAsync(false);
-            }
+                @Override public void onClick(View v) { compactFilesPane = "storage"; refreshFilesWorkspaceInPlace(); }
+            });
+            LinearLayout.LayoutParams p1 = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            p1.rightMargin = LauncherUi.dp(this, 8);
+            filesCompactSwitchRow.addView(btnCompactFilesBrowse, p1);
+            filesCompactSwitchRow.addView(btnCompactFilesStorage, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            LinearLayout.LayoutParams swLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            swLp.bottomMargin = LauncherUi.dp(this, 7);
+            filesViewportContainer.addView(filesCompactSwitchRow, swLp);
         }
 
-        SimpleDateFormat sdf = new SimpleDateFormat("MM/dd HH:mm", Locale.US);
+        // Left Pane: Scrollable Storage & Directory Shortcuts
+        filesLeftScrollRef = new ScrollView(this);
+        filesLeftScrollRef.setFillViewport(false);
+        filesLeftScrollRef.setVerticalScrollBarEnabled(false);
+        filesStorageCardSlot = new LinearLayout(this);
+        filesStorageCardSlot.setOrientation(LinearLayout.VERTICAL);
+        filesLeftScrollRef.addView(filesStorageCardSlot, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
 
-        // ---- LEFT COLUMN: Slim High-Contrast Storage Summary + Clean Directory Rail ----
+        // Right Pane: Full-Height Virtualized File Browser (DragReorderListView + BaseAdapter, matching Mod Manager)
+        LinearLayout rightPane = LauncherUi.groupCard(this, pal);
+        filesRightPaneRef = rightPane;
+        rightPane.setClipToOutline(true);
+
+        // 1. Sub-tab segmented bar + Multi-select / Up / Open buttons
+        LinearLayout modeBarWrap = new LinearLayout(this);
+        modeBarWrap.setOrientation((phonePort || compactW) ? LinearLayout.VERTICAL : LinearLayout.HORIZONTAL);
+        if (!phonePort && !compactW) modeBarWrap.setGravity(Gravity.CENTER_VERTICAL);
+        modeBarWrap.setPadding(LauncherUi.dp(this, (phonePort || compactW) ? 12 : 14), LauncherUi.dp(this, shortH ? 6 : 9),
+            LauncherUi.dp(this, (phonePort || compactW) ? 12 : 14), LauncherUi.dp(this, shortH ? 6 : 9));
+
+        View filesSeg = LauncherUi.segmentedControl(this, pal,
+            phonePort ? new String[] { "文件", "备份", "贴图", "快捷" } : new String[] { "文件浏览", "备份查看", "贴图优化", "快捷查看" },
+            new String[] { "browse", "backups", "tex", "quick" },
+            "browse", phonePort || compactW, new LauncherUi.SegmentListener()
+            {
+                @Override public void onSelect(String v)
+                {
+                    filesSubView = v;
+                    if (!"browse".equals(v))
+                    {
+                        exitFileMultiSelectState();
+                    }
+                    renderActiveTab();
+                }
+            });
+        modeBarWrap.addView(filesSeg);
+        if (!phonePort && !compactW) modeBarWrap.addView(LauncherUi.flexSpacer(this));
+
+        LinearLayout browseActs = LauncherUi.row(this);
+        browseActs.setGravity(Gravity.CENTER_VERTICAL);
+        btnFileMulti = LauncherUi.neutralButton(this, pal, "多选", new View.OnClickListener()
+        {
+            @Override public void onClick(View v)
+            {
+                if (!fileMultiSelectMode)
+                {
+                    fileMultiSelectMode = true;
+                    fileRangeMode = false;
+                    fileAnchorPath = null;
+                    selectedFilePaths.clear();
+                    fileSwipeBaseSelected.clear();
+                }
+                else
+                {
+                    exitFileMultiSelectState();
+                }
+                refreshFilesWorkspaceInPlace();
+            }
+        });
+        btnFileMulti.setPadding(LauncherUi.dp(this, 10), LauncherUi.dp(this, 6), LauncherUi.dp(this, 10), LauncherUi.dp(this, 6));
+        btnFileMulti.setTextSize(12f);
+        browseActs.addView(btnFileMulti);
+        browseActs.addView(LauncherUi.hGap(this, 6));
+
+        btnFileUp = LauncherUi.neutralButton(this, pal, "上级", new View.OnClickListener()
+        {
+            @Override public void onClick(View v)
+            {
+                File extRoot = LauncherBackend.extDir(LauncherActivity.this);
+                if (canNavigateUp(currentBrowseDir, extRoot))
+                {
+                    File parent = currentBrowseDir.getParentFile();
+                    if (parent != null)
+                    {
+                        navigateFilesDir(parent);
+                    }
+                }
+            }
+        });
+        btnFileUp.setPadding(LauncherUi.dp(this, 10), LauncherUi.dp(this, 6), LauncherUi.dp(this, 10), LauncherUi.dp(this, 6));
+        btnFileUp.setTextSize(12f);
+        browseActs.addView(btnFileUp);
+        browseActs.addView(LauncherUi.hGap(this, 6));
+
+        btnFileSysOpen = LauncherUi.tintedButton(this, pal, "系统打开", new View.OnClickListener()
+        {
+            @Override public void onClick(View v)
+            {
+                Intent sysIntent = FilesProvider.folderIntent(LauncherActivity.this, currentBrowseDir);
+                if (sysIntent == null && isBrowsingModExportsDir())
+                {
+                    sysIntent = new Intent(android.app.DownloadManager.ACTION_VIEW_DOWNLOADS);
+                }
+                if (sysIntent == null) { toast("系统文件应用暂不支持直开此目录"); return; }
+                try { startActivity(sysIntent); }
+                catch (Throwable e) { toast("系统文件应用暂不支持直开此目录"); }
+            }
+        });
+        btnFileSysOpen.setPadding(LauncherUi.dp(this, 10), LauncherUi.dp(this, 6), LauncherUi.dp(this, 10), LauncherUi.dp(this, 6));
+        btnFileSysOpen.setTextSize(12f);
+        browseActs.addView(btnFileSysOpen);
+
+        if (phonePort || compactW)
+        {
+            LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+            blp.topMargin = LauncherUi.dp(this, 7);
+            modeBarWrap.addView(scrollWrap(browseActs), blp);
+        }
+        else
+        {
+            modeBarWrap.addView(browseActs);
+        }
+        rightPane.addView(modeBarWrap);
+        rightPane.addView(LauncherUi.fullDivider(this, pal));
+
+        // 2. Compact Path Pill + Live Filter Input (TextWatcher: zero-lag in-memory filtering)
+        LinearLayout filterPad = new LinearLayout(this);
+        filterPad.setOrientation(LinearLayout.VERTICAL);
+        filterPad.setPadding(LauncherUi.dp(this, (phonePort || compactW) ? 12 : 14), LauncherUi.dp(this, 7),
+            LauncherUi.dp(this, (phonePort || compactW) ? 12 : 14), LauncherUi.dp(this, 7));
+
+        LinearLayout pathPill = LauncherUi.row(this);
+        pathPill.setBackground(LauncherUi.roundRect(this, pal.inputBg, 0, 9f));
+        pathPill.setPadding(LauncherUi.dp(this, 10), LauncherUi.dp(this, 6), LauncherUi.dp(this, 10), LauncherUi.dp(this, 6));
+        pathPill.setClickable(true);
+        pathPill.setFocusable(true);
+        pathPill.setOnClickListener(new View.OnClickListener()
+        {
+            @Override public void onClick(View v)
+            {
+                if (isBrowsingModExportsDir())
+                {
+                    copyToClipboard("/storage/emulated/0/Download/Port17");
+                    toast("已复制导出目录路径：Download/Port17");
+                }
+                else if (currentBrowseDir != null)
+                {
+                    copyToClipboard(currentBrowseDir.getPath());
+                    toast("已复制完整路径");
+                }
+            }
+        });
+        tvFilePathPill = LauncherUi.text(this, "", 11f, pal.secondary, false);
+        tvFilePathPill.setTypeface(LauncherUi.FONT_MONO);
+        tvFilePathPill.setSingleLine(true);
+        tvFilePathPill.setEllipsize(TextUtils.TruncateAt.START);
+        pathPill.addView(tvFilePathPill, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        pathPill.addView(LauncherUi.hGap(this, 8));
+        pathPill.addView(LauncherUi.text(this, "点按复制", 10.5f, pal.accent, true));
+        filterPad.addView(pathPill);
+        filterPad.addView(LauncherUi.vGap(this, 6));
+
+        LinearLayout searchRow = LauncherUi.row(this);
+        etFileFilter = LauncherUi.input(this, pal, "实时筛选文件名或模组名…", fileFilterQuery, false);
+        etFileFilter.setTextSize(12.5f);
+        etFileFilter.setPadding(LauncherUi.dp(this, 11), LauncherUi.dp(this, 7), LauncherUi.dp(this, 11), LauncherUi.dp(this, 7));
+        searchRow.addView(etFileFilter, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        btnFileFilterClear = LauncherUi.neutralButton(this, pal, "清空", new View.OnClickListener()
+        {
+            @Override public void onClick(View v)
+            {
+                fileFilterQuery = "";
+                if (etFileFilter != null) etFileFilter.setText("");
+            }
+        });
+        btnFileFilterClear.setPadding(LauncherUi.dp(this, 10), LauncherUi.dp(this, 6), LauncherUi.dp(this, 10), LauncherUi.dp(this, 6));
+        btnFileFilterClear.setTextSize(11.5f);
+        LinearLayout.LayoutParams clrLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        clrLp.leftMargin = LauncherUi.dp(this, 6);
+        searchRow.addView(btnFileFilterClear, clrLp);
+        etFileFilter.addTextChangedListener(new android.text.TextWatcher()
+        {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
+            @Override public void afterTextChanged(android.text.Editable s)
+            {
+                fileFilterQuery = s != null ? s.toString().trim() : "";
+                if (btnFileFilterClear != null) btnFileFilterClear.setVisibility(fileFilterQuery.isEmpty() ? View.GONE : View.VISIBLE);
+                rebuildFilteredFileEntries();
+                updateFileBatchBannerUi();
+                if (fileBrowserAdapter != null) fileBrowserAdapter.notifyDataSetChanged();
+                updateFileEmptyStateUi();
+            }
+        });
+        filterPad.addView(searchRow);
+        rightPane.addView(filterPad);
+
+        // 3. Mod-Manager-Style Contextual Multi-Select Banner (Range Shift + Right-Rail Swipe + Export/Backup/Delete)
+        fileBatchBanner = new LinearLayout(this);
+        fileBatchBanner.setOrientation(LinearLayout.VERTICAL);
+        fileBatchBanner.setBackground(LauncherUi.roundRect(this, pal.accentTint, 0, 0f));
+        fileBatchBanner.setPadding(LauncherUi.dp(this, 12), LauncherUi.dp(this, 7), LauncherUi.dp(this, 12), LauncherUi.dp(this, 8));
+
+        tvFileBatchMeta = LauncherUi.text(this, "沿右侧圆圈上下滑扫连选 · 点「连选」可类 PC Shift 跨页选", 11.5f, pal.accent, true);
+        tvFileBatchMeta.setSingleLine(true);
+        tvFileBatchMeta.setEllipsize(TextUtils.TruncateAt.END);
+        fileBatchBanner.addView(tvFileBatchMeta);
+
+        LinearLayout selActs = LauncherUi.row(this);
+        btnFileSelectAll = LauncherUi.neutralButton(this, pal, "全选", new View.OnClickListener()
+        {
+            @Override public void onClick(View v) { toggleFileSelectAll(); }
+        });
+        btnFileSelectAll.setPadding(LauncherUi.dp(this, 10), LauncherUi.dp(this, 5), LauncherUi.dp(this, 10), LauncherUi.dp(this, 5));
+        btnFileSelectAll.setTextSize(11.5f);
+        selActs.addView(btnFileSelectAll);
+        selActs.addView(LauncherUi.hGap(this, 6));
+
+        btnFileRange = LauncherUi.neutralButton(this, pal, "连选", new View.OnClickListener()
+        {
+            @Override public void onClick(View v)
+            {
+                if (fileBatchBusy) return;
+                fileRangeMode = !fileRangeMode;
+                if (!fileRangeMode) fileAnchorPath = null;
+                else toast(fileAnchorPath != null ? "连选已开：点终点即可勾选中间全部项目" : "连选已开：先点起点，再点终点（类 PC Shift 连选）");
+                updateFileBatchBannerUi();
+                if (fileBrowserAdapter != null) fileBrowserAdapter.notifyDataSetChanged();
+            }
+        });
+        btnFileRange.setPadding(LauncherUi.dp(this, 10), LauncherUi.dp(this, 5), LauncherUi.dp(this, 10), LauncherUi.dp(this, 5));
+        btnFileRange.setTextSize(11.5f);
+        selActs.addView(btnFileRange);
+        selActs.addView(LauncherUi.hGap(this, 6));
+
+        btnFileInvert = LauncherUi.neutralButton(this, pal, "反选", new View.OnClickListener()
+        {
+            @Override public void onClick(View v)
+            {
+                if (fileBatchBusy) return;
+                for (LauncherBackend.FileEntry fe : filteredFileEntries)
+                {
+                    if (LauncherBackend.isProtectedRootDir(LauncherActivity.this, fe.file)) continue;
+                    String p = fe.file.getAbsolutePath();
+                    if (selectedFilePaths.contains(p)) selectedFilePaths.remove(p);
+                    else selectedFilePaths.add(p);
+                }
+                updateFileBatchBannerUi();
+                if (fileBrowserAdapter != null) fileBrowserAdapter.notifyDataSetChanged();
+            }
+        });
+        btnFileInvert.setPadding(LauncherUi.dp(this, 10), LauncherUi.dp(this, 5), LauncherUi.dp(this, 10), LauncherUi.dp(this, 5));
+        btnFileInvert.setTextSize(11.5f);
+        selActs.addView(btnFileInvert);
+        selActs.addView(LauncherUi.hGap(this, 6));
+
+        btnFileClearSel = LauncherUi.neutralButton(this, pal, "清空", new View.OnClickListener()
+        {
+            @Override public void onClick(View v)
+            {
+                if (fileBatchBusy) return;
+                selectedFilePaths.clear();
+                fileAnchorPath = null;
+                updateFileBatchBannerUi();
+                if (fileBrowserAdapter != null) fileBrowserAdapter.notifyDataSetChanged();
+            }
+        });
+        btnFileClearSel.setPadding(LauncherUi.dp(this, 10), LauncherUi.dp(this, 5), LauncherUi.dp(this, 10), LauncherUi.dp(this, 5));
+        btnFileClearSel.setTextSize(11.5f);
+        selActs.addView(btnFileClearSel);
+
+        LinearLayout.LayoutParams sRowLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        sRowLp.topMargin = LauncherUi.dp(this, 6);
+        fileBatchBanner.addView(scrollWrap(selActs), sRowLp);
+
+        LinearLayout opActs = LauncherUi.row(this);
+        btnFileExportZip = LauncherUi.tintedButton(this, pal, "导出ZIP", new View.OnClickListener()
+        {
+            @Override public void onClick(View v)
+            {
+                if (fileBatchBusy) { toast("正在处理上一个任务，请稍候"); return; }
+                List<LauncherBackend.FileEntry> picked = collectSelectedFileEntries();
+                if (picked.isEmpty()) { toast("请先勾选要导出的项目"); return; }
+                promptFileBatchZip(picked, false);
+            }
+        });
+        btnFileExportZip.setTextSize(12f);
+        btnFileBackupZip = LauncherUi.neutralButton(this, pal, "备份", new View.OnClickListener()
+        {
+            @Override public void onClick(View v)
+            {
+                if (fileBatchBusy) { toast("正在处理上一个任务，请稍候"); return; }
+                List<LauncherBackend.FileEntry> picked = collectSelectedFileEntries();
+                if (picked.isEmpty()) { toast("请先勾选要备份的项目"); return; }
+                promptFileBatchZip(picked, true);
+            }
+        });
+        btnFileBackupZip.setTextSize(12f);
+        btnFileDeleteBatch = LauncherUi.neutralButton(this, pal, "删除", new View.OnClickListener()
+        {
+            @Override public void onClick(View v)
+            {
+                if (fileBatchBusy) { toast("正在处理上一个任务，请稍候"); return; }
+                List<LauncherBackend.FileEntry> picked = collectSelectedFileEntries();
+                if (picked.isEmpty()) { toast("请先勾选要删除的项目"); return; }
+                confirmFileBatchDelete(picked);
+            }
+        });
+        btnFileDeleteBatch.setTextSize(12f);
+        btnFileDeleteBatch.setTextColor(pal.red);
+
+        if (phonePort || compactW)
+        {
+            LinearLayout.LayoutParams b1 = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            b1.rightMargin = LauncherUi.dp(this, 6);
+            LinearLayout.LayoutParams b2 = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            b2.rightMargin = LauncherUi.dp(this, 6);
+            LinearLayout.LayoutParams b3 = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+            opActs.addView(btnFileExportZip, b1);
+            opActs.addView(btnFileBackupZip, b2);
+            opActs.addView(btnFileDeleteBatch, b3);
+        }
+        else
+        {
+            opActs.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+            opActs.addView(btnFileExportZip);
+            opActs.addView(LauncherUi.hGap(this, 8));
+            opActs.addView(btnFileBackupZip);
+            opActs.addView(LauncherUi.hGap(this, 8));
+            opActs.addView(btnFileDeleteBatch);
+        }
+        LinearLayout.LayoutParams opLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        opLp.topMargin = LauncherUi.dp(this, 7);
+        fileBatchBanner.addView(opActs, opLp);
+        fileBatchBanner.setVisibility(View.GONE);
+        rightPane.addView(fileBatchBanner);
+        rightPane.addView(LauncherUi.fullDivider(this, pal));
+
+        // 4. Virtualized 120fps DragReorderListView (identical swipe-select + edge auto-scroll engine as Mod Manager)
+        FrameLayout listHost = new FrameLayout(this);
+        fileListView = new DragReorderListView(this);
+        fileListView.setDragEnabled(false);
+        fileListView.setDivider(new ColorDrawable(pal.separator));
+        fileListView.setDividerHeight(LauncherUi.px1(this));
+        fileListView.setCacheColorHint(0);
+        fileListView.setSelector(new ColorDrawable(0x00000000));
+        fileListView.setVerticalScrollBarEnabled(true);
+        fileListView.setFastScrollEnabled(false);
+        fileListView.setClipToPadding(false);
+        fileListView.setPadding(0, 0, 0, LauncherUi.dp(this, 8));
+        fileListView.setSwipeSelectListener(new DragReorderListView.SwipeSelectListener()
+        {
+            @Override public boolean canSwipeSelect(int position)
+            {
+                if (!fileMultiSelectMode || fileBatchBusy || position < 0 || position >= filteredFileEntries.size()) return false;
+                return !LauncherBackend.isProtectedRootDir(LauncherActivity.this, filteredFileEntries.get(position).file);
+            }
+
+            @Override public boolean isItemSelected(int position)
+            {
+                if (position < 0 || position >= filteredFileEntries.size()) return false;
+                return selectedFilePaths.contains(filteredFileEntries.get(position).file.getAbsolutePath());
+            }
+
+            @Override public void onSwipeSelectStart(int anchorPos, boolean targetChecked)
+            {
+                fileSwipeBaseSelected.clear();
+                fileSwipeBaseSelected.addAll(selectedFilePaths);
+                onSwipeSelectRange(anchorPos, anchorPos, targetChecked);
+            }
+
+            @Override public void onSwipeSelectRange(int anchorPos, int currentPos, boolean targetChecked)
+            {
+                if (filteredFileEntries.isEmpty()) return;
+                selectedFilePaths.clear();
+                selectedFilePaths.addAll(fileSwipeBaseSelected);
+                int lo = Math.max(0, Math.min(anchorPos, currentPos));
+                int hi = Math.min(filteredFileEntries.size() - 1, Math.max(anchorPos, currentPos));
+                for (int i = lo; i <= hi; i++)
+                {
+                    LauncherBackend.FileEntry fe = filteredFileEntries.get(i);
+                    if (LauncherBackend.isProtectedRootDir(LauncherActivity.this, fe.file)) continue;
+                    String pk = fe.file.getAbsolutePath();
+                    if (targetChecked) selectedFilePaths.add(pk);
+                    else selectedFilePaths.remove(pk);
+                }
+                if (currentPos >= 0 && currentPos < filteredFileEntries.size())
+                {
+                    LauncherBackend.FileEntry curFe = filteredFileEntries.get(currentPos);
+                    if (!LauncherBackend.isProtectedRootDir(LauncherActivity.this, curFe.file))
+                    {
+                        fileAnchorPath = curFe.file.getAbsolutePath();
+                    }
+                }
+                updateFileBatchBannerUi();
+                if (fileBrowserAdapter != null) fileBrowserAdapter.notifyDataSetChanged();
+            }
+
+            @Override public void onSwipeSelectEnd()
+            {
+                fileSwipeBaseSelected.clear();
+            }
+        });
+        fileBrowserAdapter = new FileBrowserAdapter();
+        fileListView.setAdapter(fileBrowserAdapter);
+        listHost.addView(fileListView, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        tvFileEmpty = LauncherUi.text(this, "正在读取目录…", 13f, pal.secondary, false);
+        tvFileEmpty.setGravity(Gravity.CENTER);
+        tvFileEmpty.setPadding(LauncherUi.dp(this, 24), LauncherUi.dp(this, 24), LauncherUi.dp(this, 24), LauncherUi.dp(this, 24));
+        tvFileEmpty.setVisibility(View.GONE);
+        listHost.addView(tvFileEmpty, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+
+        rightPane.addView(listHost, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+
+        if (compactW)
+        {
+            FrameLayout compactHost = new FrameLayout(this);
+            compactHost.addView(filesLeftScrollRef, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            compactHost.addView(rightPane, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            filesViewportContainer.addView(compactHost, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        }
+        else
+        {
+            LinearLayout splitRow = new LinearLayout(this);
+            splitRow.setOrientation(LinearLayout.HORIZONTAL);
+            LinearLayout.LayoutParams lLp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 0.68f);
+            lLp.rightMargin = LauncherUi.dp(this, 14);
+            splitRow.addView(filesLeftScrollRef, lLp);
+            splitRow.addView(rightPane, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1.32f));
+            filesViewportContainer.addView(splitRow, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        }
+
+        filesWorkspaceBuilt = true;
+    }
+
+    private void exitFileMultiSelectState()
+    {
+        fileMultiSelectMode = false;
+        fileRangeMode = false;
+        fileAnchorPath = null;
+        selectedFilePaths.clear();
+        fileSwipeBaseSelected.clear();
+        if (fileListView != null) fileListView.setSwipeSelectEnabled(false);
+    }
+
+    private boolean isBrowsingModExportsDir()
+    {
+        return currentBrowseDir != null && currentBrowseDir.equals(LauncherBackend.modExportsDir(this));
+    }
+
+    private boolean isBrowsingModBackupsDir()
+    {
+        return currentBrowseDir != null && currentBrowseDir.equals(LauncherBackend.fileBackupsDir(this));
+    }
+
+    private void navigateFilesDir(File target)
+    {
+        if (target == null) return;
+        boolean wasBrowse = "browse".equals(filesSubView);
+        currentBrowseDir = target;
+        filesSubView = "browse";
+        compactFilesPane = "browse";
+        fileFilterQuery = "";
+        showAllBrowseEntries = false;
+        exitFileMultiSelectState();
+        if (etFileFilter != null) etFileFilter.setText("");
+        if (activeTab == TAB_FILES && wasBrowse && filesWorkspaceBuilt) refreshFilesWorkspaceInPlace();
+        else renderActiveTab();
+    }
+
+    private void rebuildFilesStorageCard()
+    {
+        if (filesStorageCardSlot == null) return;
+        filesStorageCardSlot.removeAllViews();
+        filesStorageCardSlot.addView(buildStorageSummaryCard());
+    }
+
+    private LinearLayout buildStorageSummaryCard()
+    {
         LinearLayout leftCol = LauncherUi.groupCard(this, pal);
         String freeStr = storageBreakdown != null ? ("可用 " + LauncherBackend.formatBytes(storageBreakdown.deviceFreeBytes)) : "统计中…";
         String rescanLabel = scanningStorage ? "统计中" : "刷新";
@@ -15039,8 +15651,23 @@ public final class LauncherActivity extends Activity
             : LauncherBackend.listCoreShortcutsFast(this);
         for (final LauncherBackend.DirShortcut sc : shortcuts)
         {
-            leftCol.addView(LauncherUi.insetDivider(this, pal));
+            if ("mods".equals(sc.key) || "mod_backups".equals(sc.key) || "cache".equals(sc.key))
+            {
+                String secLabel = "mods".equals(sc.key) ? "核心目录"
+                    : ("mod_backups".equals(sc.key) ? "备份与导出" : "缓存与诊断");
+                TextView secTv = LauncherUi.text(this, secLabel, 11f, pal.tertiary, true);
+                secTv.setBackground(LauncherUi.roundRect(this, pal.inputBg, 0, 0f));
+                secTv.setPadding(LauncherUi.dp(this, 14), LauncherUi.dp(this, 6), LauncherUi.dp(this, 14), LauncherUi.dp(this, 6));
+                leftCol.addView(LauncherUi.fullDivider(this, pal));
+                leftCol.addView(secTv, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+                leftCol.addView(LauncherUi.fullDivider(this, pal));
+            }
+            else
+            {
+                leftCol.addView(LauncherUi.insetDivider(this, pal));
+            }
             boolean isCur = "browse".equals(filesSubView) && currentBrowseDir != null && currentBrowseDir.equals(sc.dir);
+            boolean isHighlightZip = ("mod_backups".equals(sc.key) || "mod_exports".equals(sc.key)) && sc.itemCount > 0;
             LinearLayout row = LauncherUi.row(this);
             row.setBackground(isCur
                 ? LauncherUi.roundRect(this, pal.accentTint, 0, 0f)
@@ -15053,11 +15680,7 @@ public final class LauncherActivity extends Activity
                 @Override public void onClick(View v)
                 {
                     sc.dir.mkdirs();
-                    currentBrowseDir = sc.dir;
-                    filesSubView = "browse";
-                    fileFilterQuery = "";
-                    showAllBrowseEntries = false;
-                    renderActiveTab();
+                    navigateFilesDir(sc.dir);
                 }
             });
 
@@ -15066,15 +15689,630 @@ public final class LauncherActivity extends Activity
             row.addView(indicator, new LinearLayout.LayoutParams(LauncherUi.dp(this, 3), LauncherUi.dp(this, 18)));
             row.addView(LauncherUi.hGap(this, 9));
 
-            row.addView(LauncherUi.text(this, sc.title, 13.5f, isCur ? pal.accent : pal.label, isCur),
-                new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            TextView scTitle = LauncherUi.text(this, sc.title, 13.5f, isCur ? pal.accent : pal.label, isCur || isHighlightZip);
+            scTitle.setSingleLine(true);
+            scTitle.setEllipsize(TextUtils.TruncateAt.END);
+            row.addView(scTitle, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            row.addView(LauncherUi.hGap(this, 6));
 
-            row.addView(LauncherUi.text(this, sc.itemCount + " 项", 11.5f, pal.tertiary, false));
+            row.addView(LauncherUi.text(this, sc.itemCount + " 项", 11.5f, isHighlightZip ? pal.accent : pal.tertiary, isHighlightZip));
             row.addView(LauncherUi.hGap(this, 10));
             String sizeLabel = sc.bytes >= 0L ? LauncherBackend.formatBytes(sc.bytes) : "…";
             row.addView(LauncherUi.text(this, sizeLabel, 12.5f, isCur ? pal.label : pal.secondary, true));
             leftCol.addView(row);
         }
+        return leftCol;
+    }
+
+    private void ensureBrowseDirLoadedAsync()
+    {
+        if (currentBrowseDir == null) return;
+        final String dirKey = currentBrowseDir.getAbsolutePath();
+        if (dirKey.equals(cachedBrowseDirPath) && cachedBrowseEntries != null) return;
+        cachedBrowseDirPath = dirKey;
+        cachedBrowseEntries = null;
+        if (browseLoading) return;
+        browseLoading = true;
+        final File targetDir = currentBrowseDir;
+        final Context appCtx = getApplicationContext();
+        statsWorker.execute(new Runnable()
+        {
+            @Override public void run()
+            {
+                final List<LauncherBackend.FileEntry> loaded = targetDir.equals(LauncherBackend.modExportsDir(appCtx))
+                    ? LauncherBackend.listExportedModZipEntries(appCtx)
+                    : LauncherBackend.listDirectoryEntries(targetDir, "", false);
+                uiHandler.post(new Runnable()
+                {
+                    @Override public void run()
+                    {
+                        browseLoading = false;
+                        if (isFinishing() || isDestroyed()) return;
+                        if (currentBrowseDir != null && dirKey.equals(currentBrowseDir.getAbsolutePath()))
+                        {
+                            cachedBrowseDirPath = dirKey;
+                            cachedBrowseEntries = loaded;
+                            if (activeTab == TAB_FILES && "browse".equals(filesSubView) && filesWorkspaceBuilt)
+                            {
+                                refreshFilesWorkspaceInPlace();
+                            }
+                        }
+                    }
+                });
+            }
+        });
+    }
+
+    private void rebuildFilteredFileEntries()
+    {
+        filteredFileEntries.clear();
+        if (cachedBrowseEntries == null) return;
+        boolean insideModsRoot = currentBrowseDir != null && currentBrowseDir.equals(LauncherBackend.modsDir(this));
+        String qLow = fileFilterQuery.trim().toLowerCase(Locale.US);
+        for (LauncherBackend.FileEntry fe : cachedBrowseEntries)
+        {
+            if (qLow.isEmpty())
+            {
+                filteredFileEntries.add(fe);
+                continue;
+            }
+            String resolved = insideModsRoot ? modFolderNameMap.get(fe.name) : null;
+            if (fe.name.toLowerCase(Locale.US).contains(qLow)
+                || (resolved != null && resolved.toLowerCase(Locale.US).contains(qLow)))
+            {
+                filteredFileEntries.add(fe);
+            }
+        }
+    }
+
+    private List<LauncherBackend.FileEntry> collectSelectedFileEntries()
+    {
+        List<LauncherBackend.FileEntry> out = new ArrayList<LauncherBackend.FileEntry>();
+        if (cachedBrowseEntries == null || selectedFilePaths.isEmpty()) return out;
+        for (LauncherBackend.FileEntry fe : cachedBrowseEntries)
+        {
+            if (!LauncherBackend.isProtectedRootDir(this, fe.file) && selectedFilePaths.contains(fe.file.getAbsolutePath()))
+            {
+                out.add(fe);
+            }
+        }
+        return out;
+    }
+
+    private int findFilteredFilePos(String pathKey)
+    {
+        if (pathKey == null || pathKey.isEmpty()) return -1;
+        for (int i = 0; i < filteredFileEntries.size(); i++)
+        {
+            if (pathKey.equals(filteredFileEntries.get(i).file.getAbsolutePath())) return i;
+        }
+        return -1;
+    }
+
+    private boolean applyFileRangeTo(int endPos, String endPath, boolean selectValue)
+    {
+        if (endPos < 0 || endPos >= filteredFileEntries.size()) return false;
+        int startPos = findFilteredFilePos(fileAnchorPath);
+        if (startPos < 0 || startPos == endPos) return false;
+        int lo = Math.min(startPos, endPos);
+        int hi = Math.max(startPos, endPos);
+        for (int i = lo; i <= hi; i++)
+        {
+            LauncherBackend.FileEntry fe = filteredFileEntries.get(i);
+            if (LauncherBackend.isProtectedRootDir(this, fe.file)) continue;
+            String pk = fe.file.getAbsolutePath();
+            if (selectValue) selectedFilePaths.add(pk);
+            else selectedFilePaths.remove(pk);
+        }
+        fileAnchorPath = endPath;
+        return true;
+    }
+
+    private void handleFileMultiTap(int pos, String pathKey)
+    {
+        if (fileBatchBusy || pos < 0 || pos >= filteredFileEntries.size()) return;
+        if (LauncherBackend.isProtectedRootDir(this, filteredFileEntries.get(pos).file))
+        {
+            toast("系统关键目录已受保护，不支持批量操作");
+            return;
+        }
+        if (fileRangeMode)
+        {
+            int anchorPos = findFilteredFilePos(fileAnchorPath);
+            if (anchorPos < 0)
+            {
+                selectedFilePaths.add(pathKey);
+                fileAnchorPath = pathKey;
+                toast("已设起点，再点终点即可全选中间全部");
+            }
+            else if (anchorPos == pos)
+            {
+                if (selectedFilePaths.contains(pathKey)) selectedFilePaths.remove(pathKey);
+                else selectedFilePaths.add(pathKey);
+                fileAnchorPath = null;
+            }
+            else
+            {
+                applyFileRangeTo(pos, pathKey, true);
+                fileAnchorPath = null;
+            }
+        }
+        else
+        {
+            if (selectedFilePaths.contains(pathKey)) selectedFilePaths.remove(pathKey);
+            else selectedFilePaths.add(pathKey);
+            fileAnchorPath = pathKey;
+        }
+        updateFileBatchBannerUi();
+        if (fileBrowserAdapter != null) fileBrowserAdapter.notifyDataSetChanged();
+    }
+
+    private void toggleFileSelectAll()
+    {
+        if (fileBatchBusy) return;
+        int selectable = 0, selected = 0;
+        for (LauncherBackend.FileEntry fe : filteredFileEntries)
+        {
+            if (LauncherBackend.isProtectedRootDir(this, fe.file)) continue;
+            selectable++;
+            if (selectedFilePaths.contains(fe.file.getAbsolutePath())) selected++;
+        }
+        boolean selectAll = (selected < selectable);
+        for (LauncherBackend.FileEntry fe : filteredFileEntries)
+        {
+            if (LauncherBackend.isProtectedRootDir(this, fe.file)) continue;
+            String pk = fe.file.getAbsolutePath();
+            if (selectAll) selectedFilePaths.add(pk);
+            else selectedFilePaths.remove(pk);
+        }
+        updateFileBatchBannerUi();
+        if (fileBrowserAdapter != null) fileBrowserAdapter.notifyDataSetChanged();
+    }
+
+    private void updateFileBatchBannerUi()
+    {
+        if (btnFileMulti != null)
+        {
+            btnFileMulti.setText(fileMultiSelectMode ? "完成" : "多选");
+            int activeInk = pal.dark ? pal.primaryInk : 0xFFFFFFFF;
+            btnFileMulti.setTextColor(fileMultiSelectMode ? activeInk : pal.label);
+            btnFileMulti.setBackground(fileMultiSelectMode
+                ? LauncherUi.tapBg(this, pal.red, pal.red, 0, 99f)
+                : LauncherUi.tapBg(this, pal.inputBg, pal.separator, 0, 99f));
+        }
+        if (fileListView != null)
+        {
+            fileListView.setSwipeSelectEnabled(fileMultiSelectMode && !fileBatchBusy);
+        }
+        if (fileBatchBanner == null) return;
+        fileBatchBanner.setVisibility(fileMultiSelectMode ? View.VISIBLE : View.GONE);
+        if (!fileMultiSelectMode) return;
+
+        int visSelectable = 0, visSelected = 0;
+        for (LauncherBackend.FileEntry fe : filteredFileEntries)
+        {
+            if (LauncherBackend.isProtectedRootDir(this, fe.file)) continue;
+            visSelectable++;
+            if (selectedFilePaths.contains(fe.file.getAbsolutePath())) visSelected++;
+        }
+        int selTotal = selectedFilePaths.size();
+        boolean allVisSelected = visSelectable > 0 && visSelected == visSelectable;
+        if (tvFileBatchMeta != null)
+        {
+            if (fileBatchBusy)
+            {
+                tvFileBatchMeta.setText("正在后台处理批量任务…");
+            }
+            else if (fileRangeMode)
+            {
+                boolean hasAnchor = findFilteredFilePos(fileAnchorPath) >= 0;
+                tvFileBatchMeta.setText(hasAnchor
+                    ? ("区间连选已开（已选 " + selTotal + "）：再点终点即全选中间全部")
+                    : "区间连选已开：先点起点，再点终点（类 PC Shift 连选）");
+            }
+            else if (selTotal > 0)
+            {
+                tvFileBatchMeta.setText("已选 " + selTotal + " 项 · 沿右侧圆圈上下滑扫连选 · 长按另一项=Shift连选");
+            }
+            else
+            {
+                tvFileBatchMeta.setText("沿右侧圆圈上下滑扫连续选 · 点「连选」可类 PC Shift 跨页选");
+            }
+        }
+        if (btnFileSelectAll != null)
+        {
+            btnFileSelectAll.setText(allVisSelected ? "取消全选" : (fileFilterQuery.isEmpty() ? "全选" : "全选结果"));
+            btnFileSelectAll.setAlpha(visSelectable > 0 ? 1f : 0.45f);
+        }
+        if (btnFileRange != null)
+        {
+            btnFileRange.setText(fileRangeMode ? "连选 ✓" : "连选");
+            btnFileRange.setTextColor(fileRangeMode ? pal.goldInk : pal.label);
+            btnFileRange.setBackground(fileRangeMode
+                ? LauncherUi.tapBg(this, pal.accent, pal.accentPressed, 0, 99f)
+                : LauncherUi.tapBg(this, pal.inputBg, pal.separator, 0, 99f));
+        }
+        float opAlpha = (selTotal > 0 && !fileBatchBusy) ? 1f : 0.48f;
+        boolean inExports = isBrowsingModExportsDir();
+        boolean inBackups = isBrowsingModBackupsDir();
+        if (btnFileExportZip != null)
+        {
+            btnFileExportZip.setVisibility(inExports ? View.GONE : View.VISIBLE);
+            String expLbl = inBackups ? "导出下载" : "导出ZIP";
+            btnFileExportZip.setText(selTotal > 0 ? (expLbl + " (" + selTotal + ")") : expLbl);
+            btnFileExportZip.setAlpha(opAlpha);
+        }
+        if (btnFileBackupZip != null)
+        {
+            btnFileBackupZip.setVisibility(inBackups ? View.GONE : View.VISIBLE);
+            String bakLbl = inExports ? "转存备份" : "备份";
+            btnFileBackupZip.setText(selTotal > 0 ? (bakLbl + " (" + selTotal + ")") : bakLbl);
+            btnFileBackupZip.setAlpha(opAlpha);
+        }
+        if (btnFileDeleteBatch != null)
+        {
+            btnFileDeleteBatch.setText(selTotal > 0 ? ("删除 (" + selTotal + ")") : "删除");
+            btnFileDeleteBatch.setAlpha(opAlpha);
+        }
+    }
+
+    private void updateFileEmptyStateUi()
+    {
+        if (tvFileEmpty == null) return;
+        if (cachedBrowseEntries == null)
+        {
+            tvFileEmpty.setText("正在后台读取目录…");
+            tvFileEmpty.setVisibility(View.VISIBLE);
+        }
+        else if (filteredFileEntries.isEmpty())
+        {
+            tvFileEmpty.setText(fileFilterQuery.isEmpty() ? "该目录下暂无文件" : ("未找到包含「" + fileFilterQuery + "」的项目"));
+            tvFileEmpty.setVisibility(View.VISIBLE);
+        }
+        else
+        {
+            tvFileEmpty.setVisibility(View.GONE);
+        }
+    }
+
+    private void refreshFilesWorkspaceInPlace()
+    {
+        if (!filesWorkspaceBuilt) return;
+        ensureBrowseDirLoadedAsync();
+        rebuildFilteredFileEntries();
+
+        if (isCompactWidth() && btnCompactFilesBrowse != null && btnCompactFilesStorage != null)
+        {
+            boolean showBrowse = !"storage".equals(compactFilesPane);
+            btnCompactFilesBrowse.setBackground(showBrowse
+                ? LauncherUi.roundRect(this, pal.accent, 0, 12f)
+                : LauncherUi.roundRect(this, pal.card, pal.separator, 12f));
+            btnCompactFilesBrowse.setTextColor(showBrowse ? 0xFFFFFFFF : pal.secondary);
+            btnCompactFilesStorage.setBackground(!showBrowse
+                ? LauncherUi.roundRect(this, pal.accent, 0, 12f)
+                : LauncherUi.roundRect(this, pal.card, pal.separator, 12f));
+            btnCompactFilesStorage.setTextColor(!showBrowse ? 0xFFFFFFFF : pal.secondary);
+            if (filesRightPaneRef != null) filesRightPaneRef.setVisibility(showBrowse ? View.VISIBLE : View.GONE);
+            if (filesLeftScrollRef != null) filesLeftScrollRef.setVisibility(!showBrowse ? View.VISIBLE : View.GONE);
+        }
+        else
+        {
+            if (filesRightPaneRef != null) filesRightPaneRef.setVisibility(View.VISIBLE);
+            if (filesLeftScrollRef != null) filesLeftScrollRef.setVisibility(View.VISIBLE);
+        }
+
+        if (!isCompactWidth() || "storage".equals(compactFilesPane))
+        {
+            rebuildFilesStorageCard();
+        }
+        if (tvFilePathPill != null && currentBrowseDir != null)
+        {
+            tvFilePathPill.setText(isBrowsingModExportsDir()
+                ? "下载/Port17  ·  模组 ZIP 导出"
+                : LauncherBackend.displayCompactPath(this, currentBrowseDir));
+        }
+        if (btnFileUp != null)
+        {
+            btnFileUp.setVisibility((!isBrowsingModExportsDir() && canNavigateUp(currentBrowseDir, LauncherBackend.extDir(this)))
+                ? View.VISIBLE : View.GONE);
+        }
+        if (btnFileFilterClear != null)
+        {
+            btnFileFilterClear.setVisibility(fileFilterQuery.isEmpty() ? View.GONE : View.VISIBLE);
+        }
+        updateFileBatchBannerUi();
+        if (fileBrowserAdapter != null) fileBrowserAdapter.notifyDataSetChanged();
+        updateFileEmptyStateUi();
+    }
+
+    private static final class FileRowVH
+    {
+        LinearLayout row;
+        FrameLayout thumbWrap;
+        ImageView thumbIv;
+        TextView thumbFallback;
+        TextView extBadge;
+        TextView title;
+        TextView subtitle;
+        TextView btnMore;
+        TextView chevron;
+        TextView checkBadge;
+        LauncherBackend.FileEntry boundEntry;
+        int boundPos;
+    }
+
+    private final class FileBrowserAdapter extends android.widget.BaseAdapter
+    {
+        @Override public int getCount() { return filteredFileEntries.size(); }
+        @Override public Object getItem(int position) { return filteredFileEntries.get(position); }
+        @Override public long getItemId(int position) { return position; }
+
+        @Override public View getView(int position, View convertView, ViewGroup parent)
+        {
+            final FileRowVH vh;
+            boolean compactRow = isPhonePortrait() || isCompactWidth();
+            if (convertView == null)
+            {
+                vh = new FileRowVH();
+                LinearLayout row = LauncherUi.row(LauncherActivity.this);
+                row.setGravity(Gravity.CENTER_VERTICAL);
+                row.setPadding(LauncherUi.dp(LauncherActivity.this, compactRow ? 12 : 14), LauncherUi.dp(LauncherActivity.this, 8.5f),
+                    LauncherUi.dp(LauncherActivity.this, compactRow ? 12 : 14), LauncherUi.dp(LauncherActivity.this, 8.5f));
+                vh.row = row;
+
+                int thumbW = LauncherUi.dp(LauncherActivity.this, compactRow ? 52 : 60);
+                int thumbH = LauncherUi.dp(LauncherActivity.this, compactRow ? 34 : 38);
+                vh.thumbWrap = new FrameLayout(LauncherActivity.this);
+                vh.thumbWrap.setBackground(LauncherUi.roundRect(LauncherActivity.this, pal.inputBg, pal.separator, 8f));
+                vh.thumbWrap.setClipToOutline(true);
+
+                vh.thumbFallback = new TextView(LauncherActivity.this);
+                vh.thumbFallback.setText("DIR");
+                vh.thumbFallback.setTextSize(10f);
+                vh.thumbFallback.setTypeface(LauncherUi.FONT_MONO, android.graphics.Typeface.BOLD);
+                vh.thumbFallback.setTextColor(pal.accent);
+                vh.thumbFallback.setGravity(Gravity.CENTER);
+                vh.thumbFallback.setBackground(LauncherUi.roundRect(LauncherActivity.this, pal.accentTint, 0, 8f));
+
+                vh.thumbIv = new ImageView(LauncherActivity.this);
+                vh.thumbIv.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                vh.thumbIv.setVisibility(View.GONE);
+
+                vh.thumbWrap.addView(vh.thumbFallback, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+                vh.thumbWrap.addView(vh.thumbIv, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+                LinearLayout.LayoutParams twLp = new LinearLayout.LayoutParams(thumbW, thumbH);
+                twLp.rightMargin = LauncherUi.dp(LauncherActivity.this, 10);
+                row.addView(vh.thumbWrap, twLp);
+
+                vh.extBadge = LauncherUi.extBadge(LauncherActivity.this, pal, "FILE", false);
+                LinearLayout.LayoutParams ebLp = new LinearLayout.LayoutParams(LauncherUi.dp(LauncherActivity.this, 44), LauncherUi.dp(LauncherActivity.this, 24));
+                ebLp.rightMargin = LauncherUi.dp(LauncherActivity.this, 10);
+                row.addView(vh.extBadge, ebLp);
+
+                LinearLayout info = new LinearLayout(LauncherActivity.this);
+                info.setOrientation(LinearLayout.VERTICAL);
+                vh.title = LauncherUi.text(LauncherActivity.this, "", 13.5f, pal.label, false);
+                vh.title.setSingleLine(true);
+                vh.title.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+                info.addView(vh.title);
+                vh.subtitle = LauncherUi.text(LauncherActivity.this, "", 11.5f, pal.secondary, false);
+                vh.subtitle.setSingleLine(true);
+                vh.subtitle.setEllipsize(TextUtils.TruncateAt.END);
+                vh.subtitle.setPadding(0, LauncherUi.dp(LauncherActivity.this, 2), 0, 0);
+                info.addView(vh.subtitle);
+                row.addView(info, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+
+                vh.btnMore = LauncherUi.neutralButton(LauncherActivity.this, pal, "···", new View.OnClickListener()
+                {
+                    @Override public void onClick(View v)
+                    {
+                        if (vh.boundEntry != null) showFileEntryActions(vh.boundEntry);
+                    }
+                });
+                LinearLayout.LayoutParams mLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                mLp.leftMargin = LauncherUi.dp(LauncherActivity.this, 8);
+                row.addView(vh.btnMore, mLp);
+
+                vh.chevron = LauncherUi.text(LauncherActivity.this, "›", 16f, pal.tertiary, false);
+                LinearLayout.LayoutParams cLp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                cLp.leftMargin = LauncherUi.dp(LauncherActivity.this, 8);
+                row.addView(vh.chevron, cLp);
+
+                // Prominent RIGHT-SIDE select_handle (28dp circle) — plugs straight into DragReorderListView swipe-select!
+                vh.checkBadge = LauncherUi.text(LauncherActivity.this, "", 15f, 0xFFFFFFFF, true);
+                vh.checkBadge.setTag("select_handle");
+                vh.checkBadge.setGravity(Gravity.CENTER);
+                vh.checkBadge.setVisibility(View.GONE);
+                LinearLayout.LayoutParams chkLp = new LinearLayout.LayoutParams(
+                    LauncherUi.dp(LauncherActivity.this, 28), LauncherUi.dp(LauncherActivity.this, 28));
+                chkLp.leftMargin = LauncherUi.dp(LauncherActivity.this, 10);
+                row.addView(vh.checkBadge, chkLp);
+
+                row.setClickable(true);
+                row.setFocusable(true);
+                row.setOnClickListener(new View.OnClickListener()
+                {
+                    @Override public void onClick(View v)
+                    {
+                        if (vh.boundEntry == null) return;
+                        if (fileMultiSelectMode)
+                        {
+                            handleFileMultiTap(vh.boundPos, vh.boundEntry.file.getAbsolutePath());
+                        }
+                        else
+                        {
+                            openFileEntry(vh.boundEntry);
+                        }
+                    }
+                });
+                row.setOnLongClickListener(new View.OnLongClickListener()
+                {
+                    @Override public boolean onLongClick(View v)
+                    {
+                        if (vh.boundEntry == null || fileBatchBusy) return false;
+                        if (LauncherBackend.isProtectedRootDir(LauncherActivity.this, vh.boundEntry.file))
+                        {
+                            toast("系统关键目录已受保护，不支持批量操作");
+                            return true;
+                        }
+                        String pk = vh.boundEntry.file.getAbsolutePath();
+                        if (!fileMultiSelectMode)
+                        {
+                            fileMultiSelectMode = true;
+                            fileRangeMode = false;
+                            selectedFilePaths.clear();
+                            selectedFilePaths.add(pk);
+                            fileAnchorPath = pk;
+                            refreshFilesWorkspaceInPlace();
+                            return true;
+                        }
+                        if (applyFileRangeTo(vh.boundPos, pk, true))
+                        {
+                            v.performHapticFeedback(android.view.HapticFeedbackConstants.VIRTUAL_KEY);
+                            updateFileBatchBannerUi();
+                            notifyDataSetChanged();
+                        }
+                        else
+                        {
+                            selectedFilePaths.add(pk);
+                            fileAnchorPath = pk;
+                            toast("已设连选起点，长按另一项即可像电脑 Shift 区间全选");
+                            updateFileBatchBannerUi();
+                            notifyDataSetChanged();
+                        }
+                        return true;
+                    }
+                });
+                row.setTag(vh);
+                convertView = row;
+            }
+            else
+            {
+                vh = (FileRowVH) convertView.getTag();
+            }
+
+            LauncherBackend.FileEntry fe = filteredFileEntries.get(position);
+            vh.boundEntry = fe;
+            vh.boundPos = position;
+
+            boolean insideModsRoot = currentBrowseDir != null && currentBrowseDir.equals(LauncherBackend.modsDir(LauncherActivity.this));
+            boolean insideDataRoot = currentBrowseDir != null && currentBrowseDir.equals(new File(LauncherBackend.gameDir(LauncherActivity.this), "Data"));
+            boolean showThumb = (insideModsRoot || insideDataRoot) && fe.isDir;
+            boolean isProtected = LauncherBackend.isProtectedRootDir(LauncherActivity.this, fe.file);
+            String pk = fe.file.getAbsolutePath();
+            boolean isSelected = fileMultiSelectMode && !isProtected && selectedFilePaths.contains(pk);
+            boolean isAnchor = fileMultiSelectMode && fileRangeMode && !isProtected && pk.equals(fileAnchorPath);
+
+            if (isAnchor)
+            {
+                vh.row.setBackground(LauncherUi.roundRect(LauncherActivity.this, pal.accentTint, pal.accent, 0f));
+            }
+            else if (isSelected)
+            {
+                vh.row.setBackground(LauncherUi.roundRect(LauncherActivity.this, pal.accentTint, 0, 0f));
+            }
+            else
+            {
+                vh.row.setBackground(LauncherUi.tapBg(LauncherActivity.this, 0x00000000, pal.rowPressed, 0, 0f));
+            }
+
+            if (showThumb)
+            {
+                vh.thumbWrap.setVisibility(View.VISIBLE);
+                vh.extBadge.setVisibility(View.GONE);
+                bindModThumbnail(vh.thumbIv, vh.thumbFallback, fe.file);
+            }
+            else
+            {
+                vh.thumbWrap.setVisibility(View.GONE);
+                vh.thumbIv.setTag(null);
+                vh.extBadge.setVisibility(View.VISIBLE);
+                vh.extBadge.setText(fe.extTag);
+                boolean accentBadge = fe.isDir || "ZIP".equals(fe.extTag);
+                vh.extBadge.setTextColor(accentBadge ? pal.accent : pal.secondary);
+                vh.extBadge.setBackground(LauncherUi.roundRect(LauncherActivity.this, accentBadge ? pal.accentTint : pal.inputBg, 0, 7f));
+            }
+
+            String modDisplayName = (insideModsRoot && fe.isDir) ? modFolderNameMap.get(fe.name) : null;
+            String titleStr = (modDisplayName != null && !modDisplayName.equals(fe.name))
+                ? (modDisplayName + "  (" + fe.name + ")")
+                : fe.name;
+            vh.title.setText(titleStr);
+            vh.title.setTypeface(null, fe.isDir ? android.graphics.Typeface.BOLD : android.graphics.Typeface.NORMAL);
+
+            String meta = fe.isDir
+                ? ((fe.childCount >= 0 ? ("文件夹 · " + fe.childCount + " 项 · ") : "文件夹 · ") + fileListSdf.format(new Date(fe.lastModified)))
+                : (LauncherBackend.formatBytes(fe.sizeBytes) + " · " + fileListSdf.format(new Date(fe.lastModified))
+                    + ((fe.displayLocation != null && !fe.displayLocation.isEmpty()) ? (" · " + fe.displayLocation) : ""));
+            vh.subtitle.setText(meta);
+
+            if (fileMultiSelectMode)
+            {
+                vh.btnMore.setVisibility(View.GONE);
+                vh.chevron.setVisibility(View.GONE);
+                vh.checkBadge.setVisibility(View.VISIBLE);
+                if (isProtected)
+                {
+                    vh.checkBadge.setText("—");
+                    vh.checkBadge.setTextColor(pal.tertiary);
+                    vh.checkBadge.setBackground(LauncherUi.roundRect(LauncherActivity.this, pal.inputBg, pal.separator, 14f));
+                }
+                else if (isSelected)
+                {
+                    vh.checkBadge.setText("✓");
+                    vh.checkBadge.setTextColor(0xFFFFFFFF);
+                    android.graphics.drawable.GradientDrawable gd = new android.graphics.drawable.GradientDrawable();
+                    gd.setShape(android.graphics.drawable.GradientDrawable.RECTANGLE);
+                    gd.setCornerRadius(LauncherUi.dp(LauncherActivity.this, 14f));
+                    gd.setColor(pal.accent);
+                    gd.setStroke(LauncherUi.dp(LauncherActivity.this, 2f), pal.accent);
+                    vh.checkBadge.setBackground(gd);
+                }
+                else
+                {
+                    vh.checkBadge.setText("");
+                    android.graphics.drawable.GradientDrawable gd = new android.graphics.drawable.GradientDrawable();
+                    gd.setShape(android.graphics.drawable.GradientDrawable.RECTANGLE);
+                    gd.setCornerRadius(LauncherUi.dp(LauncherActivity.this, 14f));
+                    gd.setColor(pal.inputBg);
+                    gd.setStroke(LauncherUi.dp(LauncherActivity.this, 2f), pal.accent);
+                    vh.checkBadge.setBackground(gd);
+                }
+            }
+            else
+            {
+                vh.checkBadge.setVisibility(View.GONE);
+                vh.btnMore.setVisibility(isProtected ? View.GONE : View.VISIBLE);
+                vh.chevron.setVisibility(isProtected ? View.VISIBLE : View.GONE);
+            }
+            return convertView;
+        }
+    }
+
+    private void renderFilesTab()
+    {
+        final File extRoot = LauncherBackend.extDir(this);
+        if (currentBrowseDir == null || !currentBrowseDir.exists())
+        {
+            currentBrowseDir = LauncherBackend.modsDir(this);
+            if (!currentBrowseDir.exists()) currentBrowseDir = extRoot;
+        }
+        // Instant (<4ms) disk cache load — NEVER auto-rescans on every open once cached!
+        if (storageBreakdown == null)
+        {
+            storageBreakdown = LauncherBackend.loadStorageCache(this);
+            if (storageBreakdown == null && !scanningStorage)
+            {
+                refreshStorageAsync(false);
+            }
+        }
+        if (modInspectCache == null && !indexingMods)
+        {
+            refreshModIndexAsync(false);
+        }
+
+        SimpleDateFormat sdf = new SimpleDateFormat("MM/dd HH:mm", Locale.US);
+        LinearLayout leftCol = buildStorageSummaryCard();
 
         // ---- RIGHT COLUMN: Clean 4-Mode Inspector (文件浏览 | 备份查看 | 贴图优化 | 快捷查看) ----
         if ("mods".equals(filesSubView)) filesSubView = "browse";
@@ -15095,6 +16333,11 @@ public final class LauncherActivity extends Activity
                 @Override public void onSelect(String v)
                 {
                     filesSubView = v;
+                    if (!"browse".equals(v))
+                    {
+                        fileMultiSelectMode = false;
+                        selectedFilePaths.clear();
+                    }
                     renderActiveTab();
                 }
             });
@@ -15105,8 +16348,33 @@ public final class LauncherActivity extends Activity
         {
             LinearLayout browseActs = LauncherUi.row(this);
             browseActs.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+            if (!fileMultiSelectMode)
+            {
+                browseActs.addView(LauncherUi.neutralButton(this, pal, "多选", new View.OnClickListener()
+                {
+                    @Override public void onClick(View v)
+                    {
+                        fileMultiSelectMode = true;
+                        selectedFilePaths.clear();
+                        renderActiveTab();
+                    }
+                }));
+            }
+            else
+            {
+                browseActs.addView(LauncherUi.tintedButton(this, pal, "退出多选", new View.OnClickListener()
+                {
+                    @Override public void onClick(View v)
+                    {
+                        fileMultiSelectMode = false;
+                        selectedFilePaths.clear();
+                        renderActiveTab();
+                    }
+                }));
+            }
             if (canNavigateUp(currentBrowseDir, extRoot))
             {
+                if (browseActs.getChildCount() > 0) browseActs.addView(LauncherUi.hGap(this, 6));
                 browseActs.addView(LauncherUi.neutralButton(this, pal, "上级", new View.OnClickListener()
                 {
                     @Override public void onClick(View v)
@@ -15117,6 +16385,8 @@ public final class LauncherActivity extends Activity
                             currentBrowseDir = parent;
                             fileFilterQuery = "";
                             showAllBrowseEntries = false;
+                            fileMultiSelectMode = false;
+                            selectedFilePaths.clear();
                             renderActiveTab();
                         }
                     }
@@ -15139,9 +16409,13 @@ public final class LauncherActivity extends Activity
             {
                 if (phonePort || compactW)
                 {
+                    browseActs.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+                    HorizontalScrollView actScroll = new HorizontalScrollView(this);
+                    actScroll.setHorizontalScrollBarEnabled(false);
+                    actScroll.addView(browseActs);
                     LinearLayout.LayoutParams blp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
                     blp.topMargin = LauncherUi.dp(this, 8);
-                    modeBarWrap.addView(browseActs, blp);
+                    modeBarWrap.addView(actScroll, blp);
                 }
                 else
                 {
@@ -15543,8 +16817,53 @@ public final class LauncherActivity extends Activity
         rightCol.addView(barPad);
         rightCol.addView(LauncherUi.fullDivider(this, pal));
 
+        boolean phonePort = isPhonePortrait();
+        boolean compactW = isCompactWidth();
         boolean insideModsRoot = currentBrowseDir.equals(LauncherBackend.modsDir(this));
-        List<LauncherBackend.FileEntry> rawEntries = LauncherBackend.listDirectoryEntries(currentBrowseDir, "");
+        File gameDataDir = new File(LauncherBackend.gameDir(this), "Data");
+        boolean insideDataRoot = currentBrowseDir.equals(gameDataDir);
+        boolean showModThumbs = insideModsRoot || insideDataRoot;
+
+        final String dirKey = currentBrowseDir.getAbsolutePath();
+        if (!dirKey.equals(cachedBrowseDirPath) || cachedBrowseEntries == null)
+        {
+            cachedBrowseDirPath = dirKey;
+            cachedBrowseEntries = null;
+            if (!browseLoading)
+            {
+                browseLoading = true;
+                final File targetDir = currentBrowseDir;
+                statsWorker.execute(new Runnable()
+                {
+                    @Override public void run()
+                    {
+                        final List<LauncherBackend.FileEntry> loaded = LauncherBackend.listDirectoryEntries(targetDir, "", false);
+                        uiHandler.post(new Runnable()
+                        {
+                            @Override public void run()
+                            {
+                                browseLoading = false;
+                                if (isFinishing() || isDestroyed()) return;
+                                if (currentBrowseDir != null && dirKey.equals(currentBrowseDir.getAbsolutePath()))
+                                {
+                                    cachedBrowseDirPath = dirKey;
+                                    cachedBrowseEntries = loaded;
+                                    if (activeTab == TAB_FILES && "browse".equals(filesSubView))
+                                    {
+                                        renderActiveTab();
+                                    }
+                                }
+                            }
+                        });
+                    }
+                });
+            }
+            rightCol.addView(LauncherUi.settingRow(this, pal, "正在读取目录…",
+                "后台异步加载中，避免 500+ 模组目录卡顿", null));
+            return;
+        }
+
+        List<LauncherBackend.FileEntry> rawEntries = cachedBrowseEntries;
         List<LauncherBackend.FileEntry> entries = new ArrayList<LauncherBackend.FileEntry>();
         String qLow = fileFilterQuery.trim().toLowerCase(Locale.US);
         for (LauncherBackend.FileEntry fe : rawEntries)
@@ -15558,6 +16877,240 @@ public final class LauncherActivity extends Activity
             }
         }
 
+        // Collect selectable (non-protected) entries matching current filter
+        final List<LauncherBackend.FileEntry> selectableEntries = new ArrayList<LauncherBackend.FileEntry>();
+        java.util.HashSet<String> validSelectablePaths = new java.util.HashSet<String>();
+        for (LauncherBackend.FileEntry fe : entries)
+        {
+            if (!LauncherBackend.isProtectedRootDir(this, fe.file))
+            {
+                selectableEntries.add(fe);
+                validSelectablePaths.add(fe.file.getAbsolutePath());
+            }
+        }
+
+        // Holders for zero-cost in-place multi-select & drag-select updates (no renderActiveTab(), zero disk I/O!)
+        final TextView[] batchCountRef = new TextView[1];
+        final View[] batchBtnRefs = new View[3]; // export, backup, delete
+        final List<LauncherBackend.FileEntry> selectedItemsRef = new ArrayList<LauncherBackend.FileEntry>();
+        final List<LinearLayout> rowViews = new ArrayList<LinearLayout>();
+        final List<TextView> chkViews = new ArrayList<TextView>();
+        final List<String> rowPaths = new ArrayList<String>();
+        final List<Boolean> rowProtected = new ArrayList<Boolean>();
+
+        final Runnable applyChkStyle = new Runnable()
+        {
+            @Override public void run()
+            {
+                for (int idx = 0; idx < rowViews.size(); idx++)
+                {
+                    boolean prot = rowProtected.get(idx);
+                    boolean sel = !prot && selectedFilePaths.contains(rowPaths.get(idx));
+                    LinearLayout rv = rowViews.get(idx);
+                    rv.setBackground(LauncherUi.tapBg(LauncherActivity.this, sel ? pal.accentTint : 0x00000000, pal.rowPressed, 0, 0f));
+                    if (idx < chkViews.size())
+                    {
+                        TextView chk = chkViews.get(idx);
+                        if (prot)
+                        {
+                            chk.setText("—");
+                            chk.setTextColor(pal.tertiary);
+                            chk.setBackground(LauncherUi.roundRect(LauncherActivity.this, pal.inputBg, pal.separator, 14f));
+                        }
+                        else if (sel)
+                        {
+                            chk.setText("✓");
+                            chk.setTextColor(0xFFFFFFFF);
+                            android.graphics.drawable.GradientDrawable gd = new android.graphics.drawable.GradientDrawable();
+                            gd.setShape(android.graphics.drawable.GradientDrawable.RECTANGLE);
+                            gd.setCornerRadius(LauncherUi.dp(LauncherActivity.this, 14f));
+                            gd.setColor(pal.accent);
+                            gd.setStroke(LauncherUi.dp(LauncherActivity.this, 2f), pal.accent);
+                            chk.setBackground(gd);
+                        }
+                        else
+                        {
+                            chk.setText("");
+                            android.graphics.drawable.GradientDrawable gd = new android.graphics.drawable.GradientDrawable();
+                            gd.setShape(android.graphics.drawable.GradientDrawable.RECTANGLE);
+                            gd.setCornerRadius(LauncherUi.dp(LauncherActivity.this, 14f));
+                            gd.setColor(pal.inputBg);
+                            gd.setStroke(LauncherUi.dp(LauncherActivity.this, 2f), pal.accent);
+                            chk.setBackground(gd);
+                        }
+                    }
+                }
+            }
+        };
+
+        final Runnable refreshBatchUiInPlace = new Runnable()
+        {
+            @Override public void run()
+            {
+                selectedItemsRef.clear();
+                for (LauncherBackend.FileEntry fe : selectableEntries)
+                {
+                    if (selectedFilePaths.contains(fe.file.getAbsolutePath()))
+                    {
+                        selectedItemsRef.add(fe);
+                    }
+                }
+                if (batchCountRef[0] != null)
+                {
+                    String label = fileBatchBusy
+                        ? "正在执行批量操作…"
+                        : ("已选 " + selectedItemsRef.size() + " / " + selectableEntries.size() + " 项 · 沿右侧勾选框拖动连选");
+                    batchCountRef[0].setText(label);
+                }
+                float alpha = (selectedItemsRef.isEmpty() || fileBatchBusy) ? 0.55f : 1f;
+                for (int b = 0; b < 3; b++)
+                {
+                    if (batchBtnRefs[b] != null) batchBtnRefs[b].setAlpha(alpha);
+                }
+                applyChkStyle.run();
+            }
+        };
+
+        if (fileMultiSelectMode)
+        {
+            selectedFilePaths.retainAll(validSelectablePaths);
+            for (LauncherBackend.FileEntry fe : selectableEntries)
+            {
+                if (selectedFilePaths.contains(fe.file.getAbsolutePath()))
+                {
+                    selectedItemsRef.add(fe);
+                }
+            }
+            LinearLayout batchBar = new LinearLayout(this);
+            batchBar.setOrientation(LinearLayout.VERTICAL);
+            batchBar.setBackground(LauncherUi.roundRect(this, pal.accentTint, pal.separator, 12f));
+            int bPadH = LauncherUi.dp(this, (phonePort || compactW) ? 10 : 12);
+            int bPadV = LauncherUi.dp(this, 9);
+            batchBar.setPadding(bPadH, bPadV, bPadH, bPadV);
+
+            LinearLayout selTop = LauncherUi.row(this);
+            selTop.setGravity(Gravity.CENTER_VERTICAL);
+            String countLabel = fileBatchBusy
+                ? "正在执行批量操作…"
+                : ("已选 " + selectedItemsRef.size() + " / " + selectableEntries.size() + " 项 · 沿右侧勾选框拖动连选");
+            TextView cntTv = LauncherUi.text(this, countLabel, 11.5f, pal.label, true);
+            cntTv.setSingleLine(true);
+            cntTv.setEllipsize(TextUtils.TruncateAt.END);
+            batchCountRef[0] = cntTv;
+            selTop.addView(cntTv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            selTop.addView(LauncherUi.hGap(this, 6));
+            selTop.addView(LauncherUi.neutralButton(this, pal, "全选", new View.OnClickListener()
+            {
+                @Override public void onClick(View v)
+                {
+                    if (fileBatchBusy) return;
+                    for (LauncherBackend.FileEntry fe : selectableEntries)
+                    {
+                        selectedFilePaths.add(fe.file.getAbsolutePath());
+                    }
+                    refreshBatchUiInPlace.run();
+                }
+            }));
+            selTop.addView(LauncherUi.hGap(this, 6));
+            selTop.addView(LauncherUi.neutralButton(this, pal, "反选", new View.OnClickListener()
+            {
+                @Override public void onClick(View v)
+                {
+                    if (fileBatchBusy) return;
+                    for (LauncherBackend.FileEntry fe : selectableEntries)
+                    {
+                        String p = fe.file.getAbsolutePath();
+                        if (selectedFilePaths.contains(p)) selectedFilePaths.remove(p);
+                        else selectedFilePaths.add(p);
+                    }
+                    refreshBatchUiInPlace.run();
+                }
+            }));
+            selTop.addView(LauncherUi.hGap(this, 6));
+            selTop.addView(LauncherUi.neutralButton(this, pal, "清空", new View.OnClickListener()
+            {
+                @Override public void onClick(View v)
+                {
+                    if (fileBatchBusy) return;
+                    selectedFilePaths.clear();
+                    refreshBatchUiInPlace.run();
+                }
+            }));
+            batchBar.addView(selTop);
+            batchBar.addView(LauncherUi.vGap(this, 8));
+
+            LinearLayout batchBtns = LauncherUi.row(this);
+            View btnExport = LauncherUi.tintedButton(this, pal, "导出ZIP", new View.OnClickListener()
+            {
+                @Override public void onClick(View v)
+                {
+                    if (fileBatchBusy) { toast("正在处理上一个任务，请稍候"); return; }
+                    if (selectedItemsRef.isEmpty()) { toast("请先勾选要导出的项目"); return; }
+                    promptFileBatchZip(new ArrayList<LauncherBackend.FileEntry>(selectedItemsRef), false);
+                }
+            });
+            View btnBackup = LauncherUi.neutralButton(this, pal, "备份", new View.OnClickListener()
+            {
+                @Override public void onClick(View v)
+                {
+                    if (fileBatchBusy) { toast("正在处理上一个任务，请稍候"); return; }
+                    if (selectedItemsRef.isEmpty()) { toast("请先勾选要备份的项目"); return; }
+                    promptFileBatchZip(new ArrayList<LauncherBackend.FileEntry>(selectedItemsRef), true);
+                }
+            });
+            View btnDelete = LauncherUi.neutralButton(this, pal, "删除", new View.OnClickListener()
+            {
+                @Override public void onClick(View v)
+                {
+                    if (fileBatchBusy) { toast("正在处理上一个任务，请稍候"); return; }
+                    if (selectedItemsRef.isEmpty()) { toast("请先勾选要删除的项目"); return; }
+                    confirmFileBatchDelete(new ArrayList<LauncherBackend.FileEntry>(selectedItemsRef));
+                }
+            });
+            if (btnDelete instanceof TextView)
+            {
+                ((TextView) btnDelete).setTextColor(pal.red);
+            }
+            batchBtnRefs[0] = btnExport;
+            batchBtnRefs[1] = btnBackup;
+            batchBtnRefs[2] = btnDelete;
+            if (selectedItemsRef.isEmpty() || fileBatchBusy)
+            {
+                btnExport.setAlpha(0.55f);
+                btnBackup.setAlpha(0.55f);
+                btnDelete.setAlpha(0.55f);
+            }
+            if (phonePort || compactW)
+            {
+                LinearLayout.LayoutParams lp1 = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+                lp1.rightMargin = LauncherUi.dp(this, 6);
+                LinearLayout.LayoutParams lp2 = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+                lp2.rightMargin = LauncherUi.dp(this, 6);
+                LinearLayout.LayoutParams lp3 = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+                batchBtns.addView(btnExport, lp1);
+                batchBtns.addView(btnBackup, lp2);
+                batchBtns.addView(btnDelete, lp3);
+            }
+            else
+            {
+                batchBtns.setGravity(Gravity.END | Gravity.CENTER_VERTICAL);
+                batchBtns.addView(btnExport);
+                batchBtns.addView(LauncherUi.hGap(this, 8));
+                batchBtns.addView(btnBackup);
+                batchBtns.addView(LauncherUi.hGap(this, 8));
+                batchBtns.addView(btnDelete);
+            }
+            batchBar.addView(batchBtns);
+
+            LinearLayout barOuter = new LinearLayout(this);
+            barOuter.setOrientation(LinearLayout.VERTICAL);
+            barOuter.setPadding(LauncherUi.dp(this, (phonePort || compactW) ? 12 : 16), LauncherUi.dp(this, 8),
+                LauncherUi.dp(this, (phonePort || compactW) ? 12 : 16), LauncherUi.dp(this, 8));
+            barOuter.addView(batchBar);
+            rightCol.addView(barOuter);
+            rightCol.addView(LauncherUi.fullDivider(this, pal));
+        }
+
         if (entries.isEmpty())
         {
             rightCol.addView(LauncherUi.settingRow(this, pal, fileFilterQuery.isEmpty() ? "空目录" : "无匹配项",
@@ -15566,25 +17119,98 @@ public final class LauncherActivity extends Activity
         }
 
         int limit = showAllBrowseEntries ? Math.min(400, entries.size()) : Math.min(60, entries.size());
+        int padH = LauncherUi.dp(this, (phonePort || compactW) ? 12 : 16);
+        int padR = LauncherUi.dp(this, (phonePort || compactW) ? 12 : 16);
+        int thumbW = LauncherUi.dp(this, (phonePort || compactW) ? 50 : 60);
+        int thumbH = LauncherUi.dp(this, (phonePort || compactW) ? 32 : 38);
+
+        final LinearLayout listWrap = new LinearLayout(this);
+        listWrap.setOrientation(LinearLayout.VERTICAL);
+
         for (int i = 0; i < limit; i++)
         {
             final LauncherBackend.FileEntry fe = entries.get(i);
-            if (i > 0) rightCol.addView(LauncherUi.insetDivider(this, pal));
+            if (i > 0) listWrap.addView(LauncherUi.insetDivider(this, pal));
 
+            final boolean isProtected = LauncherBackend.isProtectedRootDir(this, fe.file);
+            final String pathKey = fe.file.getAbsolutePath();
             final String modDisplayName = (insideModsRoot && fe.isDir) ? modFolderNameMap.get(fe.name) : null;
 
             LinearLayout row = LauncherUi.row(this);
-            row.setBackground(LauncherUi.tapBg(this, 0x00000000, pal.rowPressed, 0, 0f));
-            row.setPadding(LauncherUi.dp(this, 16), LauncherUi.dp(this, 10), LauncherUi.dp(this, 14), LauncherUi.dp(this, 10));
+            row.setGravity(Gravity.CENTER_VERTICAL);
+            row.setPadding(padH, LauncherUi.dp(this, 9), padR, LauncherUi.dp(this, 9));
             row.setClickable(true);
             row.setFocusable(true);
             row.setOnClickListener(new View.OnClickListener()
             {
-                @Override public void onClick(View v) { openFileEntry(fe); }
+                @Override public void onClick(View v)
+                {
+                    if (fileMultiSelectMode)
+                    {
+                        if (isProtected)
+                        {
+                            toast("系统关键目录已受保护，不支持批量操作");
+                            return;
+                        }
+                        if (selectedFilePaths.contains(pathKey)) selectedFilePaths.remove(pathKey);
+                        else selectedFilePaths.add(pathKey);
+                        refreshBatchUiInPlace.run();
+                    }
+                    else
+                    {
+                        openFileEntry(fe);
+                    }
+                }
+            });
+            row.setOnLongClickListener(new View.OnLongClickListener()
+            {
+                @Override public boolean onLongClick(View v)
+                {
+                    if (!fileMultiSelectMode && !isProtected)
+                    {
+                        fileMultiSelectMode = true;
+                        selectedFilePaths.clear();
+                        selectedFilePaths.add(pathKey);
+                        renderActiveTab();
+                        return true;
+                    }
+                    return false;
+                }
             });
 
-            row.addView(LauncherUi.extBadge(this, pal, fe.extTag, fe.isDir));
-            row.addView(LauncherUi.hGap(this, 12));
+            rowViews.add(row);
+            rowPaths.add(pathKey);
+            rowProtected.add(isProtected);
+
+            if (showModThumbs && fe.isDir)
+            {
+                FrameLayout thumbWrap = new FrameLayout(this);
+                thumbWrap.setBackground(LauncherUi.roundRect(this, pal.inputBg, pal.separator, 8f));
+                thumbWrap.setClipToOutline(true);
+
+                ImageView iv = new ImageView(this);
+                iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                iv.setVisibility(View.GONE);
+
+                TextView fallback = new TextView(this);
+                fallback.setText("DIR");
+                fallback.setTextSize(10f);
+                fallback.setTypeface(LauncherUi.FONT_MONO, android.graphics.Typeface.BOLD);
+                fallback.setTextColor(pal.accent);
+                fallback.setGravity(Gravity.CENTER);
+                fallback.setBackground(LauncherUi.roundRect(this, pal.accentTint, 0, 8f));
+
+                thumbWrap.addView(fallback, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+                thumbWrap.addView(iv, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+                bindModThumbnail(iv, fallback, fe.file);
+                row.addView(thumbWrap, new LinearLayout.LayoutParams(thumbW, thumbH));
+                row.addView(LauncherUi.hGap(this, 10));
+            }
+            else
+            {
+                row.addView(LauncherUi.extBadge(this, pal, fe.extTag, fe.isDir));
+                row.addView(LauncherUi.hGap(this, 12));
+            }
 
             LinearLayout info = new LinearLayout(this);
             info.setOrientation(LinearLayout.VERTICAL);
@@ -15596,14 +17222,27 @@ public final class LauncherActivity extends Activity
             nm.setEllipsize(TextUtils.TruncateAt.MIDDLE);
             info.addView(nm);
             String meta = fe.isDir
-                ? ("文件夹 · " + fe.childCount + " 项 · " + sdf.format(new Date(fe.lastModified)))
+                ? ((fe.childCount >= 0 ? ("文件夹 · " + fe.childCount + " 项 · ") : "文件夹 · ") + sdf.format(new Date(fe.lastModified)))
                 : (LauncherBackend.formatBytes(fe.sizeBytes) + " · " + sdf.format(new Date(fe.lastModified)));
             TextView sub = LauncherUi.text(this, meta, 11.5f, pal.secondary, false);
+            sub.setSingleLine(true);
+            sub.setEllipsize(TextUtils.TruncateAt.END);
             sub.setPadding(0, LauncherUi.dp(this, 2), 0, 0);
             info.addView(sub);
             row.addView(info, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
 
-            if (!LauncherBackend.isProtectedRootDir(this, fe.file))
+            if (fileMultiSelectMode)
+            {
+                row.addView(LauncherUi.hGap(this, 10));
+                TextView chk = new TextView(this);
+                int chkSz = LauncherUi.dp(this, 28);
+                chk.setGravity(Gravity.CENTER);
+                chk.setTextSize(15f);
+                chk.setTypeface(null, android.graphics.Typeface.BOLD);
+                chkViews.add(chk);
+                row.addView(chk, new LinearLayout.LayoutParams(chkSz, chkSz));
+            }
+            else if (!isProtected)
             {
                 row.addView(LauncherUi.hGap(this, 8));
                 row.addView(LauncherUi.neutralButton(this, pal, "···", new View.OnClickListener()
@@ -15615,8 +17254,107 @@ public final class LauncherActivity extends Activity
             {
                 row.addView(LauncherUi.text(this, "›", 16f, pal.tertiary, false));
             }
-            rightCol.addView(row);
+            listWrap.addView(row);
         }
+
+        // Apply initial highlight/checkbox styles in one clean pass
+        applyChkStyle.run();
+
+        // Smooth drag-to-multi-select along the RIGHT checkbox rail (zero view rebuild, zero disk I/O!)
+        if (fileMultiSelectMode && !rowViews.isEmpty())
+        {
+            final int rightRailPx = padR + LauncherUi.dp(this, 68);
+            final int slopPx = android.view.ViewConfiguration.get(this).getScaledTouchSlop();
+            final int[] dragState = { -1, -1, 0, 0 }; // anchorIdx, lastIdx, active(0/1), targetChecked(0/1)
+            final float[] downXY = new float[2];
+            listWrap.setOnTouchListener(new View.OnTouchListener()
+            {
+                private int hitRow(float y)
+                {
+                    for (int idx = 0; idx < rowViews.size(); idx++)
+                    {
+                        View rv = rowViews.get(idx);
+                        if (y >= rv.getTop() && y <= rv.getBottom()) return idx;
+                    }
+                    if (!rowViews.isEmpty() && y < rowViews.get(0).getTop()) return 0;
+                    if (!rowViews.isEmpty() && y > rowViews.get(rowViews.size() - 1).getBottom()) return rowViews.size() - 1;
+                    return -1;
+                }
+
+                @Override public boolean onTouch(View v, android.view.MotionEvent ev)
+                {
+                    if (fileBatchBusy) return false;
+                    int action = ev.getActionMasked();
+                    if (action == android.view.MotionEvent.ACTION_DOWN)
+                    {
+                        if (ev.getX() >= v.getWidth() - rightRailPx)
+                        {
+                            int idx = hitRow(ev.getY());
+                            if (idx >= 0 && !rowProtected.get(idx))
+                            {
+                                dragState[0] = idx;
+                                dragState[1] = idx;
+                                dragState[2] = 0;
+                                dragState[3] = selectedFilePaths.contains(rowPaths.get(idx)) ? 0 : 1;
+                                downXY[0] = ev.getX();
+                                downXY[1] = ev.getY();
+                            }
+                        }
+                        return false;
+                    }
+                    if (action == android.view.MotionEvent.ACTION_MOVE && dragState[0] >= 0)
+                    {
+                        float dy = Math.abs(ev.getY() - downXY[1]);
+                        if (dragState[2] == 0 && dy > slopPx)
+                        {
+                            dragState[2] = 1;
+                            fileSwipeBaseSelected.clear();
+                            fileSwipeBaseSelected.addAll(selectedFilePaths);
+                            if (v.getParent() != null) v.getParent().requestDisallowInterceptTouchEvent(true);
+                            v.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK);
+                        }
+                        if (dragState[2] == 1)
+                        {
+                            int cur = hitRow(ev.getY());
+                            if (cur >= 0 && cur != dragState[1])
+                            {
+                                dragState[1] = cur;
+                                selectedFilePaths.clear();
+                                selectedFilePaths.addAll(fileSwipeBaseSelected);
+                                int lo = Math.min(dragState[0], cur);
+                                int hi = Math.max(dragState[0], cur);
+                                boolean check = dragState[3] == 1;
+                                for (int k = lo; k <= hi; k++)
+                                {
+                                    if (rowProtected.get(k)) continue;
+                                    String pk = rowPaths.get(k);
+                                    if (check) selectedFilePaths.add(pk);
+                                    else selectedFilePaths.remove(pk);
+                                }
+                                v.performHapticFeedback(android.view.HapticFeedbackConstants.CLOCK_TICK);
+                                refreshBatchUiInPlace.run();
+                            }
+                            return true;
+                        }
+                    }
+                    if (action == android.view.MotionEvent.ACTION_UP || action == android.view.MotionEvent.ACTION_CANCEL)
+                    {
+                        boolean wasActive = dragState[2] == 1;
+                        if (wasActive && v.getParent() != null)
+                        {
+                            v.getParent().requestDisallowInterceptTouchEvent(false);
+                        }
+                        dragState[0] = -1;
+                        dragState[1] = -1;
+                        dragState[2] = 0;
+                        fileSwipeBaseSelected.clear();
+                        return wasActive;
+                    }
+                    return false;
+                }
+            });
+        }
+        rightCol.addView(listWrap);
         if (entries.size() > limit)
         {
             rightCol.addView(LauncherUi.insetDivider(this, pal));
@@ -15633,10 +17371,13 @@ public final class LauncherActivity extends Activity
     {
         if (fe.isDir)
         {
-            currentBrowseDir = fe.file;
-            fileFilterQuery = "";
-            showAllBrowseEntries = false;
-            renderActiveTab();
+            navigateFilesDir(fe.file);
+        }
+        else if (fe.name.toLowerCase(Locale.US).endsWith(".zip")
+            && (isBrowsingModBackupsDir() || isBrowsingModExportsDir() || fe.contentUri != null))
+        {
+            showModZipActionsDialog(fe.name, fe.file, fe.contentUri, fe.sizeBytes, fe.lastModified,
+                isBrowsingModBackupsDir(), fe.displayLocation);
         }
         else if (LauncherBackend.isPreviewableImageFile(fe.file))
         {
@@ -15669,10 +17410,492 @@ public final class LauncherActivity extends Activity
         }
     }
 
+    private void promptFileBatchZip(final List<LauncherBackend.FileEntry> items, final boolean saveAsBackup)
+    {
+        if (items == null || items.isEmpty()) return;
+        final boolean inExports = isBrowsingModExportsDir();
+        final boolean inBackups = isBrowsingModBackupsDir();
+        if (inExports && !saveAsBackup)
+        {
+            toast("当前已在导出目录，可点单条进行分享或导入到 Mods");
+            return;
+        }
+        final boolean copyMode = (inExports && saveAsBackup) || (inBackups && !saveAsBackup);
+        if (copyMode && items.size() > 1)
+        {
+            executeFileBatchCopy(items, saveAsBackup, null);
+            return;
+        }
+        if (copyMode && items.size() == 1)
+        {
+            final LauncherBackend.FileEntry only = items.get(0);
+            promptCopyZipWithName(only.name, only.file, only.contentUri, saveAsBackup);
+            return;
+        }
+
+        final String stampShort = new SimpleDateFormat("MMdd_HHmm", Locale.US).format(new Date());
+        final String defaultStem;
+        if (items.size() == 1)
+        {
+            LauncherBackend.FileEntry only = items.get(0);
+            boolean insideModsRoot = currentBrowseDir != null && currentBrowseDir.equals(LauncherBackend.modsDir(this));
+            String resolved = (insideModsRoot && only.isDir) ? modFolderNameMap.get(only.name) : null;
+            String base = (resolved != null && !resolved.trim().isEmpty()) ? resolved.trim() : only.name;
+            if (base.toLowerCase(Locale.US).endsWith(".zip")) base = base.substring(0, base.length() - 4);
+            defaultStem = LauncherBackend.sanitizeName(base);
+        }
+        else
+        {
+            String dirLbl = currentBrowseDir != null ? currentBrowseDir.getName() : "Mods";
+            defaultStem = LauncherBackend.sanitizeName(dirLbl + "-" + items.size() + "项-" + stampShort);
+        }
+
+        final boolean[] chosenBackup = { saveAsBackup };
+
+        LinearLayout form = new LinearLayout(this);
+        form.setOrientation(LinearLayout.VERTICAL);
+
+        form.addView(LauncherUi.text(this, "压缩包名称", 12f, pal.secondary, true));
+        form.addView(LauncherUi.vGap(this, 6));
+        final EditText etName = LauncherUi.input(this, pal, "输入名称（无需写 .zip）", defaultStem, false);
+        etName.setSelection(etName.getText().length());
+        form.addView(etName);
+        form.addView(LauncherUi.vGap(this, 7));
+
+        LinearLayout chips = LauncherUi.row(this);
+        chips.addView(LauncherUi.neutralButton(this, pal, "+ 时间戳", new View.OnClickListener()
+        {
+            @Override public void onClick(View v)
+            {
+                String cur = etName.getText().toString().trim();
+                String next = cur.isEmpty() ? stampShort : (cur + "_" + stampShort);
+                etName.setText(next);
+                etName.setSelection(next.length());
+            }
+        }));
+        chips.addView(LauncherUi.hGap(this, 6));
+        chips.addView(LauncherUi.neutralButton(this, pal, "+ 项数", new View.OnClickListener()
+        {
+            @Override public void onClick(View v)
+            {
+                String cur = etName.getText().toString().trim();
+                String suffix = items.size() + "项";
+                String next = cur.isEmpty() ? suffix : (cur + "_" + suffix);
+                etName.setText(next);
+                etName.setSelection(next.length());
+            }
+        }));
+        chips.addView(LauncherUi.hGap(this, 6));
+        chips.addView(LauncherUi.neutralButton(this, pal, "清空", new View.OnClickListener()
+        {
+            @Override public void onClick(View v) { etName.setText(""); }
+        }));
+        form.addView(scrollWrap(chips));
+        form.addView(LauncherUi.vGap(this, 10));
+
+        final TextView tvPreview = LauncherUi.text(this, "", 11.5f, pal.accent, false);
+        tvPreview.setTypeface(LauncherUi.FONT_MONO);
+        tvPreview.setBackground(LauncherUi.roundRect(this, pal.accentTint, 0, 8f));
+        tvPreview.setPadding(LauncherUi.dp(this, 10), LauncherUi.dp(this, 7), LauncherUi.dp(this, 10), LauncherUi.dp(this, 7));
+        final Runnable refreshPreview = new Runnable()
+        {
+            @Override public void run()
+            {
+                String fn = LauncherBackend.normalizeZipFileName(etName.getText().toString(), defaultStem);
+                String dir = chosenBackup[0] ? "应用目录/backups/files/" : "下载/Port17/";
+                tvPreview.setText("保存至：" + dir + fn);
+            }
+        };
+        etName.addTextChangedListener(new android.text.TextWatcher()
+        {
+            @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+            @Override public void onTextChanged(CharSequence s, int start, int before, int count) {}
+            @Override public void afterTextChanged(android.text.Editable s) { refreshPreview.run(); }
+        });
+        form.addView(tvPreview);
+        form.addView(LauncherUi.vGap(this, 12));
+
+        form.addView(LauncherUi.text(this, "保存位置", 12f, pal.secondary, true));
+        form.addView(LauncherUi.vGap(this, 6));
+
+        LinearLayout destTrack = new LinearLayout(this);
+        destTrack.setOrientation(LinearLayout.HORIZONTAL);
+        destTrack.setBackground(LauncherUi.roundRect(this, pal.inputBg, pal.separator, 11f));
+        int tPad = LauncherUi.dp(this, 3f);
+        destTrack.setPadding(tPad, tPad, tPad, tPad);
+
+        final TextView btnDestExport = LauncherUi.text(this, "导出到下载", 12.5f, pal.secondary, false);
+        btnDestExport.setGravity(Gravity.CENTER);
+        btnDestExport.setPadding(LauncherUi.dp(this, 10), LauncherUi.dp(this, 8), LauncherUi.dp(this, 10), LauncherUi.dp(this, 8));
+        btnDestExport.setSingleLine(true);
+        btnDestExport.setClickable(true);
+        btnDestExport.setFocusable(true);
+
+        final TextView btnDestBackup = LauncherUi.text(this, "存到备份模组", 12.5f, pal.secondary, false);
+        btnDestBackup.setGravity(Gravity.CENTER);
+        btnDestBackup.setPadding(LauncherUi.dp(this, 10), LauncherUi.dp(this, 8), LauncherUi.dp(this, 10), LauncherUi.dp(this, 8));
+        btnDestBackup.setSingleLine(true);
+        btnDestBackup.setClickable(true);
+        btnDestBackup.setFocusable(true);
+
+        final int activeInk = pal.dark ? pal.primaryInk : 0xFFFFFFFF;
+        final Runnable refreshDestUi = new Runnable()
+        {
+            @Override public void run()
+            {
+                boolean bak = chosenBackup[0];
+                btnDestExport.setBackground(!bak ? LauncherUi.roundRect(LauncherActivity.this, pal.accent, 0, 9f) : null);
+                btnDestExport.setTextColor(!bak ? activeInk : pal.secondary);
+                btnDestExport.setTypeface(null, !bak ? android.graphics.Typeface.BOLD : android.graphics.Typeface.NORMAL);
+                btnDestBackup.setBackground(bak ? LauncherUi.roundRect(LauncherActivity.this, pal.accent, 0, 9f) : null);
+                btnDestBackup.setTextColor(bak ? activeInk : pal.secondary);
+                btnDestBackup.setTypeface(null, bak ? android.graphics.Typeface.BOLD : android.graphics.Typeface.NORMAL);
+                refreshPreview.run();
+            }
+        };
+        btnDestExport.setOnClickListener(new View.OnClickListener()
+        {
+            @Override public void onClick(View v)
+            {
+                chosenBackup[0] = false;
+                refreshDestUi.run();
+            }
+        });
+        btnDestBackup.setOnClickListener(new View.OnClickListener()
+        {
+            @Override public void onClick(View v)
+            {
+                chosenBackup[0] = true;
+                refreshDestUi.run();
+            }
+        });
+
+        destTrack.addView(btnDestExport, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        destTrack.addView(btnDestBackup, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        form.addView(destTrack, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        refreshDestUi.run();
+        LauncherUi.showAppleDialog(this,
+            "打包为 ZIP 压缩包（共 " + items.size() + " 项）",
+            "标准 ZIP 格式，可直接重新导入启动器或分享至电脑；同名文件自动加后缀防覆盖。",
+            form,
+            "开始打包",
+            false,
+            new Runnable()
+            {
+                @Override public void run()
+                {
+                    String finalName = LauncherBackend.normalizeZipFileName(etName.getText().toString(), defaultStem);
+                    executeFileBatchZip(items, chosenBackup[0], finalName, java.util.zip.Deflater.DEFAULT_COMPRESSION);
+                }
+            },
+            "取消", null);
+    }
+
+    private void executeFileBatchCopy(final List<LauncherBackend.FileEntry> items, final boolean saveAsBackup, final String singleCustomName)
+    {
+        final String opName = saveAsBackup ? "转存到备份" : "导出副本到下载";
+        final List<LauncherBackend.FileEntry> snapshot = new ArrayList<LauncherBackend.FileEntry>(items);
+        fileBatchBusy = true;
+        if (filesWorkspaceBuilt && activeTab == TAB_FILES && "browse".equals(filesSubView)) updateFileBatchBannerUi();
+        else renderActiveTab();
+        toast("正在后台" + opName + "（" + snapshot.size() + " 项）…");
+        final Context appCtx = getApplicationContext();
+        statsWorker.execute(new Runnable()
+        {
+            @Override public void run()
+            {
+                int ok = 0;
+                String lastOut = null;
+                for (LauncherBackend.FileEntry fe : snapshot)
+                {
+                    String useName = (snapshot.size() == 1 && singleCustomName != null && !singleCustomName.isEmpty())
+                        ? singleCustomName : fe.name;
+                    String r = saveAsBackup
+                        ? LauncherBackend.copyExportZipToBackups(appCtx, fe.file, fe.contentUri, useName)
+                        : LauncherBackend.copyBackupZipToDownloads(appCtx, fe.file, useName);
+                    if (r != null) { ok++; lastOut = r; }
+                }
+                final String outPath = ok == 0 ? null : (ok == 1 ? lastOut : ("已处理 " + ok + "/" + snapshot.size() + " 项，最新：" + lastOut));
+                if (outPath != null && storageBreakdown != null)
+                {
+                    LauncherBackend.refreshBackupExportShortcutsInCache(appCtx, storageBreakdown);
+                }
+                onBackgroundTaskResult(appCtx, TAB_FILES, new Runnable()
+                {
+                    @Override public void run()
+                    {
+                        fileBatchBusy = false;
+                        if (outPath != null)
+                        {
+                            exitFileMultiSelectState();
+                            if (isBrowsingModBackupsDir() || isBrowsingModExportsDir()) cachedBrowseEntries = null;
+                            if (activeTab == TAB_FILES && "browse".equals(filesSubView) && filesWorkspaceBuilt) refreshFilesWorkspaceInPlace();
+                            else renderActiveTab();
+                            LauncherUi.showAppleDialog(LauncherActivity.this, opName + "成功", "已保存至：\n" + outPath,
+                                null, "复制路径", false, new Runnable()
+                                {
+                                    @Override public void run() { copyToClipboard(outPath); toast("已复制路径"); }
+                                }, "好的", null);
+                        }
+                    }
+                }, outPath != null ? (opName + "完成：" + outPath) : (opName + "失败，请检查存储空间"));
+            }
+        });
+    }
+
+    private void executeFileBatchZip(
+        final List<LauncherBackend.FileEntry> items,
+        final boolean saveAsBackup,
+        final String customZipName,
+        final int compressionLevel)
+    {
+        if (items == null || items.isEmpty()) return;
+        final String opName = saveAsBackup ? "备份 ZIP" : "导出 ZIP";
+        final List<File> files = new ArrayList<File>(items.size());
+        for (LauncherBackend.FileEntry fe : items) files.add(fe.file);
+        fileBatchBusy = true;
+        if (filesWorkspaceBuilt && activeTab == TAB_FILES && "browse".equals(filesSubView)) updateFileBatchBannerUi();
+        else renderActiveTab();
+
+        final Context appCtx = getApplicationContext();
+        LauncherTaskManager.TaskItem task = LauncherTaskManager.startTask(
+            "file_zip",
+            opName,
+            "正在准备打包 " + customZipName + "…",
+            true, false, false, TAB_FILES,
+            new LauncherTaskManager.TaskBody()
+            {
+                @Override public void run(final LauncherTaskManager.TaskItem item)
+                {
+                    final String outPath = LauncherBackend.zipFilesBatch(
+                        appCtx, files, customZipName, saveAsBackup, compressionLevel, true,
+                        new LauncherBackend.ProgressCallback()
+                        {
+                            @Override public void onProgress(int percent, String logLine)
+                            {
+                                item.update(percent, logLine);
+                            }
+                        });
+                    if (outPath != null && storageBreakdown != null)
+                    {
+                        LauncherBackend.refreshBackupExportShortcutsInCache(appCtx, storageBreakdown);
+                    }
+                    item.complete(outPath != null ? ("已完成：" + outPath) : (opName + "失败"), null, null);
+                    onBackgroundTaskResult(appCtx, TAB_FILES, new Runnable()
+                    {
+                        @Override public void run()
+                        {
+                            LauncherActivity act = liveActivity();
+                            if (act == null) return;
+                            act.fileBatchBusy = false;
+                            if (outPath != null)
+                            {
+                                act.exitFileMultiSelectState();
+                                if (act.isBrowsingModBackupsDir() || act.isBrowsingModExportsDir())
+                                {
+                                    act.cachedBrowseEntries = null;
+                                }
+                                if (act.activeTab == TAB_FILES && "browse".equals(act.filesSubView) && act.filesWorkspaceBuilt)
+                                {
+                                    act.refreshFilesWorkspaceInPlace();
+                                }
+                                else if (act.activeTab == TAB_FILES)
+                                {
+                                    act.renderActiveTab();
+                                }
+                                LauncherUi.showAppleDialog(act,
+                                    opName + "成功",
+                                    "已保存至：\n" + outPath,
+                                    null, "复制路径", false, new Runnable()
+                                    {
+                                        @Override public void run() { act.copyToClipboard(outPath); act.toast("已复制路径"); }
+                                    }, "好的", null);
+                            }
+                            else
+                            {
+                                act.updateFileBatchBannerUi();
+                            }
+                        }
+                    }, outPath != null ? (opName + "完成：" + outPath) : (opName + "失败，请检查存储空间"));
+                }
+            });
+        if (task != null)
+        {
+            toast("正在后台" + opName + "，进度见右上角");
+        }
+        else
+        {
+            fileBatchBusy = false;
+            if (filesWorkspaceBuilt && activeTab == TAB_FILES && "browse".equals(filesSubView)) updateFileBatchBannerUi();
+            toast("已有打包任务正在进行，请稍候");
+        }
+    }
+
+    private void promptCopyZipWithName(final String origName, final File localFile, final android.net.Uri contentUri, final boolean toBackup)
+    {
+        final String stem = origName.toLowerCase(Locale.US).endsWith(".zip")
+            ? origName.substring(0, origName.length() - 4) : origName;
+        final EditText et = LauncherUi.input(this, pal, "输入目标文件名（无需写 .zip）", stem, false);
+        et.setSelection(et.getText().length());
+        String title = toBackup ? "转存到「备份模组」" : "导出副本到 下载/Port17";
+        String msg = toBackup ? "将直拷副本到应用目录/backups/files/（不重新压缩）：" : "将直拷副本到系统 下载/Port17/（不重新压缩）：";
+        LauncherUi.showAppleDialog(this, title, msg, et, toBackup ? "转存" : "导出", false, new Runnable()
+        {
+            @Override public void run()
+            {
+                final String finalName = LauncherBackend.normalizeZipFileName(et.getText().toString(), stem);
+                LauncherBackend.FileEntry tmp = new LauncherBackend.FileEntry();
+                tmp.file = localFile;
+                tmp.contentUri = contentUri;
+                tmp.name = origName;
+                executeFileBatchCopy(java.util.Collections.singletonList(tmp), toBackup, finalName);
+            }
+        }, "取消", null);
+    }
+
+    private void promptRenameModZip(final String origName, final File localFile, final android.net.Uri contentUri)
+    {
+        final String stem = origName.toLowerCase(Locale.US).endsWith(".zip")
+            ? origName.substring(0, origName.length() - 4) : origName;
+        final EditText et = LauncherUi.input(this, pal, "输入新名称（无需写 .zip）", stem, false);
+        et.setSelection(et.getText().length());
+        LauncherUi.showAppleDialog(this, "重命名压缩包", "原文件名：" + origName, et, "重命名", false, new Runnable()
+        {
+            @Override public void run()
+            {
+                final String raw = et.getText().toString().trim();
+                if (raw.isEmpty()) { toast("名称不能为空"); return; }
+                final Context appCtx = getApplicationContext();
+                statsWorker.execute(new Runnable()
+                {
+                    @Override public void run()
+                    {
+                        final String renamed = LauncherBackend.renameExportedOrLocalZip(appCtx, localFile, contentUri, raw);
+                        if (renamed != null && storageBreakdown != null)
+                        {
+                            LauncherBackend.refreshBackupExportShortcutsInCache(appCtx, storageBreakdown);
+                        }
+                        onBackgroundTaskResult(appCtx, TAB_FILES, new Runnable()
+                        {
+                            @Override public void run()
+                            {
+                                if (renamed != null)
+                                {
+                                    cachedBrowseEntries = null;
+                                    if (activeTab == TAB_FILES && "browse".equals(filesSubView) && filesWorkspaceBuilt) refreshFilesWorkspaceInPlace();
+                                    else renderActiveTab();
+                                }
+                            }
+                        }, renamed != null ? ("已重命名为：" + renamed) : "重命名失败（可能已有同名文件或无权限）");
+                    }
+                });
+            }
+        }, "取消", null);
+    }
+
+    private void promptRenameLocalEntry(final LauncherBackend.FileEntry fe)
+    {
+        if (fe == null || fe.file == null) return;
+        final EditText et = LauncherUi.input(this, pal, "输入新名称", fe.name, false);
+        et.setSelection(et.getText().length());
+        LauncherUi.showAppleDialog(this, "重命名" + (fe.isDir ? "文件夹" : "文件"), "原名称：" + fe.name, et, "重命名", false, new Runnable()
+        {
+            @Override public void run()
+            {
+                String raw = et.getText().toString().trim();
+                if (raw.isEmpty()) { toast("名称不能为空"); return; }
+                File res = LauncherBackend.renameLocalFile(LauncherActivity.this, fe.file, raw);
+                if (res != null)
+                {
+                    toast("已重命名为：" + res.getName());
+                    cachedBrowseEntries = null;
+                    refreshModIndexAsync(false);
+                    if (activeTab == TAB_FILES && "browse".equals(filesSubView) && filesWorkspaceBuilt) refreshFilesWorkspaceInPlace();
+                    else renderActiveTab();
+                }
+                else
+                {
+                    toast("重命名失败（可能已有同名项目或受保护）");
+                }
+            }
+        }, "取消", null);
+    }
+
+    private void confirmFileBatchDelete(final List<LauncherBackend.FileEntry> items)
+    {
+        StringBuilder preview = new StringBuilder();
+        preview.append("确定永久删除选中的 ").append(items.size()).append(" 个项目？此操作无法撤销。\n\n");
+        int showMax = Math.min(8, items.size());
+        for (int i = 0; i < showMax; i++)
+        {
+            preview.append("• ").append(items.get(i).name).append("\n");
+        }
+        if (items.size() > showMax)
+        {
+            preview.append("…等其余 ").append(items.size() - showMax).append(" 项");
+        }
+        LauncherUi.showAppleDialog(this, "批量删除确认", preview.toString(), null, "永久删除", true, new Runnable()
+        {
+            @Override public void run()
+            {
+                fileBatchBusy = true;
+                if (filesWorkspaceBuilt && activeTab == TAB_FILES && "browse".equals(filesSubView)) updateFileBatchBannerUi();
+                else renderActiveTab();
+                final Context appCtx = getApplicationContext();
+                final List<LauncherBackend.FileEntry> snapshot = new ArrayList<LauncherBackend.FileEntry>(items);
+                statsWorker.execute(new Runnable()
+                {
+                    @Override public void run()
+                    {
+                        int deleted = 0;
+                        for (LauncherBackend.FileEntry fe : snapshot)
+                        {
+                            if (fe.contentUri == null && LauncherBackend.isProtectedRootDir(appCtx, fe.file)) continue;
+                            long freed = fe.isDir ? 0L : fe.sizeBytes;
+                            boolean removed = LauncherBackend.deleteExportedOrLocalEntry(appCtx, fe);
+                            if (removed) deleted++;
+                            if (removed && fe.contentUri == null && storageBreakdown != null)
+                            {
+                                LauncherBackend.adjustStorageCacheOnDelete(appCtx, storageBreakdown, fe.file, freed);
+                            }
+                        }
+                        if (storageBreakdown != null)
+                        {
+                            LauncherBackend.refreshBackupExportShortcutsInCache(appCtx, storageBreakdown);
+                        }
+                        final int finalDeleted = deleted;
+                        onBackgroundTaskResult(appCtx, TAB_FILES, new Runnable()
+                        {
+                            @Override public void run()
+                            {
+                                fileBatchBusy = false;
+                                exitFileMultiSelectState();
+                                cachedBrowseEntries = null;
+                                refreshStatsAsync();
+                                refreshModIndexAsync(false);
+                            }
+                        }, "已删除 " + finalDeleted + " 项");
+                    }
+                });
+            }
+        }, "取消", null);
+    }
+
     private void showFileEntryActions(final LauncherBackend.FileEntry fe)
     {
+        if (!fe.isDir && fe.name.toLowerCase(Locale.US).endsWith(".zip")
+            && (isBrowsingModBackupsDir() || isBrowsingModExportsDir() || fe.contentUri != null))
+        {
+            showModZipActionsDialog(fe.name, fe.file, fe.contentUri, fe.sizeBytes, fe.lastModified,
+                isBrowsingModBackupsDir(), fe.displayLocation);
+            return;
+        }
         List<String> choices = new ArrayList<String>();
         choices.add(fe.isDir ? "打开文件夹" : "预览 / 查看详情");
+        choices.add("导出为 ZIP 压缩包…");
+        choices.add("备份到「备份模组」…");
+        choices.add("重命名");
         choices.add("复制完整路径");
         choices.add("删除" + (fe.isDir ? "此文件夹" : "此文件"));
         LauncherUi.showAppleChoiceListDialog(this, fe.name, LauncherBackend.displayCompactPath(this, fe.file),
@@ -15681,8 +17904,11 @@ public final class LauncherActivity extends Activity
                 @Override public void onPick(int index)
                 {
                     if (index == 0) openFileEntry(fe);
-                    else if (index == 1) { copyToClipboard(fe.file.getPath()); toast("已复制路径"); }
-                    else if (index == 2)
+                    else if (index == 1) promptFileBatchZip(java.util.Collections.singletonList(fe), false);
+                    else if (index == 2) promptFileBatchZip(java.util.Collections.singletonList(fe), true);
+                    else if (index == 3) promptRenameLocalEntry(fe);
+                    else if (index == 4) { copyToClipboard(fe.file.getPath()); toast("已复制路径"); }
+                    else if (index == 5)
                     {
                         LauncherUi.showAppleDialog(LauncherActivity.this, "删除" + (fe.isDir ? "文件夹" : "文件"),
                             "确定永久删除？\n" + LauncherBackend.displayCompactPath(LauncherActivity.this, fe.file),
@@ -15697,8 +17923,10 @@ public final class LauncherActivity extends Activity
                                         LauncherBackend.adjustStorageCacheOnDelete(LauncherActivity.this, storageBreakdown, fe.file, freed);
                                     }
                                     toast("已删除 " + fe.name);
+                                    cachedBrowseEntries = null;
                                     refreshStatsAsync();
-                                    renderActiveTab();
+                                    if (activeTab == TAB_FILES && "browse".equals(filesSubView) && filesWorkspaceBuilt) refreshFilesWorkspaceInPlace();
+                                    else renderActiveTab();
                                 }
                             }, "取消", null);
                     }
@@ -16075,28 +18303,348 @@ public final class LauncherActivity extends Activity
             });
     }
 
-    // ---- Unified Backup Center View (Saves / Modpacks / Texture Originals / Versions / AI XMLs) ----
+    private void showModZipActionsDialog(
+        final String name,
+        final File localFile,
+        final android.net.Uri contentUri,
+        final long sizeBytes,
+        final long lastModified,
+        final boolean isBackupDir,
+        final String locationLabel)
+    {
+        SimpleDateFormat sdf = new SimpleDateFormat("MM/dd HH:mm", Locale.US);
+        String loc = (locationLabel != null && !locationLabel.isEmpty())
+            ? locationLabel
+            : (isBackupDir ? "应用目录/backups/files" : "下载/Port17");
+        String subtitle = LauncherBackend.formatBytes(sizeBytes)
+            + (lastModified > 0L ? (" · " + sdf.format(new Date(lastModified))) : "")
+            + " · " + loc;
+
+        final List<String> choices = new ArrayList<String>();
+        final List<Integer> codes = new ArrayList<Integer>();
+        choices.add("查看压缩包内模组"); codes.add(1);
+        choices.add("还原 / 导入到 Mods 目录"); codes.add(2);
+        if (isBackupDir)
+        {
+            choices.add("导出副本到 下载/Port17"); codes.add(3);
+        }
+        else
+        {
+            choices.add("转存副本到「备份模组」"); codes.add(4);
+            if (contentUri != null)
+            {
+                choices.add("系统分享 / 发送给其他应用"); codes.add(5);
+            }
+        }
+        choices.add("重命名"); codes.add(8);
+        choices.add("复制路径"); codes.add(6);
+        choices.add("永久删除"); codes.add(7);
+
+        LauncherUi.showAppleChoiceListDialog(this, name, subtitle, choices, -1, new LauncherUi.ChoiceListener()
+        {
+            @Override public void onPick(int index)
+            {
+                if (index < 0 || index >= codes.size()) return;
+                int code = codes.get(index);
+                if (code == 1)
+                {
+                    toast("正在读取压缩包清单…");
+                    final Context appCtx = getApplicationContext();
+                    final java.util.Map<String, String> nameSnap = new java.util.HashMap<String, String>(modFolderNameMap);
+                    statsWorker.execute(new Runnable()
+                    {
+                        @Override public void run()
+                        {
+                            final String summary = LauncherBackend.inspectModZipSummary(appCtx, localFile, contentUri, nameSnap);
+                            uiHandler.post(new Runnable()
+                            {
+                                @Override public void run()
+                                {
+                                    if (isFinishing() || isDestroyed()) return;
+                                    LauncherUi.showAppleScrollDialog(LauncherActivity.this, name, summary,
+                                        "导入到 Mods", new Runnable()
+                                        {
+                                            @Override public void run() { confirmRestoreModZip(name, localFile, contentUri); }
+                                        }, "关闭");
+                                }
+                            });
+                        }
+                    });
+                }
+                else if (code == 2)
+                {
+                    confirmRestoreModZip(name, localFile, contentUri);
+                }
+                else if (code == 3)
+                {
+                    promptCopyZipWithName(name, localFile, contentUri, false);
+                }
+                else if (code == 4)
+                {
+                    promptCopyZipWithName(name, localFile, contentUri, true);
+                }
+                else if (code == 8)
+                {
+                    promptRenameModZip(name, localFile, contentUri);
+                }
+                else if (code == 5 && contentUri != null)
+                {
+                    try
+                    {
+                        Intent share = new Intent(Intent.ACTION_SEND);
+                        share.setType("application/zip");
+                        share.putExtra(Intent.EXTRA_STREAM, contentUri);
+                        share.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                        startActivity(Intent.createChooser(share, "分享 " + name));
+                    }
+                    catch (Throwable e)
+                    {
+                        toast("无法调用系统分享：" + e.getMessage());
+                    }
+                }
+                else if (code == 6)
+                {
+                    String copyPath = localFile != null ? localFile.getPath() : ("Download/Port17/" + name);
+                    copyToClipboard(copyPath);
+                    toast("已复制路径");
+                }
+                else if (code == 7)
+                {
+                    LauncherUi.showAppleDialog(LauncherActivity.this, "永久删除压缩包",
+                        "确定永久删除？此操作无法撤销。\n" + name + "\n位置：" + loc,
+                        null, "删除", true, new Runnable()
+                        {
+                            @Override public void run()
+                            {
+                                final Context appCtx = getApplicationContext();
+                                LauncherBackend.FileEntry tmp = new LauncherBackend.FileEntry();
+                                tmp.file = localFile;
+                                tmp.contentUri = contentUri;
+                                boolean ok = LauncherBackend.deleteExportedOrLocalEntry(appCtx, tmp);
+                                if (ok)
+                                {
+                                    if (contentUri == null && storageBreakdown != null && localFile != null)
+                                    {
+                                        LauncherBackend.adjustStorageCacheOnDelete(appCtx, storageBreakdown, localFile, sizeBytes);
+                                    }
+                                    if (storageBreakdown != null)
+                                    {
+                                        LauncherBackend.refreshBackupExportShortcutsInCache(appCtx, storageBreakdown);
+                                    }
+                                    toast("已删除 " + name);
+                                    cachedBrowseEntries = null;
+                                    if (activeTab == TAB_FILES && "browse".equals(filesSubView) && filesWorkspaceBuilt) refreshFilesWorkspaceInPlace();
+                                    else renderActiveTab();
+                                }
+                                else
+                                {
+                                    toast("删除失败，文件可能已被移走或无权限");
+                                }
+                            }
+                        }, "取消", null);
+                }
+            }
+        });
+    }
+
+    private void confirmRestoreModZip(final String name, final File localFile, final android.net.Uri contentUri)
+    {
+        LauncherUi.showAppleDialog(this, "还原 / 导入模组 ZIP",
+            "将把「" + name + "」中的全部模组解压到 game/Mods 目录（同名文件会覆盖，不会删除其他模组）。\n确定继续？",
+            null, "开始导入", false, new Runnable()
+            {
+                @Override public void run()
+                {
+                    final Context appCtx = getApplicationContext();
+                    LauncherTaskManager.TaskItem it = LauncherTaskManager.startTask(
+                        "restore_mod_zip",
+                        "导入模组 ZIP",
+                        "正在准备解压 " + name + "…",
+                        true, false, true, TAB_MODS,
+                        new LauncherTaskManager.TaskBody()
+                        {
+                            @Override public void run(final LauncherTaskManager.TaskItem item)
+                            {
+                                LauncherBackend.ModImportResult res = LauncherBackend.restoreModZip(
+                                    appCtx, localFile, contentUri, item.cancelFlag, new LauncherBackend.ProgressCallback()
+                                    {
+                                        @Override public void onProgress(int percent, String logLine)
+                                        {
+                                            item.update(percent, logLine);
+                                        }
+                                    });
+                                String msg = res.importedMods > 0
+                                    ? ("已导入 " + res.importedMods + " 个模组（" + res.extractedFiles + " 个文件）")
+                                    : "未在压缩包中找到 About/About.xml";
+                                item.complete(msg, null, null);
+                                onBackgroundTaskResult(appCtx, TAB_MODS, new Runnable()
+                                {
+                                    @Override public void run()
+                                    {
+                                        LauncherActivity act = liveActivity();
+                                        if (act != null)
+                                        {
+                                            act.refreshStatsAsync();
+                                            act.refreshModIndexAsync(false);
+                                        }
+                                    }
+                                }, msg);
+                            }
+                        });
+                    if (it != null) toast("正在后台导入模组，进度见右上角");
+                }
+            }, "取消", null);
+    }
+
+    // ---- Unified Backup Center View (Mod Backups / Mod ZIP Exports / Saves / Modpacks / Texture Originals / Versions / AI XMLs) ----
 
     private void populateBackupInspectorView(LinearLayout rightCol, SimpleDateFormat sdf)
     {
         final LauncherBackend.BackupOverview ov = LauncherBackend.collectBackupOverview(this, modInspectCache);
+        final List<File> modBackups = LauncherBackend.listFileBackupZips(this);
+        final List<LauncherBackend.ExportedZipInfo> modExports = LauncherBackend.listExportedModZips(this);
+        long modBakBytes = 0L;
+        for (File bf : modBackups) modBakBytes += Math.max(0L, bf.length());
+        long modExpBytes = 0L;
+        for (LauncherBackend.ExportedZipInfo ez : modExports) modExpBytes += Math.max(0L, ez.sizeBytes);
+        final boolean compactAct = isPhonePortrait() || isCompactWidth();
 
         LinearLayout headPad = new LinearLayout(this);
         headPad.setOrientation(LinearLayout.VERTICAL);
-        headPad.setPadding(LauncherUi.dp(this, 16), LauncherUi.dp(this, 12), LauncherUi.dp(this, 16), LauncherUi.dp(this, 10));
-        LinearLayout top = LauncherUi.row(this);
-        top.addView(LauncherUi.text(this, "备份总览中心", 16.5f, pal.label, true),
-            new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        top.addView(LauncherUi.goldTag(this, pal,
-            "存档 " + (ov.saveBackups.size() + ov.activeSaves.size()) + " · 方案 " + ov.modpacks.size() + " · 原图 " + ov.texBackupCount));
-        headPad.addView(top);
-        TextView hint = LauncherUi.text(this, "集中查看所有存档副本、模组包排序备份、贴图瘦身原图、历史版本归档与 AI 译文文件。", 11.5f, pal.tertiary, false);
+        headPad.setPadding(LauncherUi.dp(this, 16), LauncherUi.dp(this, 12), LauncherUi.dp(this, 16), LauncherUi.dp(this, 12));
+        headPad.addView(LauncherUi.text(this, "备份总览中心", 16.5f, pal.label, true));
+        TextView hint = LauncherUi.text(this, "集中管理备份模组 ZIP、已导出的模组 ZIP、存档副本、模组包排序备份、贴图原图与历史版本。", 11.5f, pal.tertiary, false);
         hint.setPadding(0, LauncherUi.dp(this, 4), 0, 0);
         headPad.addView(hint);
+        headPad.addView(LauncherUi.vGap(this, 10));
+
+        LinearLayout metricsRow = LauncherUi.row(this);
+        metricsRow.addView(backupMetricCard("备份模组", String.valueOf(modBackups.size()), LauncherBackend.formatBytes(modBakBytes), true, new View.OnClickListener()
+        {
+            @Override public void onClick(View v) { jumpToFolderInBrowser(LauncherBackend.fileBackupsDir(LauncherActivity.this)); }
+        }), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        metricsRow.addView(LauncherUi.hGap(this, 8));
+        metricsRow.addView(backupMetricCard("导出ZIP", String.valueOf(modExports.size()), LauncherBackend.formatBytes(modExpBytes), true, new View.OnClickListener()
+        {
+            @Override public void onClick(View v) { jumpToFolderInBrowser(LauncherBackend.modExportsDir(LauncherActivity.this)); }
+        }), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        metricsRow.addView(LauncherUi.hGap(this, 8));
+        metricsRow.addView(backupMetricCard("存档", String.valueOf(ov.saveBackups.size() + ov.activeSaves.size()), ov.saveBackups.size() + " 份副本", false, new View.OnClickListener()
+        {
+            @Override public void onClick(View v) { jumpToFolderInBrowser(LauncherBackend.savesDir(LauncherActivity.this)); }
+        }), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        metricsRow.addView(LauncherUi.hGap(this, 8));
+        metricsRow.addView(backupMetricCard("排序方案", String.valueOf(ov.modpacks.size()), "点按定位", false, new View.OnClickListener()
+        {
+            @Override public void onClick(View v) { jumpToFolderInBrowser(LauncherBackend.modpacksDir(LauncherActivity.this)); }
+        }), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        headPad.addView(metricsRow);
         rightCol.addView(headPad);
         rightCol.addView(LauncherUi.fullDivider(this, pal));
 
+        // 0A. Mod Backup ZIPs (backups/files)
+        addBackupSectionHeader(rightCol, "备份模组（" + modBackups.size() + " 份 · " + LauncherBackend.formatBytes(modBakBytes) + "）",
+            LauncherUi.tintedButton(this, pal, "定位目录", new View.OnClickListener()
+            {
+                @Override public void onClick(View v) { jumpToFolderInBrowser(LauncherBackend.fileBackupsDir(LauncherActivity.this)); }
+            }));
+        if (modBackups.isEmpty())
+        {
+            rightCol.addView(LauncherUi.settingRow(this, pal, "暂无备份模组 ZIP", "可在「目录 → 文件」多选模组后点击「备份」生成 ZIP", null));
+        }
+        else
+        {
+            int maxB = Math.min(16, modBackups.size());
+            for (int i = 0; i < maxB; i++)
+            {
+                final File bf = modBackups.get(i);
+                final long bLen = bf.length();
+                final long bMod = bf.lastModified();
+                rightCol.addView(LauncherUi.insetDivider(this, pal));
+                LinearLayout acts = LauncherUi.row(this);
+                if (!compactAct)
+                {
+                    acts.addView(LauncherUi.tintedButton(this, pal, "还原", new View.OnClickListener()
+                    {
+                        @Override public void onClick(View v) { confirmRestoreModZip(bf.getName(), bf, null); }
+                    }));
+                    acts.addView(LauncherUi.hGap(this, 6));
+                    acts.addView(LauncherUi.neutralButton(this, pal, "管理", new View.OnClickListener()
+                    {
+                        @Override public void onClick(View v)
+                        {
+                            showModZipActionsDialog(bf.getName(), bf, null, bLen, bMod, true, "应用目录/backups/files");
+                        }
+                    }));
+                }
+                else
+                {
+                    acts.addView(LauncherUi.tintedButton(this, pal, "管理", new View.OnClickListener()
+                    {
+                        @Override public void onClick(View v)
+                        {
+                            showModZipActionsDialog(bf.getName(), bf, null, bLen, bMod, true, "应用目录/backups/files");
+                        }
+                    }));
+                }
+                rightCol.addView(LauncherUi.settingRow(this, pal, bf.getName(),
+                    LauncherBackend.formatBytes(bLen) + " · " + sdf.format(new Date(bMod)), acts));
+            }
+        }
+
+        // 0B. Exported Mod ZIPs (Download/Port17 via MediaStore + <ext>/exports)
+        rightCol.addView(LauncherUi.fullDivider(this, pal));
+        addBackupSectionHeader(rightCol, "模组 ZIP 导出（" + modExports.size() + " 份 · " + LauncherBackend.formatBytes(modExpBytes) + "）",
+            LauncherUi.tintedButton(this, pal, "定位目录", new View.OnClickListener()
+            {
+                @Override public void onClick(View v) { jumpToFolderInBrowser(LauncherBackend.modExportsDir(LauncherActivity.this)); }
+            }));
+        if (modExports.isEmpty())
+        {
+            rightCol.addView(LauncherUi.settingRow(this, pal, "暂无已导出的模组 ZIP", "可在「目录 → 文件」多选模组后点击「导出ZIP」保存到 下载/Port17", null));
+        }
+        else
+        {
+            int maxE = Math.min(16, modExports.size());
+            for (int i = 0; i < maxE; i++)
+            {
+                final LauncherBackend.ExportedZipInfo ez = modExports.get(i);
+                rightCol.addView(LauncherUi.insetDivider(this, pal));
+                LinearLayout acts = LauncherUi.row(this);
+                if (!compactAct)
+                {
+                    acts.addView(LauncherUi.tintedButton(this, pal, "导入Mods", new View.OnClickListener()
+                    {
+                        @Override public void onClick(View v) { confirmRestoreModZip(ez.name, ez.localFile, ez.contentUri); }
+                    }));
+                    acts.addView(LauncherUi.hGap(this, 6));
+                    acts.addView(LauncherUi.neutralButton(this, pal, "管理", new View.OnClickListener()
+                    {
+                        @Override public void onClick(View v)
+                        {
+                            showModZipActionsDialog(ez.name, ez.localFile, ez.contentUri, ez.sizeBytes, ez.lastModified, false, ez.locationLabel);
+                        }
+                    }));
+                }
+                else
+                {
+                    acts.addView(LauncherUi.tintedButton(this, pal, "管理", new View.OnClickListener()
+                    {
+                        @Override public void onClick(View v)
+                        {
+                            showModZipActionsDialog(ez.name, ez.localFile, ez.contentUri, ez.sizeBytes, ez.lastModified, false, ez.locationLabel);
+                        }
+                    }));
+                }
+                String meta = LauncherBackend.formatBytes(ez.sizeBytes)
+                    + (ez.lastModified > 0L ? (" · " + sdf.format(new Date(ez.lastModified))) : "")
+                    + " · " + ez.locationLabel;
+                rightCol.addView(LauncherUi.settingRow(this, pal, ez.name, meta, acts));
+            }
+        }
+
         // 1. Save Backups & Active Saves
+        rightCol.addView(LauncherUi.fullDivider(this, pal));
         addBackupSectionHeader(rightCol, "存档与副本（" + ov.saveBackups.size() + " 份备份 · " + ov.activeSaves.size() + " 份存档）",
             LauncherUi.tintedButton(this, pal, "定位目录", new View.OnClickListener()
             {
@@ -16252,6 +18800,29 @@ public final class LauncherActivity extends Activity
             })));
     }
 
+    private View backupMetricCard(String label, String value, String sub, boolean accent, View.OnClickListener onClick)
+    {
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+        box.setGravity(Gravity.CENTER_HORIZONTAL);
+        box.setPadding(LauncherUi.dp(this, 6), LauncherUi.dp(this, 9), LauncherUi.dp(this, 6), LauncherUi.dp(this, 9));
+        box.setBackground(LauncherUi.tapBg(this, accent ? pal.accentTint : pal.inputBg, pal.rowPressed, pal.separator, 10f));
+        box.setClickable(true);
+        box.setFocusable(true);
+        box.setOnClickListener(onClick);
+        box.addView(LauncherUi.text(this, value, 16f, accent ? pal.accent : pal.label, true));
+        TextView lbl = LauncherUi.text(this, label, 11f, pal.secondary, true);
+        lbl.setSingleLine(true);
+        lbl.setPadding(0, LauncherUi.dp(this, 2), 0, 0);
+        box.addView(lbl);
+        TextView subTv = LauncherUi.text(this, sub, 9.5f, pal.tertiary, false);
+        subTv.setSingleLine(true);
+        subTv.setEllipsize(TextUtils.TruncateAt.END);
+        subTv.setPadding(0, LauncherUi.dp(this, 1), 0, 0);
+        box.addView(subTv);
+        return box;
+    }
+
     private void addBackupSectionHeader(LinearLayout parent, String title, View rightAction)
     {
         LinearLayout r = LauncherUi.row(this);
@@ -16328,15 +18899,24 @@ public final class LauncherActivity extends Activity
         dir.mkdirs();
         currentBrowseDir = dir;
         filesSubView = "browse";
+        compactFilesPane = "browse";
         fileFilterQuery = "";
         showAllBrowseEntries = false;
+        exitFileMultiSelectState();
+        if (etFileFilter != null) etFileFilter.setText("");
         renderActiveTab();
     }
 
     private void applyModInspectCache(List<LauncherBackend.ModInspectItem> list)
     {
+        applyModInspectCache(list, null);
+    }
+
+    private void applyModInspectCache(List<LauncherBackend.ModInspectItem> list, String knownLiveFp)
+    {
         modInspectCache = list;
-        lastModDirsFingerprint = LauncherBackend.computeModDirsFingerprint(this);
+        lastModDirsFingerprint = (knownLiveFp != null && !knownLiveFp.isEmpty())
+            ? knownLiveFp : LauncherBackend.computeModDirsFingerprint(this);
         modFolderNameMap.clear();
         if (list != null)
         {
@@ -16401,6 +18981,7 @@ public final class LauncherActivity extends Activity
                             {
                                 act.applyModInspectCache(fresh);
                                 if (act.activeTab == TAB_MODS && !act.showModToolsDrawer && act.modsWorkspaceBuilt) act.refreshModWorkspaceInPlace();
+                                else if (act.activeTab == TAB_FILES && "browse".equals(act.filesSubView) && act.filesWorkspaceBuilt) act.refreshFilesWorkspaceInPlace();
                                 else if (act.activeTab == TAB_FILES || act.activeTab == TAB_MODS) act.renderActiveTab();
                             }
                         }
@@ -16489,6 +19070,7 @@ public final class LauncherActivity extends Activity
                             {
                                 act.storageBreakdown = fresh;
                                 if (act.activeTab == TAB_MODS && !act.showModToolsDrawer && act.modsWorkspaceBuilt) act.refreshModWorkspaceInPlace();
+                                else if (act.activeTab == TAB_FILES && "browse".equals(act.filesSubView) && act.filesWorkspaceBuilt) act.refreshFilesWorkspaceInPlace();
                                 else if (act.activeTab == TAB_FILES || act.activeTab == TAB_MODS) act.renderActiveTab();
                             }
                         }

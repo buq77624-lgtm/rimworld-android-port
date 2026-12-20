@@ -187,7 +187,7 @@ namespace PortMobile
 				NumberStyles.Integer, CultureInfo.InvariantCulture, out long kb) ? kb : 0;
 		}
 
-		private static void ReadResidentAndSwap(out long resident, out long swap)
+		private static bool ReadResidentAndSwap(out long resident, out long swap)
 		{
 			const string rssKey = "VmRSS:", swapKey = "VmSwap:";
 			resident = swap = 0;
@@ -212,6 +212,7 @@ namespace PortMobile
 			catch (Exception)
 			{
 			}
+			return foundSwap;
 		}
 
 		private static long Lap(Stopwatch watch, ref long mark)
@@ -329,13 +330,13 @@ namespace PortMobile
 					return;
 				}
 				sinceEmergencyTrim.Restart();
-				ReadResidentAndSwap(out long residentBefore, out long swapped);
+				bool swapValid = ReadResidentAndSwap(out long residentBefore, out long swapped);
 				int xmlNodes = DropXmlLeftovers();
 				int pooled = EmptyArrayPools();
 				long packBytes = LetGoOfPackPages();
 				mallopt(M_PURGE_ALL, 0);
 				long textures = ColdTextures.EmergencyEvict(evictSeconds);
-				if (allowGen1 && swapped < swapLimitKb)
+				if (allowGen1 && swapValid && swapped < swapLimitKb)
 				{
 					GC.Collect(1, GCCollectionMode.Forced, false, false);
 				}
@@ -344,7 +345,7 @@ namespace PortMobile
 					+ pooled + " pooled arrays"
 					+ (xmlNodes > 0 ? ", " + xmlNodes + " XML nodes" : "")
 					+ "; resident " + (residentBefore >> 10) + " -> " + (residentAfter >> 10) + " MiB"
-					+ ", swap " + (swapped >> 10) + " MiB"
+					+ ", swap " + (swapValid ? (swapped >> 10) + " MiB" : "unknown")
 					+ ", packs " + (packBytes >> 20) + " MiB"
 					+ ", textures " + textures + " MiB");
 			}
@@ -359,10 +360,10 @@ namespace PortMobile
 			try
 			{
 				Stopwatch watch = Stopwatch.StartNew();
-				ReadResidentAndSwap(out long residentBefore, out long swapped);
+				bool swapValid = ReadResidentAndSwap(out long residentBefore, out long swapped);
 				bool timing = Settings.Get("trimTiming", false);
 				long mark = timing ? watch.ElapsedTicks : 0;
-				long gc1 = 0, finalizers = 0, gc2 = 0;
+				long gc1 = 0, finalizers = 0, gc2 = 0, gen1 = 0;
 				int xmlNodes = DropXmlLeftovers();
 				int pooled = EmptyArrayPools();
 				long packBytes = LetGoOfPackPages();
@@ -372,11 +373,14 @@ namespace PortMobile
 				mallopt(M_PURGE_ALL, 0);
 				long purge = timing ? Lap(watch, ref mark) : 0;
 				GCMemoryInfo before = GC.GetGCMemoryInfo();
-				bool allowFullGc = swapped < swapLimitKb
-					|| (after == "the start" && swapped < 1536L * 1024L && AvailableRamKb() >= 2048L * 1024L);
+				long availKb = AvailableRamKb();
+				bool allowFullGc = swapValid && (swapped < swapLimitKb
+					|| (after == "the start" && swapped < 1536L * 1024L && availKb >= 2048L * 1024L));
+				string gcMode;
 				string collection;
 				if (allowFullGc)
 				{
+					gcMode = "full";
 					// Twice with the finalizers in between: what a finalizer still held goes with the second one, which is the one that moves the large objects.
 					if (timing) mark = watch.ElapsedTicks;
 					GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, true, false);
@@ -395,10 +399,14 @@ namespace PortMobile
 				}
 				else
 				{
+					gcMode = "gen1";
+					if (timing) mark = watch.ElapsedTicks;
 					GC.Collect(1, GCCollectionMode.Forced, true, false);
+					if (timing) gen1 = Lap(watch, ref mark);
 					mallopt(M_PURGE_ALL, 0);
 					GCMemoryInfo afterGen1 = GC.GetGCMemoryInfo();
-					collection = "gen1 only (swap " + (swapped >> 10) + " MiB): heap "
+					string reason = swapValid ? ("swap " + (swapped >> 10) + " MiB") : "swap unknown";
+					collection = "gen1 only (" + reason + "): heap "
 						+ (before.HeapSizeBytes >> 20) + " -> " + (afterGen1.HeapSizeBytes >> 20)
 						+ " MiB in " + watch.Elapsed.TotalMilliseconds.ToString("0", CultureInfo.InvariantCulture) + " ms";
 				}
@@ -406,8 +414,8 @@ namespace PortMobile
 				{
 					double ms = 1000.0 / Stopwatch.Frequency;
 					Console.WriteLine(string.Format(CultureInfo.InvariantCulture,
-						"[mobile] trim after {0} (ms): GC1 {1:F1}, finalizers {2:F1}, GC2 {3:F1}, purge {4:F1}, textures {5:F1}, packs {6:F1}; GC skipped: {7}",
-						after, gc1 * ms, finalizers * ms, gc2 * ms, purge * ms, evict * ms, packs * ms, !allowFullGc));
+						"[mobile] trim after {0} (ms): mode={1}, swapValid={2}, GC1 {3:F1}, finalizers {4:F1}, GC2 {5:F1}, gen1 {6:F1}, purge {7:F1}, textures {8:F1}, packs {9:F1}",
+						after, gcMode, swapValid, gc1 * ms, finalizers * ms, gc2 * ms, gen1 * ms, purge * ms, evict * ms, packs * ms));
 				}
 				long residentAfter = StatusKb("VmRSS:");
 				Console.WriteLine("[mobile] after " + after + ": " + collection + ", " + pooled + " pooled arrays let go" + (xmlNodes > 0 ? ", the defs' XML released (" + xmlNodes + " nodes were held)" : "") + "; " + (packBytes >> 20) + " MiB of asset pack mappings let go"
