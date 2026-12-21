@@ -3089,7 +3089,7 @@ public final class LauncherActivity extends Activity
         }
         catch (Throwable ignored)
         {
-            return "0.7.8.27";
+            return "0.7.8.29";
         }
     }
 

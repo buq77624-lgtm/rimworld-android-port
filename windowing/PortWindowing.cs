@@ -474,11 +474,13 @@ namespace PortWindowing
 		public bool IsVisible => visible;
 		public bool IsOccluded => !ShouldPresent;
 		public bool IsInResizeSession => false;
+		public bool IsInFullscreenTransition => false;
 		public Modifiers Modifiers => modifiers;
 		public LogicalInsets SafeAreaInsets => default;
 		public IMonitor CurrentMonitor => monitor;
 		public SurfaceHandle Surface { get { lock (surfaceLock) return surface; } }
 		public bool ShouldPresent { get { lock (surfaceLock) return !disposed && surface != null && !surfaceSize.IsZero; } }
+		public bool HasPresented => Interlocked.Read(ref frameCounter) > 0;
 		public IKeyboardState Keyboard => this;
 		public PointerButtons PressedButtons => pressedButtons;
 		public bool CursorVisible { get => cursorVisible; set => cursorVisible = value; }

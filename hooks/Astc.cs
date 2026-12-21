@@ -753,11 +753,11 @@ namespace PortHooks
 						return;
 					}
 				}
-				Adopt(colorCore, color);
+				Adopt(colorCore, color, colorKey);
 				color = null;
 				if (maskCore != null)
 				{
-					Adopt(maskCore, mask);
+					Adopt(maskCore, mask, maskKey);
 					mask = null;
 				}
 				Interlocked.Add(ref atlasFromCache, maskCore != null ? 2 : 1);
@@ -783,9 +783,9 @@ namespace PortHooks
 		}
 
 		/// <summary>As the engine takes a BC7 page (GlobalTextureAtlasManager.TryEncodeOnGpu, ReleaseCpuLevels): "Bc7" tells it the image is block compressed, of the same size.</summary>
-		private static void Adopt(Waylith.Rendering.Texture2D page, GpuTextureAllocation image)
+		private static void Adopt(Waylith.Rendering.Texture2D page, GpuTextureAllocation image, string key = null)
 		{
-			page.AdoptEncodedImage(image, LoadedTextureFormat.Bc7, image.MipCount);
+			EngineTypes.AdoptEncodedImage(page, image, LoadedTextureFormat.Bc7, image.MipCount, key);
 			EngineTypes.ReleaseCpuData(page);
 		}
 

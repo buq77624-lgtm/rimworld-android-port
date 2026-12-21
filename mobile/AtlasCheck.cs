@@ -331,7 +331,7 @@ namespace PortMobile
 				GpuTextureAllocation image = GpuTextureService.CreateTexture2D(page.name, width, height, mipCount, gpu.Format, uploads, GpuMemoryCategory.Atlas);
 				if (image != null)
 				{
-					page.CoreTexture.AdoptEncodedImage(image, LoadedTextureFormat.Bc7, mipCount);
+					PortHooks.EngineTypes.AdoptEncodedImage(page.CoreTexture, image, LoadedTextureFormat.Bc7, mipCount, null);
 					Console.WriteLine("[mobile] atlas check: test: level 1 of " + page.name + " emptied" + (cutLevel0 ? ", level 0 cut off below its middle" : ""));
 				}
 				return;
@@ -396,7 +396,7 @@ namespace PortMobile
 				Console.WriteLine("[mobile] atlas check: " + page.name + " differed from its cache file (" + differ + "); could not be put up again");
 				return 0;
 			}
-			core.AdoptEncodedImage(image, LoadedTextureFormat.Bc7, mipCount);
+			PortHooks.EngineTypes.AdoptEncodedImage(core, image, LoadedTextureFormat.Bc7, mipCount, key);
 			byte[][] now = GpuTextureService.ReadbackTexture2DLevels(image, width, height, mipCount, 1, readback);
 			if (now != null)
 			{
@@ -551,7 +551,7 @@ namespace PortMobile
 			{
 				return false;
 			}
-			core.AdoptEncodedImage(image, LoadedTextureFormat.Bc7, mipCount);
+			PortHooks.EngineTypes.AdoptEncodedImage(core, image, LoadedTextureFormat.Bc7, mipCount, key);
 			// Read back again: what the GPU has now (one more readback, only for a page that was made again).
 			byte[][] now = GpuTextureService.ReadbackTexture2DLevels(image, width, height, mipCount, 1);
 			var result = new System.Text.StringBuilder();
