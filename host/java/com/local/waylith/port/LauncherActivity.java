@@ -94,6 +94,7 @@ public final class LauncherActivity extends Activity
     private static final int REQ_IMPORT_SAVES     = 4106;
     private static final int REQ_EXPORT_RML       = 4107;
     private static final int REQ_LAUNCHER_FOLDER = 4108;
+    private static final int REQ_PICK_WALLPAPER  = 4109;
 
     // 目录管理 → 启动器: the other copies of the launcher found by the last scan, and the folders to scan.
     private static List<LauncherScan.Copy> lastLauncherScan = new ArrayList<LauncherScan.Copy>();
@@ -815,7 +816,9 @@ public final class LauncherActivity extends Activity
         SharedPreferences sp = getSharedPreferences(PREFS, MODE_PRIVATE);
         String phrase = sp.getString("splash_text", DEFAULT_SPLASH_TEXT);
         String style = sp.getString("splash_style", LaunchSplashOverlay.STYLE_DEFAULT);
-        int barCol = LaunchSplashOverlay.STYLE_DEFAULT.equals(style) ? 0xFF131210 : 0xFF12132A;
+        int barCol = LaunchSplashOverlay.STYLE_DEFAULT.equals(style) ? 0xFF131210
+            : (LaunchSplashOverlay.STYLE_SCHALE_SHITTIM.equals(style) ? 0xFF0A1224
+            : (LaunchSplashOverlay.STYLE_ORBITAL_DROP.equals(style) ? 0xFF090C11 : 0xFF12132A));
         if (Build.VERSION.SDK_INT >= 21)
         {
             getWindow().setStatusBarColor(barCol);
@@ -953,42 +956,212 @@ public final class LauncherActivity extends Activity
         if ("arona_sky".equals(preset)) return "阿罗娜 · 晴空蚀刻";
         if ("plana_night".equals(preset)) return "普拉娜 · 深夜绯环";
         if ("schale_duo".equals(preset)) return "夏莱 · 双人蚀刻";
+        if ("custom".equals(preset)) return "自定义壁纸";
         if ("vector".equals(preset)) return "纯净矢量背景（无背景图）";
         return dark ? "自动跟随（普拉娜夜幕）" : "自动跟随（阿罗娜晴空）";
+    }
+
+    private void syncBackdropFromPrefs()
+    {
+        if (backdrop == null || pal == null) return;
+        SharedPreferences sp = getSharedPreferences(PREFS, MODE_PRIVATE);
+        String preset = sp.getString("ba_bg_style", "auto");
+        long stamp = sp.getLong("custom_wallpaper_ver", 0L);
+        int opacity = sp.getInt("custom_bg_opacity", 100);
+        int dim = sp.getInt("custom_bg_dim", 16);
+        String customPath = LauncherBackend.hasCustomWallpaper(this)
+            ? LauncherBackend.customWallpaperFile(this).getAbsolutePath() : "";
+        backdrop.setTheme(pal.dark, pal.uiStyle, preset, customPath, stamp, opacity, dim);
     }
 
     private void applyBgPreset(String preset)
     {
         String clean = ("arona_sky".equals(preset) || "plana_night".equals(preset)
-            || "schale_duo".equals(preset) || "vector".equals(preset)) ? preset : "auto";
-        getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString("ba_bg_style", clean).apply();
-        if (backdrop != null)
+            || "schale_duo".equals(preset) || "vector".equals(preset) || "custom".equals(preset)) ? preset : "auto";
+        if ("custom".equals(clean) && !LauncherBackend.hasCustomWallpaper(this))
         {
-            backdrop.setTheme(pal.dark, pal.uiStyle, clean);
+            pickCustomWallpaper();
+            return;
         }
+        getSharedPreferences(PREFS, MODE_PRIVATE).edit().putString("ba_bg_style", clean).apply();
+        syncBackdropFromPrefs();
         renderActiveTab();
         toast("已切换背景：" + bgPresetLabel(clean, pal.dark));
     }
 
+    private void pickCustomWallpaper()
+    {
+        try
+        {
+            Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+            i.addCategory(Intent.CATEGORY_OPENABLE);
+            i.setType("image/*");
+            startActivityForResult(i, REQ_PICK_WALLPAPER);
+        }
+        catch (Throwable e)
+        {
+            toast("无法打开图片选择器");
+        }
+    }
+
+    private void importCustomWallpaperFromUri(final Uri uri)
+    {
+        final Context appCtx = getApplicationContext();
+        toast("正在导入自定义壁纸…");
+        new Thread(new Runnable()
+        {
+            @Override public void run()
+            {
+                final String err = LauncherBackend.saveCustomWallpaper(appCtx, uri);
+                runOnUiThread(new Runnable()
+                {
+                    @Override public void run()
+                    {
+                        if (isFinishing() || isDestroyed()) return;
+                        if (err != null)
+                        {
+                            toast(err);
+                            return;
+                        }
+                        SharedPreferences sp = getSharedPreferences(PREFS, MODE_PRIVATE);
+                        sp.edit()
+                            .putString("ba_bg_style", "custom")
+                            .putLong("custom_wallpaper_ver", System.currentTimeMillis())
+                            .apply();
+                        syncBackdropFromPrefs();
+                        renderActiveTab();
+                        toast("自定义壁纸已导入并启用");
+                    }
+                });
+            }
+        }, "ImportWallpaper").start();
+    }
+
+    private void showCustomWallpaperTuningDialog()
+    {
+        final SharedPreferences sp = getSharedPreferences(PREFS, MODE_PRIVATE);
+        final int origOpacity = sp.getInt("custom_bg_opacity", 100);
+        final int origDim = sp.getInt("custom_bg_dim", 16);
+        final int[] curOpacity = { origOpacity };
+        final int[] curDim = { origDim };
+
+        LinearLayout box = new LinearLayout(this);
+        box.setOrientation(LinearLayout.VERTICAL);
+
+        final TextView opLabel = LauncherUi.text(this, "壁纸不透明度：" + origOpacity + "%", 13.5f, pal.label, true);
+        box.addView(opLabel);
+        final android.widget.SeekBar opSeek = new android.widget.SeekBar(this);
+        opSeek.setMax(80);
+        opSeek.setProgress(Math.max(0, Math.min(80, origOpacity - 20)));
+        opSeek.setOnSeekBarChangeListener(new android.widget.SeekBar.OnSeekBarChangeListener()
+        {
+            @Override public void onProgressChanged(android.widget.SeekBar sb, int p, boolean fromUser)
+            {
+                curOpacity[0] = 20 + p;
+                opLabel.setText("壁纸不透明度：" + curOpacity[0] + "%");
+                if (backdrop != null) backdrop.setCustomTuning(curOpacity[0], curDim[0]);
+            }
+            @Override public void onStartTrackingTouch(android.widget.SeekBar sb) {}
+            @Override public void onStopTrackingTouch(android.widget.SeekBar sb) {}
+        });
+        box.addView(opSeek);
+
+        box.addView(LauncherUi.vGap(this, 10));
+        final TextView dimLabel = LauncherUi.text(this, "阅读保护遮罩：" + origDim + "%", 13.5f, pal.label, true);
+        box.addView(dimLabel);
+        final android.widget.SeekBar dimSeek = new android.widget.SeekBar(this);
+        dimSeek.setMax(80);
+        dimSeek.setProgress(Math.max(0, Math.min(80, origDim)));
+        dimSeek.setOnSeekBarChangeListener(new android.widget.SeekBar.OnSeekBarChangeListener()
+        {
+            @Override public void onProgressChanged(android.widget.SeekBar sb, int p, boolean fromUser)
+            {
+                curDim[0] = p;
+                dimLabel.setText("阅读保护遮罩：" + curDim[0] + "%");
+                if (backdrop != null) backdrop.setCustomTuning(curOpacity[0], curDim[0]);
+            }
+            @Override public void onStartTrackingTouch(android.widget.SeekBar sb) {}
+            @Override public void onStopTrackingTouch(android.widget.SeekBar sb) {}
+        });
+        box.addView(dimSeek);
+
+        box.addView(LauncherUi.vGap(this, 6));
+        box.addView(LauncherUi.text(this, "提示：深色模式自动叠压暗幕，浅色模式自动叠柔白遮罩，以保证文字清晰可读。", 12f, pal.secondary, false));
+
+        final boolean[] saved = { false };
+        LauncherUi.showAppleDialog(this, "调整自定义壁纸", "拖动滑块实时预览背景效果：", box, "保存", false,
+            new Runnable()
+            {
+                @Override public void run()
+                {
+                    saved[0] = true;
+                    sp.edit()
+                        .putInt("custom_bg_opacity", curOpacity[0])
+                        .putInt("custom_bg_dim", curDim[0])
+                        .apply();
+                    syncBackdropFromPrefs();
+                    renderActiveTab();
+                    toast("壁纸显示参数已保存");
+                }
+            },
+            "取消",
+            new Runnable()
+            {
+                @Override public void run()
+                {
+                    if (!saved[0] && backdrop != null) backdrop.setCustomTuning(origOpacity, origDim);
+                }
+            });
+    }
+
     private void showBgPresetPickerDialog()
     {
-        final String cur = getSharedPreferences(PREFS, MODE_PRIVATE).getString("ba_bg_style", "auto");
+        final SharedPreferences sp = getSharedPreferences(PREFS, MODE_PRIVATE);
+        final String cur = sp.getString("ba_bg_style", "auto");
+        final boolean hasCustom = LauncherBackend.hasCustomWallpaper(this);
         List<String> labels = new ArrayList<String>();
-        labels.add("自动跟随（浅色配阿罗娜晴空 / 暗色配普拉娜夜幕）");
-        labels.add("阿罗娜 · 晴空蚀刻壁纸");
-        labels.add("普拉娜 · 深夜绯环壁纸");
-        labels.add("夏莱 · 双人同屏蚀刻壁纸（随明暗切换）");
-        labels.add("纯净矢量蓝图（不加载壁纸图片）");
-        final String[] vals = new String[] { "auto", "arona_sky", "plana_night", "schale_duo", "vector" };
+        final List<String> vals = new ArrayList<String>();
+        labels.add("自动跟随（浅色配阿罗娜晴空 / 暗色配普拉娜夜幕）"); vals.add("auto");
+        labels.add("阿罗娜 · 晴空蚀刻壁纸"); vals.add("arona_sky");
+        labels.add("普拉娜 · 深夜绯环壁纸"); vals.add("plana_night");
+        labels.add("夏莱 · 双人同屏蚀刻壁纸（随明暗切换）"); vals.add("schale_duo");
+        labels.add("纯净矢量蓝图（不加载壁纸图片）"); vals.add("vector");
+        labels.add(hasCustom ? "自定义壁纸（使用已导入图片）" : "自定义壁纸（从相册 / 文件选择）"); vals.add("custom");
+        if (hasCustom)
+        {
+            labels.add("重新选择自定义图片…"); vals.add("__pick__");
+            labels.add("调整壁纸不透明度与阅读遮罩…"); vals.add("__tune__");
+            labels.add("清除已导入的自定义壁纸"); vals.add("__clear__");
+        }
         int sel = 0;
-        for (int i = 0; i < vals.length; i++) if (vals[i].equals(cur)) { sel = i; break; }
-        LauncherUi.showAppleChoiceListDialog(this, "选择启动器背景图", "蚀刻低干扰壁纸，不会影响卡片文字阅读", labels, sel, new LauncherUi.ChoiceListener()
+        for (int i = 0; i < vals.size(); i++) if (vals.get(i).equals(cur)) { sel = i; break; }
+        LauncherUi.showAppleChoiceListDialog(this, "选择启动器背景图", "支持内置蚀刻壁纸与本地 JPG / PNG / WebP 自定义图片", labels, sel, new LauncherUi.ChoiceListener()
         {
             @Override public void onPick(int index)
             {
-                if (index >= 0 && index < vals.length && !vals[index].equals(cur))
+                if (index < 0 || index >= vals.size()) return;
+                String act = vals.get(index);
+                if ("__pick__".equals(act)) { pickCustomWallpaper(); return; }
+                if ("__tune__".equals(act)) { showCustomWallpaperTuningDialog(); return; }
+                if ("__clear__".equals(act))
                 {
-                    applyBgPreset(vals[index]);
+                    LauncherBackend.clearCustomWallpaper(LauncherActivity.this);
+                    if ("custom".equals(sp.getString("ba_bg_style", "auto")))
+                    {
+                        sp.edit().putString("ba_bg_style", "auto").putLong("custom_wallpaper_ver", 0L).apply();
+                    }
+                    else
+                    {
+                        sp.edit().putLong("custom_wallpaper_ver", 0L).apply();
+                    }
+                    syncBackdropFromPrefs();
+                    renderActiveTab();
+                    toast("已清除自定义壁纸");
+                    return;
+                }
+                if (!act.equals(cur) || "custom".equals(act))
+                {
+                    applyBgPreset(act);
                 }
             }
         });
@@ -1039,6 +1212,8 @@ public final class LauncherActivity extends Activity
 
     private static String splashStyleLabel(String style)
     {
+        if (LaunchSplashOverlay.STYLE_SCHALE_SHITTIM.equals(style)) return "夏莱 · 什亭之匣";
+        if (LaunchSplashOverlay.STYLE_ORBITAL_DROP.equals(style)) return "轨道空投 · 坠落信标";
         if (LaunchSplashOverlay.STYLE_GEMINI_STARLIGHT.equals(style)) return "双子星 · 异色瞳星芒";
         if (LaunchSplashOverlay.STYLE_GEMINI_DESK.equals(style)) return "双子星 · 深夜写码桌";
         return "默认 · 战术星徽";
@@ -1049,11 +1224,15 @@ public final class LauncherActivity extends Activity
         final SharedPreferences sp = getSharedPreferences(PREFS, MODE_PRIVATE);
         final String[] styles = {
             LaunchSplashOverlay.STYLE_DEFAULT,
+            LaunchSplashOverlay.STYLE_SCHALE_SHITTIM,
+            LaunchSplashOverlay.STYLE_ORBITAL_DROP,
             LaunchSplashOverlay.STYLE_GEMINI_STARLIGHT,
             LaunchSplashOverlay.STYLE_GEMINI_DESK
         };
         List<String> labels = new ArrayList<String>();
         labels.add("默认 · 战术星徽（极简 3.35s）");
+        labels.add("夏莱 · 什亭之匣（双蚀刻光环 3.2s）");
+        labels.add("轨道空投 · 坠落信标（科幻矢量 2.8s）");
         labels.add("双子星 · 异色瞳星芒（全画幅 4.2s）");
         labels.add("双子星 · 深夜写码桌（极简快启 2.6s）");
         String cur = sp.getString("splash_style", LaunchSplashOverlay.STYLE_DEFAULT);
@@ -1062,7 +1241,7 @@ public final class LauncherActivity extends Activity
         {
             if (styles[i].equals(cur)) { sel = i; break; }
         }
-        LauncherUi.showAppleChoiceListDialog(this, "选择开机冷启动样式", "默认极简与双子星动画均可随时切换", labels, sel, new LauncherUi.ChoiceListener()
+        LauncherUi.showAppleChoiceListDialog(this, "选择开机冷启动样式", "全部启动动画均可轻点跳过，且同步至游戏冷启动", labels, sel, new LauncherUi.ChoiceListener()
         {
             @Override public void onPick(int index)
             {
@@ -1430,9 +1609,15 @@ public final class LauncherActivity extends Activity
         lastActiveSegFingerprint = "";
         rootFrame = new FrameLayout(this);
 
-        // Layer 0: Living atmospheric canvas (frontier slate, Twin Starlight, or Schale BA / optional etched wallpaper)
-        String bgPresetInit = getSharedPreferences(PREFS, MODE_PRIVATE).getString("ba_bg_style", "auto");
-        backdrop = new AmbientBackdropView(this, pal.dark, pal.uiStyle, bgPresetInit);
+        // Layer 0: Living atmospheric canvas (frontier slate, Twin Starlight, Schale BA, or custom wallpaper)
+        SharedPreferences spBg = getSharedPreferences(PREFS, MODE_PRIVATE);
+        String bgPresetInit = spBg.getString("ba_bg_style", "auto");
+        long bgStampInit = spBg.getLong("custom_wallpaper_ver", 0L);
+        int bgOpInit = spBg.getInt("custom_bg_opacity", 100);
+        int bgDimInit = spBg.getInt("custom_bg_dim", 16);
+        String customBgInit = LauncherBackend.hasCustomWallpaper(this)
+            ? LauncherBackend.customWallpaperFile(this).getAbsolutePath() : "";
+        backdrop = new AmbientBackdropView(this, pal.dark, pal.uiStyle, bgPresetInit, customBgInit, bgStampInit, bgOpInit, bgDimInit);
         backdrop.transitionToTab(activeTab);
         rootFrame.addView(backdrop, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
@@ -3089,7 +3274,7 @@ public final class LauncherActivity extends Activity
         }
         catch (Throwable ignored)
         {
-            return "0.7.8.29";
+            return "0.7.8.30";
         }
     }
 
@@ -3948,12 +4133,34 @@ public final class LauncherActivity extends Activity
         leftCtrl.addView(LauncherUi.insetDivider(this, pal));
 
         String curBgPreset = spHome.getString("ba_bg_style", "auto");
-        leftCtrl.addView(LauncherUi.settingRow(this, pal, "启动器背景图",
-            "当前：" + bgPresetLabel(curBgPreset, pal.dark),
-            LauncherUi.neutralButton(this, pal, "切换壁纸 ›", new View.OnClickListener()
+        boolean customActive = "custom".equals(curBgPreset) && LauncherBackend.hasCustomWallpaper(this);
+        LinearLayout bgActs = LauncherUi.row(this);
+        TextView btnPickBg = LauncherUi.neutralButton(this, pal, "切换壁纸 ›", new View.OnClickListener()
+        {
+            @Override public void onClick(View v) { showBgPresetPickerDialog(); }
+        });
+        TextView btnCustomBg = LauncherUi.tintedButton(this, pal, customActive ? "调整" : "导入", new View.OnClickListener()
+        {
+            @Override public void onClick(View v)
             {
-                @Override public void onClick(View v) { showBgPresetPickerDialog(); }
-            })));
+                if (customActive) showCustomWallpaperTuningDialog();
+                else pickCustomWallpaper();
+            }
+        });
+        if (phonePort)
+        {
+            int hp = LauncherUi.dp(this, 9);
+            int vp = LauncherUi.dp(this, 5.5f);
+            btnPickBg.setTextSize(11.5f); btnPickBg.setPadding(hp, vp, hp, vp);
+            btnCustomBg.setTextSize(11.5f); btnCustomBg.setPadding(hp, vp, hp, vp);
+        }
+        bgActs.addView(btnCustomBg);
+        bgActs.addView(LauncherUi.hGap(this, 5));
+        bgActs.addView(btnPickBg);
+        leftCtrl.addView(LauncherUi.settingRow(this, pal, "启动器背景图",
+            "当前：" + bgPresetLabel(curBgPreset, pal.dark)
+                + (customActive ? ("（不透明度 " + spHome.getInt("custom_bg_opacity", 100) + "% · 遮罩 " + spHome.getInt("custom_bg_dim", 16) + "%）") : ""),
+            bgActs));
         leftCtrl.addView(LauncherUi.insetDivider(this, pal));
 
         final boolean splashOn = spHome.getBoolean("splash_enabled", true);
@@ -6246,60 +6453,11 @@ public final class LauncherActivity extends Activity
                         }
 
                         File ext = LauncherBackend.extDir(appCtx);
-                        File setupDir = new File(ext, "setup");
-                        File resultFile = new File(setupDir, "result.txt");
-                        File progressFile = new File(setupDir, "progress.txt");
-                        resultFile.delete();
-                        progressFile.delete();
-
-                        item.update(60, "启动独立引擎改写游戏程序集…");
-                        if (!minimized[0])
-                        {
-                            runOnUiThread(new Runnable() { @Override public void run() { if (sheetRef[0].dialog.isShowing()) sheetRef[0].update(60, "启动独立引擎改写游戏程序集…"); } });
-                        }
-                        Intent svc = new Intent(appCtx, SetupService.class);
-                        svc.putExtra("root", foundRoot.getPath());
-                        svc.putExtra("safe", false);
-                        if (Build.VERSION.SDK_INT >= 26) appCtx.startForegroundService(svc);
-                        else appCtx.startService(svc);
-
-                        long started = System.currentTimeMillis();
-                        int goneChecks = 0;
-                        String lastStep = "";
-                        while (!resultFile.exists())
-                        {
-                            Thread.sleep(400);
-                            if (item.isCancelled()) throw new Exception("用户已中止导入");
-                            String step = LauncherBackend.readUtf8(progressFile).trim();
-                            if (!step.isEmpty() && !step.equals(lastStep))
-                            {
-                                lastStep = step;
-                                final int fPct = parseSetupProgressPercent(step);
-                                final String fStep = step;
-                                item.update(fPct, fStep);
-                                if (!minimized[0])
-                                {
-                                    runOnUiThread(new Runnable() { @Override public void run() { if (sheetRef[0].dialog.isShowing()) sheetRef[0].update(fPct, fStep); } });
-                                }
-                            }
-                            if (System.currentTimeMillis() - started > 6000L)
-                            {
-                                if (!isProcessRunningInApp(appCtx, ":setup"))
-                                {
-                                    goneChecks++;
-                                    if (goneChecks >= 4 && !resultFile.exists()) throw new Exception("处理进程意外退出，请重试");
-                                }
-                                else goneChecks = 0;
-                            }
-                        }
-
-                        String resText = LauncherBackend.readUtf8(resultFile).trim();
-                        int nl = resText.indexOf('\n');
-                        String status = nl < 0 ? resText : resText.substring(0, nl).trim();
-                        final String detail = nl < 0 ? "" : resText.substring(nl + 1).trim();
+                        String[] setupRes = runInLauncherSetup(appCtx, ext, foundRoot.getPath(), item, minimized, sheetRef);
+                        String status = setupRes[0];
+                        final String detail = setupRes[1];
                         if (!"ok".equals(status))
                         {
-                            if (stashedOldId != null) LauncherBackend.rollbackStashedVersion(appCtx, stashedOldId);
                             throw new Exception(detail.isEmpty() ? "处理失败" : detail);
                         }
 
@@ -6334,7 +6492,11 @@ public final class LauncherActivity extends Activity
                     }
                     catch (final Throwable t)
                     {
-                        if (stashedOldId != null) { try { LauncherBackend.rollbackStashedVersion(appCtx, stashedOldId); } catch (Throwable ignored) {} }
+                        if (stashedOldId != null)
+                        {
+                            try { LauncherBackend.rollbackStashedVersion(appCtx, stashedOldId); } catch (Throwable ignored) {}
+                            stashedOldId = null;
+                        }
                         final String err = t.getMessage() != null ? t.getMessage() : "导入失败";
                         if (item.isCancelled()) item.cancelled("导入已取消");
                         else item.fail(err);
@@ -6351,6 +6513,153 @@ public final class LauncherActivity extends Activity
                     }
                 }
             });
+    }
+
+    private String[] runInLauncherSetup(
+        final Context appCtx,
+        final File ext,
+        final String root,
+        final LauncherTaskManager.TaskItem item,
+        final boolean[] minimized,
+        final LauncherUi.ProgressSheet[] sheetRef) throws Exception
+    {
+        String[] first = runInLauncherSetupOnce(appCtx, ext, root, false, item, minimized, sheetRef);
+        if ("error".equals(first[0]) && first[1].startsWith("处理程序没能启动（-2") && !item.isCancelled())
+        {
+            Diagnostics.trail(appCtx, "launcher setup runtime did not start (" + first[1] + "): retrying with safer settings");
+            final String retryMsg = "运行时启动受限，正在清理残留进程并以安全模式重试…";
+            item.update(60, retryMsg);
+            if (!minimized[0])
+            {
+                runOnUiThread(new Runnable() { @Override public void run() { if (sheetRef[0].dialog.isShowing()) sheetRef[0].update(60, retryMsg); } });
+            }
+            LauncherBackend.stopIsolatedProcessAndWait(appCtx, ":setup", SetupService.class, 6000L);
+            String[] second = runInLauncherSetupOnce(appCtx, ext, root, true, item, minimized, sheetRef);
+            return "ok".equals(second[0]) ? second : new String[] { second[0], second[1] + "（第一次：" + first[1] + "）" };
+        }
+        return first;
+    }
+
+    private String[] runInLauncherSetupOnce(
+        final Context appCtx,
+        final File ext,
+        final String root,
+        final boolean safe,
+        final LauncherTaskManager.TaskItem item,
+        final boolean[] minimized,
+        final LauncherUi.ProgressSheet[] sheetRef) throws Exception
+    {
+        // End any leftover :setup process first (otherwise coreclr_initialize fails with 0x80131022).
+        boolean gone = LauncherBackend.stopIsolatedProcessAndWait(appCtx, ":setup", SetupService.class, 6000L);
+        if (!gone)
+        {
+            Diagnostics.trail(appCtx, "launcher setup: previous :setup process still present after kill wait");
+        }
+        File setupDir = new File(ext, "setup");
+        setupDir.mkdirs();
+        File resultFile = new File(setupDir, "result.txt");
+        File progressFile = new File(setupDir, "progress.txt");
+        File initErrorFile = new File(setupDir, "init-error.txt");
+        resultFile.delete();
+        progressFile.delete();
+        initErrorFile.delete();
+
+        final String startMsg = safe ? "正在以安全模式重启独立引擎改写程序集…" : "启动独立引擎改写游戏程序集…";
+        item.update(60, startMsg);
+        if (!minimized[0])
+        {
+            runOnUiThread(new Runnable() { @Override public void run() { if (sheetRef[0].dialog.isShowing()) sheetRef[0].update(60, startMsg); } });
+        }
+        Diagnostics.trail(appCtx, "launcher setup starts on " + root + (safe ? ", safer runtime settings" : ""));
+
+        // Bind with BIND_IMPORTANT (without BIND_AUTO_CREATE) so vivo/OEM schedulers run :setup on fast cores, matching MainActivity.
+        android.content.ServiceConnection important = new android.content.ServiceConnection()
+        {
+            @Override public void onServiceConnected(android.content.ComponentName name, android.os.IBinder service) {}
+            @Override public void onServiceDisconnected(android.content.ComponentName name) {}
+        };
+        boolean bound = false;
+        try
+        {
+            bound = appCtx.bindService(new Intent(appCtx, SetupService.class), important, Context.BIND_IMPORTANT);
+        }
+        catch (Throwable problem)
+        {
+            Diagnostics.trail(appCtx, "launcher setup not bound: " + problem);
+        }
+        try
+        {
+            Intent svc = new Intent(appCtx, SetupService.class);
+            svc.putExtra("root", root);
+            svc.putExtra("safe", safe);
+            if (Build.VERSION.SDK_INT >= 26) appCtx.startForegroundService(svc);
+            else appCtx.startService(svc);
+
+            long started = System.currentTimeMillis();
+            int goneChecks = 0;
+            int emptyResultChecks = 0;
+            String lastStep = "";
+            while (true)
+            {
+                if (resultFile.isFile())
+                {
+                    if (resultFile.length() > 0 || emptyResultChecks >= 5) break;
+                    emptyResultChecks++;
+                }
+                Thread.sleep(400);
+                if (item.isCancelled())
+                {
+                    LauncherBackend.stopIsolatedProcessAndWait(appCtx, ":setup", SetupService.class, 4000L);
+                    throw new Exception("用户已中止导入");
+                }
+                String step = LauncherBackend.readUtf8(progressFile).trim();
+                if (!step.isEmpty() && !step.equals(lastStep))
+                {
+                    lastStep = step;
+                    final int fPct = parseSetupProgressPercent(step);
+                    final String fStep = step;
+                    item.update(fPct, fStep);
+                    if (!minimized[0])
+                    {
+                        runOnUiThread(new Runnable() { @Override public void run() { if (sheetRef[0].dialog.isShowing()) sheetRef[0].update(fPct, fStep); } });
+                    }
+                }
+                if (System.currentTimeMillis() - started > 6000L)
+                {
+                    if (!isProcessRunningInApp(appCtx, ":setup"))
+                    {
+                        goneChecks++;
+                        if (goneChecks >= 4 && !resultFile.exists()) throw new Exception("处理进程意外退出，请重试");
+                    }
+                    else goneChecks = 0;
+                }
+            }
+
+            String resText = LauncherBackend.readUtf8(resultFile).trim();
+            int nl = resText.indexOf('\n');
+            String status = nl < 0 ? resText : resText.substring(0, nl).trim();
+            String detail = nl < 0 ? "" : resText.substring(nl + 1).trim();
+            Diagnostics.trail(appCtx, "launcher setup: " + status + (detail.isEmpty() ? "" : " - " + detail.replace('\n', ' ')));
+
+            // Give :setup a moment to finish exiting cleanly so a follow-up import/retry never collides with a dying process.
+            long exitDeadline = System.currentTimeMillis() + 3000L;
+            while (isProcessRunningInApp(appCtx, ":setup") && System.currentTimeMillis() < exitDeadline)
+            {
+                try { Thread.sleep(150L); } catch (InterruptedException ignored) { break; }
+            }
+            if (isProcessRunningInApp(appCtx, ":setup"))
+            {
+                LauncherBackend.stopIsolatedProcessAndWait(appCtx, ":setup", SetupService.class, 2000L);
+            }
+            return new String[] { status, detail };
+        }
+        finally
+        {
+            if (bound)
+            {
+                try { appCtx.unbindService(important); } catch (Throwable ignored) {}
+            }
+        }
     }
 
     private static int parseSetupProgressPercent(String step)
@@ -9844,6 +10153,12 @@ public final class LauncherActivity extends Activity
         super.onActivityResult(requestCode, resultCode, data);
         if (resultCode != RESULT_OK || data == null) return;
 
+        if (requestCode == REQ_PICK_WALLPAPER && data.getData() != null)
+        {
+            importCustomWallpaperFromUri(data.getData());
+            return;
+        }
+
         if (requestCode == REQ_LAUNCHER_FOLDER && data.getData() != null)
         {
             Uri folder = data.getData();
@@ -10124,6 +10439,7 @@ public final class LauncherActivity extends Activity
                             @Override public void run() { LauncherBackend.writeUtf8(cancelFile, "1"); }
                         };
 
+                        LauncherBackend.stopIsolatedProcessAndWait(appCtx, ":modprep", ModPrepService.class, 5000L);
                         boolean startSafe = LauncherBackend.isMediaTekOrMaliDevice(appCtx);
                         boolean retriedSafe = startSafe;
                         if (startSafe)
@@ -10183,7 +10499,7 @@ public final class LauncherActivity extends Activity
                                     missingProcChecks = 0;
                                     startedMs = System.currentTimeMillis();
                                     item.update(5, "CoreCLR 内存受限，正在自动切换天玑安全模式重试…");
-                                    Thread.sleep(600);
+                                    LauncherBackend.stopIsolatedProcessAndWait(appCtx, ":modprep", ModPrepService.class, 5000L);
                                     Intent safeSvc = new Intent(appCtx, ModPrepService.class);
                                     safeSvc.putExtra("mode", mode);
                                     safeSvc.putExtra("force", force);

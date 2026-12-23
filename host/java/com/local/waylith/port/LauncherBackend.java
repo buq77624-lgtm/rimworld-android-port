@@ -1502,6 +1502,172 @@ final class LauncherBackend
         return new File(extDir(c), "port17_ui.txt");
     }
 
+    static File customWallpaperFile(Context c)
+    {
+        File d = new File(extDir(c), "launcher");
+        d.mkdirs();
+        return new File(d, "custom_wallpaper.jpg");
+    }
+
+    static boolean hasCustomWallpaper(Context c)
+    {
+        File f = customWallpaperFile(c);
+        return f.isFile() && f.length() > 0;
+    }
+
+    static void clearCustomWallpaper(Context c)
+    {
+        try
+        {
+            File f = customWallpaperFile(c);
+            if (f.exists()) f.delete();
+        }
+        catch (Throwable ignored) {}
+    }
+
+    /**
+     * Imports a user-selected image URI into launcher/custom_wallpaper.jpg (normalized max 1920px, EXIF-rotated,
+     * atomic tmp+rename) so the wallpaper keeps working even if the original file is moved or permission expires.
+     * Returns null on success or a user-facing error message.
+     */
+    static String saveCustomWallpaper(Context c, Uri uri)
+    {
+        if (c == null || uri == null) return "未选择图片文件";
+        android.graphics.Bitmap decoded = null;
+        android.graphics.Bitmap finalBmp = null;
+        File dst = customWallpaperFile(c);
+        File tmp = new File(dst.getParentFile(), dst.getName() + ".tmp");
+        try
+        {
+            int orientation = android.media.ExifInterface.ORIENTATION_NORMAL;
+            if (android.os.Build.VERSION.SDK_INT >= 24)
+            {
+                InputStream exifIn = null;
+                try
+                {
+                    exifIn = c.getContentResolver().openInputStream(uri);
+                    if (exifIn != null)
+                    {
+                        android.media.ExifInterface exif = new android.media.ExifInterface(exifIn);
+                        orientation = exif.getAttributeInt(
+                            android.media.ExifInterface.TAG_ORIENTATION,
+                            android.media.ExifInterface.ORIENTATION_NORMAL);
+                    }
+                }
+                catch (Throwable ignored) {}
+                finally
+                {
+                    if (exifIn != null) { try { exifIn.close(); } catch (Throwable ignored) {} }
+                }
+            }
+
+            android.graphics.BitmapFactory.Options bounds = new android.graphics.BitmapFactory.Options();
+            bounds.inJustDecodeBounds = true;
+            InputStream in1 = c.getContentResolver().openInputStream(uri);
+            if (in1 == null) return "无法读取所选图片";
+            try { android.graphics.BitmapFactory.decodeStream(in1, null, bounds); }
+            finally { try { in1.close(); } catch (Throwable ignored) {} }
+
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0)
+            {
+                return "所选文件不是有效的图片（支持 JPG / PNG / WebP）";
+            }
+
+            int cap = 1920;
+            int maxSide = Math.max(bounds.outWidth, bounds.outHeight);
+            int sample = 1;
+            while (maxSide / (sample * 2) >= cap) sample *= 2;
+
+            android.graphics.BitmapFactory.Options opts = new android.graphics.BitmapFactory.Options();
+            opts.inSampleSize = sample;
+            opts.inPreferredConfig = android.graphics.Bitmap.Config.ARGB_8888;
+            InputStream in2 = c.getContentResolver().openInputStream(uri);
+            if (in2 == null) return "无法重新打开所选图片";
+            try { decoded = android.graphics.BitmapFactory.decodeStream(in2, null, opts); }
+            finally { try { in2.close(); } catch (Throwable ignored) {} }
+            if (decoded == null) return "图片解码失败，请换一张图片重试";
+
+            android.graphics.Matrix m = new android.graphics.Matrix();
+            boolean needMatrix = false;
+            if (orientation == android.media.ExifInterface.ORIENTATION_ROTATE_90) { m.postRotate(90f); needMatrix = true; }
+            else if (orientation == android.media.ExifInterface.ORIENTATION_ROTATE_180) { m.postRotate(180f); needMatrix = true; }
+            else if (orientation == android.media.ExifInterface.ORIENTATION_ROTATE_270) { m.postRotate(270f); needMatrix = true; }
+            else if (orientation == android.media.ExifInterface.ORIENTATION_FLIP_HORIZONTAL) { m.postScale(-1f, 1f); needMatrix = true; }
+            else if (orientation == android.media.ExifInterface.ORIENTATION_FLIP_VERTICAL) { m.postScale(1f, -1f); needMatrix = true; }
+            else if (orientation == android.media.ExifInterface.ORIENTATION_TRANSPOSE) { m.postRotate(90f); m.postScale(-1f, 1f); needMatrix = true; }
+            else if (orientation == android.media.ExifInterface.ORIENTATION_TRANSVERSE) { m.postRotate(270f); m.postScale(-1f, 1f); needMatrix = true; }
+
+            int curMax = Math.max(decoded.getWidth(), decoded.getHeight());
+            if (curMax > cap)
+            {
+                float s = (float) cap / (float) curMax;
+                m.postScale(s, s);
+                needMatrix = true;
+            }
+
+            if (needMatrix)
+            {
+                finalBmp = android.graphics.Bitmap.createBitmap(
+                    decoded, 0, 0, decoded.getWidth(), decoded.getHeight(), m, true);
+            }
+            else
+            {
+                finalBmp = decoded;
+            }
+
+            // Composite onto an opaque neutral canvas if image has alpha so JPEG never turns transparent pixels harsh black.
+            if (finalBmp.hasAlpha())
+            {
+                android.graphics.Bitmap flat = android.graphics.Bitmap.createBitmap(
+                    finalBmp.getWidth(), finalBmp.getHeight(), android.graphics.Bitmap.Config.RGB_565);
+                android.graphics.Canvas cv = new android.graphics.Canvas(flat);
+                cv.drawColor(0xFF151821);
+                cv.drawBitmap(finalBmp, 0f, 0f, null);
+                if (finalBmp != decoded) finalBmp.recycle();
+                finalBmp = flat;
+            }
+
+            FileOutputStream fos = new FileOutputStream(tmp);
+            boolean ok;
+            try
+            {
+                ok = finalBmp.compress(android.graphics.Bitmap.CompressFormat.JPEG, 92, fos);
+                fos.getFD().sync();
+            }
+            finally
+            {
+                fos.close();
+            }
+            if (!ok || tmp.length() <= 0)
+            {
+                tmp.delete();
+                return "保存壁纸文件失败";
+            }
+            if (dst.exists()) dst.delete();
+            if (!tmp.renameTo(dst))
+            {
+                tmp.delete();
+                return "写入壁纸目标文件失败";
+            }
+            return null;
+        }
+        catch (OutOfMemoryError oom)
+        {
+            tmp.delete();
+            return "图片过大导致内存不足，请裁剪后重试";
+        }
+        catch (Throwable t)
+        {
+            tmp.delete();
+            return "导入壁纸失败：" + (t.getMessage() != null ? t.getMessage() : t.getClass().getSimpleName());
+        }
+        finally
+        {
+            if (finalBmp != null && finalBmp != decoded && !finalBmp.isRecycled()) finalBmp.recycle();
+            if (decoded != null && !decoded.isRecycled()) decoded.recycle();
+        }
+    }
+
     static void syncCrossProcessSplashConfig(Context c, boolean enabled, String style, String text)
     {
         try
@@ -3019,6 +3185,61 @@ final class LauncherBackend
         }
         catch (Throwable ignored) {}
         return killed;
+    }
+
+    /**
+     * Stops an isolated CoreCLR service process (e.g. ":setup", ":modprep") and waits until it has completely exited.
+     * Prevents delivering a new Intent to an older live process whose CoreCLR runtime is already initialized (0x80131022).
+     */
+    static boolean stopIsolatedProcessAndWait(Context c, String suffix, Class<?> serviceClass, long timeoutMs)
+    {
+        if (c == null || suffix == null || suffix.isEmpty()) return true;
+        if (serviceClass != null)
+        {
+            try { c.stopService(new Intent(c, serviceClass)); } catch (Throwable ignored) {}
+        }
+        String target = c.getPackageName() + suffix;
+        long deadline = System.currentTimeMillis() + Math.max(0L, timeoutMs);
+        long lastKillAt = 0L;
+        while (true)
+        {
+            boolean alive = false;
+            try
+            {
+                ActivityManager am = (ActivityManager) c.getSystemService(Context.ACTIVITY_SERVICE);
+                if (am != null)
+                {
+                    List<ActivityManager.RunningAppProcessInfo> procs = am.getRunningAppProcesses();
+                    if (procs != null)
+                    {
+                        long now = System.currentTimeMillis();
+                        boolean shouldKill = (now - lastKillAt) >= 1000L;
+                        for (ActivityManager.RunningAppProcessInfo pi : procs)
+                        {
+                            if (target.equals(pi.processName))
+                            {
+                                alive = true;
+                                if (shouldKill)
+                                {
+                                    Diagnostics.trail(c, "ending leftover " + suffix + " process (pid " + pi.pid + ")");
+                                    android.os.Process.killProcess(pi.pid);
+                                }
+                            }
+                        }
+                        if (alive && shouldKill) lastKillAt = now;
+                    }
+                }
+            }
+            catch (Throwable ignored) {}
+            if (!alive) return true;
+            if (System.currentTimeMillis() >= deadline) return false;
+            try { Thread.sleep(150L); }
+            catch (InterruptedException ie)
+            {
+                Thread.currentThread().interrupt();
+                return false;
+            }
+        }
     }
 
     /** Cleanly terminates any background RimWorld game process without touching saves. */
@@ -6709,13 +6930,24 @@ final class LauncherBackend
         Set<String> fixed = buildPortFixedNames(c);
         File g = gameDir(c);
         File[] entries = g.listFiles();
+        List<String> moved = new ArrayList<String>();
         if (entries != null)
         {
             for (File f : entries)
             {
                 if (isVersionOwnedGameEntry(f, fixed))
                 {
-                    if (!moveEntryAtomic(f, new File(coreDir, f.getName()))) return false;
+                    String name = f.getName();
+                    if (!moveEntryAtomic(f, new File(coreDir, name)))
+                    {
+                        // Roll back entries already moved so game/ is never left half-empty.
+                        for (String m : moved)
+                        {
+                            moveEntryAtomic(new File(coreDir, m), new File(g, m));
+                        }
+                        return false;
+                    }
+                    moved.add(name);
                 }
             }
         }
@@ -6892,6 +7124,28 @@ final class LauncherBackend
     static void rollbackStashedVersion(Context c, String oldId)
     {
         if (oldId == null || oldId.isEmpty()) return;
+        File coreDir = new File(new File(versionsDir(c), oldId), "core");
+        if (!coreDir.isDirectory()) return;
+        // Guard against double-rollback or an empty backup slot wiping live game/ permanently.
+        File[] coreEntries = coreDir.listFiles();
+        boolean hasGameFiles = false;
+        if (coreEntries != null)
+        {
+            for (File f : coreEntries)
+            {
+                String low = f.getName().toLowerCase(Locale.US);
+                if ("assets.zip".equals(low) || "version.txt".equals(low) || "assembly-csharp.dll".equals(low))
+                {
+                    hasGameFiles = true;
+                    break;
+                }
+            }
+        }
+        if (!hasGameFiles)
+        {
+            Diagnostics.trail(c, "rollback skipped for " + oldId + ": backup slot core/ has no game files");
+            return;
+        }
         List<GameVersionInfo> list = listGameVersions(c);
         boolean isolated = false;
         for (GameVersionInfo v : list)

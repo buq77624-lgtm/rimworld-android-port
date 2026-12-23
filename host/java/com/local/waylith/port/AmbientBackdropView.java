@@ -27,10 +27,15 @@ final class AmbientBackdropView extends View
     private boolean dark;
     private String uiStyle = "default";
     private String bgPreset = "auto";
+    private String customBgPath = "";
+    private long customBgStamp = 0L;
+    private int customOpacityPct = 100;
+    private int customDimPct = 16;
     private final float density;
     private Bitmap bgBitmap;
     private String loadedBgAsset = "";
     private final Paint bgBmpPaint = new Paint(Paint.FILTER_BITMAP_FLAG);
+    private final Paint bgVeilPaint = new Paint();
     private final android.graphics.Rect srcBgRect = new android.graphics.Rect();
     private final android.graphics.RectF dstBgRect = new android.graphics.RectF();
 
@@ -118,11 +123,22 @@ final class AmbientBackdropView extends View
 
     AmbientBackdropView(Context c, boolean dark, String uiStyle, String bgPreset)
     {
+        this(c, dark, uiStyle, bgPreset, "", 0L, 100, 16);
+    }
+
+    AmbientBackdropView(Context c, boolean dark, String uiStyle, String bgPreset,
+                        String customBgPath, long customBgStamp, int customOpacityPct, int customDimPct)
+    {
         super(c);
         this.dark = dark;
         this.uiStyle = normalizeStyle(uiStyle);
         this.bgPreset = normalizeBgPreset(bgPreset);
+        this.customBgPath = customBgPath != null ? customBgPath : "";
+        this.customBgStamp = customBgStamp;
+        this.customOpacityPct = Math.max(20, Math.min(100, customOpacityPct));
+        this.customDimPct = Math.max(0, Math.min(80, customDimPct));
         this.density = c.getResources().getDisplayMetrics().density;
+        bgVeilPaint.setStyle(Paint.Style.FILL);
         rimPaint.setStyle(Paint.Style.STROKE);
         contourPaint.setStyle(Paint.Style.STROKE);
         contourPaint.setStrokeWidth(Math.max(1f, 0.8f * density));
@@ -178,13 +194,14 @@ final class AmbientBackdropView extends View
 
     private static String normalizeBgPreset(String s)
     {
-        if ("arona_sky".equals(s) || "plana_night".equals(s) || "schale_duo".equals(s) || "vector".equals(s)) return s;
+        if ("arona_sky".equals(s) || "plana_night".equals(s) || "schale_duo".equals(s)
+            || "vector".equals(s) || "custom".equals(s)) return s;
         return "auto";
     }
 
     private String resolveBgAsset()
     {
-        if ("vector".equals(bgPreset)) return null;
+        if ("vector".equals(bgPreset) || "custom".equals(bgPreset)) return null;
         if ("arona_sky".equals(bgPreset)) return "ba_bg_arona_sky.jpg";
         if ("plana_night".equals(bgPreset)) return "ba_bg_plana_night.jpg";
         if ("schale_duo".equals(bgPreset)) return dark ? "ba_bg_duo_dark.jpg" : "ba_bg_duo_light.jpg";
@@ -192,17 +209,51 @@ final class AmbientBackdropView extends View
         return null;
     }
 
+    private static Bitmap loadFileBitmap(String path, int maxSidePx)
+    {
+        if (path == null || path.isEmpty()) return null;
+        java.io.File f = new java.io.File(path);
+        if (!f.isFile() || f.length() <= 0) return null;
+        try
+        {
+            android.graphics.BitmapFactory.Options bounds = new android.graphics.BitmapFactory.Options();
+            bounds.inJustDecodeBounds = true;
+            android.graphics.BitmapFactory.decodeFile(path, bounds);
+            int maxSide = Math.max(bounds.outWidth, bounds.outHeight);
+            if (maxSide <= 0) return null;
+            int sample = 1;
+            int cap = Math.max(256, maxSidePx);
+            while (maxSide / (sample * 2) >= cap) sample *= 2;
+            android.graphics.BitmapFactory.Options opts = new android.graphics.BitmapFactory.Options();
+            opts.inSampleSize = sample;
+            opts.inPreferredConfig = android.graphics.Bitmap.Config.ARGB_8888;
+            return android.graphics.BitmapFactory.decodeFile(path, opts);
+        }
+        catch (Throwable ignored)
+        {
+            return null;
+        }
+    }
+
     private void syncBgBitmap()
     {
-        String want = resolveBgAsset();
-        String wantKey = want == null ? "" : want;
+        String wantAsset = resolveBgAsset();
+        boolean wantCustom = "custom".equals(bgPreset) && !customBgPath.isEmpty();
+        String wantKey = wantCustom ? ("file:" + customBgPath + "#" + customBgStamp) : (wantAsset == null ? "" : ("asset:" + wantAsset));
         if (wantKey.equals(loadedBgAsset)) return;
         loadedBgAsset = wantKey;
         if (bgBitmap != null && !bgBitmap.isRecycled())
         {
             bgBitmap.recycle();
         }
-        bgBitmap = want != null ? LauncherUi.loadThemeAssetBitmap(getContext(), want, 1280) : null;
+        if (wantCustom)
+        {
+            bgBitmap = loadFileBitmap(customBgPath, 1920);
+        }
+        else
+        {
+            bgBitmap = wantAsset != null ? LauncherUi.loadThemeAssetBitmap(getContext(), wantAsset, 1280) : null;
+        }
     }
 
     @Override
@@ -224,11 +275,28 @@ final class AmbientBackdropView extends View
 
     void setTheme(boolean dark, String uiStyle, String bgPreset)
     {
+        setTheme(dark, uiStyle, bgPreset, customBgPath, customBgStamp, customOpacityPct, customDimPct);
+    }
+
+    void setTheme(boolean dark, String uiStyle, String bgPreset,
+                  String customBgPath, long customBgStamp, int customOpacityPct, int customDimPct)
+    {
         this.dark = dark;
         this.uiStyle = normalizeStyle(uiStyle);
         this.bgPreset = normalizeBgPreset(bgPreset);
+        this.customBgPath = customBgPath != null ? customBgPath : "";
+        this.customBgStamp = customBgStamp;
+        this.customOpacityPct = Math.max(20, Math.min(100, customOpacityPct));
+        this.customDimPct = Math.max(0, Math.min(80, customDimPct));
         builtW = -1;
         syncBgBitmap();
+        invalidate();
+    }
+
+    void setCustomTuning(int customOpacityPct, int customDimPct)
+    {
+        this.customOpacityPct = Math.max(20, Math.min(100, customOpacityPct));
+        this.customDimPct = Math.max(0, Math.min(80, customDimPct));
         invalidate();
     }
 
@@ -342,6 +410,15 @@ final class AmbientBackdropView extends View
 
         if (bgBitmap != null && !bgBitmap.isRecycled())
         {
+            boolean isCustom = "custom".equals(bgPreset);
+            if (isCustom && customOpacityPct < 100)
+            {
+                bgPaint.setShader(null);
+                bgPaint.setColor(isGemini
+                    ? (dark ? 0xFF12132A : 0xFFF2F1FC)
+                    : (isBa ? (dark ? 0xFF0E1220 : 0xFFF3FAFF) : (dark ? 0xFF131210 : 0xFFEDEAE3)));
+                canvas.drawRect(0, 0, w, h, bgPaint);
+            }
             float bw = bgBitmap.getWidth();
             float bh = bgBitmap.getHeight();
             float scale = Math.max(w / Math.max(1f, bw), h / Math.max(1f, bh));
@@ -352,7 +429,14 @@ final class AmbientBackdropView extends View
             float drawY = (h - drawH) * 0.5f;
             srcBgRect.set(0, 0, (int) bw, (int) bh);
             dstBgRect.set(panX, drawY, panX + drawW, drawY + drawH);
+            bgBmpPaint.setAlpha(isCustom ? Math.round(255f * (customOpacityPct / 100f)) : 255);
             canvas.drawBitmap(bgBitmap, srcBgRect, dstBgRect, bgBmpPaint);
+            if (isCustom && customDimPct > 0)
+            {
+                int a = Math.round(255f * (customDimPct / 100f));
+                bgVeilPaint.setColor((a << 24) | (dark ? 0x000B0E14 : 0x00F6F7FA));
+                canvas.drawRect(0, 0, w, h, bgVeilPaint);
+            }
             return;
         }
 

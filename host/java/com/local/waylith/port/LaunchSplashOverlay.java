@@ -38,10 +38,14 @@ final class LaunchSplashOverlay extends View
     static final String STYLE_DEFAULT = "default";
     static final String STYLE_GEMINI_STARLIGHT = "gemini_starlight";
     static final String STYLE_GEMINI_DESK = "gemini_desk";
+    static final String STYLE_SCHALE_SHITTIM = "schale_shittim";
+    static final String STYLE_ORBITAL_DROP = "orbital_drop";
 
     private static final long TOTAL_MS = 3350L;
     private static final long STARLIGHT_MS = 4200L;
     private static final long DESK_MS = 2600L;
+    private static final long SCHALE_MS = 3200L;
+    private static final long ORBITAL_MS = 2800L;
 
     private final String style;
     private final long totalMs;
@@ -54,6 +58,8 @@ final class LaunchSplashOverlay extends View
     private ValueAnimator animator;
     private boolean dismissed = false;
     private Bitmap geminiBitmap;
+    private Bitmap aronaBitmap;
+    private Bitmap planaBitmap;
 
     // Reusable drawing tools (zero allocations in onDraw for 120/165Hz smoothness)
     private final Paint bgPaint = new Paint();
@@ -105,6 +111,25 @@ final class LaunchSplashOverlay extends View
     private Shader deskWaveShader;
     private int geminiBuiltW = -1, geminiBuiltH = -1;
 
+    // Cached shaders for Schale Shittim Chest & Orbital Drop (zero per-frame alloc)
+    private Shader schaleBgShader;
+    private Shader schaleCyanGlow;
+    private Shader schaleRoseGlow;
+    private Shader schaleHaloSweep;
+    private Shader schaleScanShader;
+    private Shader schaleBarShader;
+    private Shader orbitalBgShader;
+    private Shader orbitalRimShader;
+    private Shader orbitalLimbShader;
+    private Shader orbitalAmberGlow;
+    private Shader orbitalTealGlow;
+    private int extraBuiltW = -1, extraBuiltH = -1;
+    private final Path extraPath = new Path();
+    private final float[] schaleGlyphX = { 0.09f, 0.16f, 0.84f, 0.91f, 0.12f, 0.88f, 0.48f, 0.54f };
+    private final float[] schaleGlyphY = { 0.18f, 0.28f, 0.19f, 0.30f, 0.78f, 0.76f, 0.11f, 0.88f };
+    private final float[] schaleGlyphSz = { 8f, 6.5f, 7.5f, 8.5f, 7f, 6.5f, 6f, 7f };
+    private final int[] schaleGlyphKind = { 0, 1, 2, 3, 3, 0, 2, 1 };
+
     private float builtSize = -1f;
     private float builtCx = 0f, builtCy = 0f;
     private float emblemRadius = 0f;
@@ -119,13 +144,18 @@ final class LaunchSplashOverlay extends View
         super(c);
         this.density = c.getResources().getDisplayMetrics().density;
         String cleanStyle = splashStyle != null ? splashStyle.trim() : STYLE_DEFAULT;
-        if (!STYLE_GEMINI_STARLIGHT.equals(cleanStyle) && !STYLE_GEMINI_DESK.equals(cleanStyle))
+        if (!STYLE_GEMINI_STARLIGHT.equals(cleanStyle)
+            && !STYLE_GEMINI_DESK.equals(cleanStyle)
+            && !STYLE_SCHALE_SHITTIM.equals(cleanStyle)
+            && !STYLE_ORBITAL_DROP.equals(cleanStyle))
         {
             cleanStyle = STYLE_DEFAULT;
         }
         this.style = cleanStyle;
         this.totalMs = STYLE_GEMINI_STARLIGHT.equals(cleanStyle) ? STARLIGHT_MS
-            : (STYLE_GEMINI_DESK.equals(cleanStyle) ? DESK_MS : TOTAL_MS);
+            : (STYLE_GEMINI_DESK.equals(cleanStyle) ? DESK_MS
+            : (STYLE_SCHALE_SHITTIM.equals(cleanStyle) ? SCHALE_MS
+            : (STYLE_ORBITAL_DROP.equals(cleanStyle) ? ORBITAL_MS : TOTAL_MS)));
         this.tagline = (customTagline != null && !customTagline.trim().isEmpty())
             ? customTagline.trim()
             : "请为坠落边缘世界的人类命名";
@@ -136,7 +166,9 @@ final class LaunchSplashOverlay extends View
         setFocusable(true);
 
         bgPaint.setStyle(Paint.Style.FILL);
-        bgPaint.setColor(STYLE_DEFAULT.equals(cleanStyle) ? 0xFF131210 : 0xFF0E0C1F);
+        bgPaint.setColor(STYLE_DEFAULT.equals(cleanStyle) ? 0xFF131210
+            : (STYLE_SCHALE_SHITTIM.equals(cleanStyle) ? 0xFF0A1224
+            : (STYLE_ORBITAL_DROP.equals(cleanStyle) ? 0xFF090C11 : 0xFF0E0C1F)));
 
         gridPaint.setStyle(Paint.Style.STROKE);
         gridPaint.setStrokeWidth(Math.max(1f, 0.7f * density));
@@ -189,6 +221,11 @@ final class LaunchSplashOverlay extends View
         else if (STYLE_GEMINI_DESK.equals(cleanStyle))
         {
             geminiBitmap = LauncherUi.loadThemeAssetBitmap(c, "gemini_desk.jpg", 1280);
+        }
+        else if (STYLE_SCHALE_SHITTIM.equals(cleanStyle))
+        {
+            aronaBitmap = LauncherUi.loadThemeAssetBitmap(c, "ba_arona_etched_light.png", 512);
+            planaBitmap = LauncherUi.loadThemeAssetBitmap(c, "ba_plana_etched_dark.png", 512);
         }
 
         buildGeminiUnitGeometry();
@@ -292,6 +329,16 @@ final class LaunchSplashOverlay extends View
             geminiBitmap.recycle();
             geminiBitmap = null;
         }
+        if (aronaBitmap != null && !aronaBitmap.isRecycled())
+        {
+            aronaBitmap.recycle();
+            aronaBitmap = null;
+        }
+        if (planaBitmap != null && !planaBitmap.isRecycled())
+        {
+            planaBitmap.recycle();
+            planaBitmap = null;
+        }
     }
 
     private void skipNow()
@@ -321,6 +368,16 @@ final class LaunchSplashOverlay extends View
         {
             geminiBitmap.recycle();
             geminiBitmap = null;
+        }
+        if (aronaBitmap != null && !aronaBitmap.isRecycled())
+        {
+            aronaBitmap.recycle();
+            aronaBitmap = null;
+        }
+        if (planaBitmap != null && !planaBitmap.isRecycled())
+        {
+            planaBitmap.recycle();
+            planaBitmap = null;
         }
         if (getParent() instanceof ViewGroup)
         {
@@ -412,6 +469,16 @@ final class LaunchSplashOverlay extends View
         if (STYLE_GEMINI_DESK.equals(style))
         {
             drawGeminiDesk(canvas, w, h);
+            return;
+        }
+        if (STYLE_SCHALE_SHITTIM.equals(style))
+        {
+            drawSchaleShittim(canvas, w, h);
+            return;
+        }
+        if (STYLE_ORBITAL_DROP.equals(style))
+        {
+            drawOrbitalDrop(canvas, w, h);
             return;
         }
 
@@ -632,6 +699,503 @@ final class LaunchSplashOverlay extends View
         // Bottom-Right
         canvas.drawLine(r, b, r - arm, b, reticlePaint);
         canvas.drawLine(r, b, r, b - arm, reticlePaint);
+    }
+
+    private void ensureExtraShaders(int w, int h)
+    {
+        if (w == extraBuiltW && h == extraBuiltH) return;
+        extraBuiltW = w;
+        extraBuiltH = h;
+        float unitGlowR = 36f * density;
+        schaleBgShader = new LinearGradient(0f, 0f, w * 0.4f, h,
+            new int[] { 0xFF0A1428, 0xFF0E1B36, 0xFF0B1122 },
+            new float[] { 0f, 0.52f, 1f }, Shader.TileMode.CLAMP);
+        schaleCyanGlow = new RadialGradient(0f, 0f, unitGlowR,
+            new int[] { 0x7A38BDF8, 0x26128AFA, 0x00128AFA }, new float[] { 0f, 0.52f, 1f }, Shader.TileMode.CLAMP);
+        schaleRoseGlow = new RadialGradient(0f, 0f, unitGlowR,
+            new int[] { 0x7AF04E6B, 0x24C03558, 0x00C03558 }, new float[] { 0f, 0.52f, 1f }, Shader.TileMode.CLAMP);
+        schaleHaloSweep = new SweepGradient(0f, 0f,
+            new int[] { 0xFF72DAFF, 0xFFFFFFFF, 0xFFFFD666, 0xFFF04E6B, 0xFF72DAFF }, null);
+        float scanBand = 46f * density;
+        schaleScanShader = new LinearGradient(0f, -scanBand, 0f, scanBand,
+            new int[] { 0x0072DAFF, 0x4472DAFF, 0x0072DAFF }, new float[] { 0f, 0.5f, 1f }, Shader.TileMode.CLAMP);
+        schaleBarShader = new LinearGradient(0f, 0f, Math.max(120f * density, w * 0.45f), 0f,
+            new int[] { 0xFF128AFA, 0xFF72DAFF, 0xFFF04E6B }, new float[] { 0f, 0.55f, 1f }, Shader.TileMode.CLAMP);
+
+        orbitalBgShader = new LinearGradient(0f, 0f, 0f, h,
+            new int[] { 0xFF06090F, 0xFF0B121B, 0xFF0F1922 },
+            new float[] { 0f, 0.62f, 1f }, Shader.TileMode.CLAMP);
+        float limbR = Math.max(w, h) * 1.05f;
+        orbitalLimbShader = new RadialGradient(0f, 0f, limbR,
+            new int[] { 0xFF182530, 0xFF0E151D }, new float[] { 0.55f, 1f }, Shader.TileMode.CLAMP);
+        orbitalRimShader = new LinearGradient(-w * 0.6f, 0f, w * 0.6f, 0f,
+            new int[] { 0x00000000, 0xAA4FD1C5, 0x88EAB308, 0x00000000 },
+            new float[] { 0f, 0.36f, 0.66f, 1f }, Shader.TileMode.CLAMP);
+        orbitalAmberGlow = new RadialGradient(0f, 0f, unitGlowR,
+            new int[] { 0xCCFFB84D, 0x44FF6B35, 0x00FF6B35 }, new float[] { 0f, 0.48f, 1f }, Shader.TileMode.CLAMP);
+        orbitalTealGlow = new RadialGradient(0f, 0f, unitGlowR,
+            new int[] { 0xAA5EEAD4, 0x262DD4BF, 0x002DD4BF }, new float[] { 0f, 0.55f, 1f }, Shader.TileMode.CLAMP);
+    }
+
+    private void drawSchaleShittim(Canvas canvas, int w, int h)
+    {
+        ensureExtraShaders(w, h);
+        float t = timeSec;
+        boolean isPort = h > w;
+
+        float exitP = ramp(t, 2.70f, 0.50f);
+        float masterAlpha = 1f - easeInOutCubic(exitP);
+        if (masterAlpha <= 0.004f) return;
+
+        float camScale = 1f + 0.024f * clamp01(t / 3.20f) + 0.025f * easeOutCubic(exitP);
+        bgPaint.setShader(schaleBgShader);
+        bgPaint.setAlpha((int) (255f * masterAlpha));
+        canvas.drawRect(0f, 0f, w, h, bgPaint);
+        bgPaint.setShader(null);
+
+        // Ambient corner dual halos (Arona cyan / Plana rose)
+        float openP = easeOutCubic(ramp(t, 0f, 0.55f));
+        drawGlow(canvas, w * 0.22f, h * 0.30f, Math.max(w, h) * 0.36f, schaleCyanGlow, (int) (130f * openP * masterAlpha));
+        drawGlow(canvas, w * 0.78f, h * 0.68f, Math.max(w, h) * 0.36f, schaleRoseGlow, (int) (120f * openP * masterAlpha));
+
+        canvas.save();
+        canvas.scale(camScale, camScale, w * 0.5f, h * 0.45f);
+
+        // Blueprint drafting crosshairs
+        float step = 46f * density;
+        float arm = 3.2f * density;
+        gridPaint.setColor(0xFF72DAFF);
+        gridPaint.setAlpha((int) (24f * openP * masterAlpha));
+        for (float gx = step * 0.5f; gx < w; gx += step)
+        {
+            for (float gy = step * 0.5f; gy < h; gy += step)
+            {
+                canvas.drawLine(gx - arm, gy, gx + arm, gy, gridPaint);
+                canvas.drawLine(gx, gy - arm, gx, gy + arm, gridPaint);
+            }
+        }
+
+        // Retracting diagonal cyan/crimson corner shutters
+        float shutterOut = easeOutQuart(ramp(t, 0.04f, 0.52f));
+        float shShift = shutterOut * w * 0.26f;
+        fillPaint.setShader(null);
+        fillPaint.setColor(0xFF128AFA);
+        fillPaint.setAlpha((int) (46f * (1f - shutterOut * 0.55f) * masterAlpha));
+        extraPath.reset();
+        extraPath.moveTo(-shShift, 0f);
+        extraPath.lineTo(w * 0.24f - shShift, 0f);
+        extraPath.lineTo(-shShift, h * 0.34f);
+        extraPath.close();
+        canvas.drawPath(extraPath, fillPaint);
+
+        fillPaint.setColor(0xFFF04E6B);
+        fillPaint.setAlpha((int) (42f * (1f - shutterOut * 0.55f) * masterAlpha));
+        extraPath.reset();
+        extraPath.moveTo(w + shShift, h);
+        extraPath.lineTo(w * 0.74f + shShift, h);
+        extraPath.lineTo(w + shShift, h * 0.64f);
+        extraPath.close();
+        canvas.drawPath(extraPath, fillPaint);
+
+        // Floating Shittim glyphs (O + X Δ)
+        float glyphP = easeOutCubic(ramp(t, 0.35f, 0.55f));
+        if (glyphP > 0f)
+        {
+            reticlePaint.setStrokeCap(Paint.Cap.ROUND);
+            reticlePaint.setStrokeWidth(Math.max(1.2f, 1.4f * density));
+            for (int i = 0; i < schaleGlyphX.length; i++)
+            {
+                float driftY = (float) Math.sin(t * 2.2f + i * 1.1f) * 5f * density;
+                float gx = schaleGlyphX[i] * w;
+                float gy = schaleGlyphY[i] * h + driftY;
+                float sz = schaleGlyphSz[i] * density;
+                int kind = schaleGlyphKind[i];
+                reticlePaint.setColor(kind == 0 ? 0xFFF04E6B : (kind == 3 ? 0xFFFFD666 : 0xFF72DAFF));
+                reticlePaint.setAlpha((int) (96f * glyphP * masterAlpha));
+                if (kind == 0)
+                {
+                    canvas.drawCircle(gx, gy, sz * 0.65f, reticlePaint);
+                }
+                else if (kind == 1)
+                {
+                    canvas.drawLine(gx - sz * 0.6f, gy, gx + sz * 0.6f, gy, reticlePaint);
+                    canvas.drawLine(gx, gy - sz * 0.6f, gx, gy + sz * 0.6f, reticlePaint);
+                }
+                else if (kind == 2)
+                {
+                    float d = sz * 0.48f;
+                    canvas.drawLine(gx - d, gy - d, gx + d, gy + d, reticlePaint);
+                    canvas.drawLine(gx + d, gy - d, gx - d, gy + d, reticlePaint);
+                }
+                else
+                {
+                    extraPath.reset();
+                    extraPath.moveTo(gx, gy - sz * 0.68f);
+                    extraPath.lineTo(gx + sz * 0.62f, gy + sz * 0.52f);
+                    extraPath.lineTo(gx - sz * 0.62f, gy + sz * 0.52f);
+                    extraPath.close();
+                    canvas.drawPath(extraPath, reticlePaint);
+                }
+            }
+            reticlePaint.setStrokeCap(Paint.Cap.SQUARE);
+            reticlePaint.setStrokeWidth(2.0f * density);
+        }
+
+        float cx = w * 0.5f;
+        float cy = isPort ? h * 0.41f : h * 0.43f;
+        float haloR = Math.min(isPort ? w * 0.25f : h * 0.23f, 108f * density);
+
+        // Dual-layer rotating Halo ring
+        float haloIn = overshoot(ramp(t, 0.14f, 0.62f), 1.35f);
+        if (haloIn > 0f)
+        {
+            float r = haloR * haloIn;
+            ringStrokePaint.setShader(schaleHaloSweep);
+            ringStrokePaint.setStrokeWidth(Math.max(2.2f, 3.0f * density));
+            ringStrokePaint.setAlpha((int) (235f * clamp01(haloIn) * masterAlpha));
+            canvas.save();
+            canvas.translate(cx, cy);
+            canvas.rotate(t * 28f);
+            canvas.scale(1f, 0.90f);
+            canvas.drawCircle(0f, 0f, r, ringStrokePaint);
+            canvas.restore();
+            ringStrokePaint.setShader(null);
+
+            orbitPaint.setColor(0xFF72DAFF);
+            orbitPaint.setAlpha((int) (130f * clamp01(haloIn) * masterAlpha));
+            canvas.save();
+            canvas.translate(cx, cy);
+            canvas.rotate(-t * 18f);
+            canvas.drawCircle(0f, 0f, r * 1.24f, orbitPaint);
+            canvas.restore();
+        }
+
+        // Arona (left) & Plana (right) etched crests gliding inward
+        float crestP = easeOutCubic(ramp(t, 0.34f, 0.72f));
+        if (crestP > 0f)
+        {
+            float crestSize = haloR * (isPort ? 1.12f : 1.22f);
+            float spreadX = haloR * (isPort ? 0.66f : 0.92f) + (1f - crestP) * 34f * density;
+            float bob = (float) Math.sin(t * 2.8f) * 3.5f * density;
+            int ba = (int) (225f * crestP * masterAlpha);
+
+            if (aronaBitmap != null && !aronaBitmap.isRecycled())
+            {
+                drawGlow(canvas, cx - spreadX, cy + bob, crestSize * 0.66f, schaleCyanGlow, (int) (110f * crestP * masterAlpha));
+                bmpPaint.setAlpha(ba);
+                srcRect.set(0, 0, aronaBitmap.getWidth(), aronaBitmap.getHeight());
+                float half = crestSize * 0.5f;
+                dstRect.set(cx - spreadX - half, cy + bob - half, cx - spreadX + half, cy + bob + half);
+                canvas.drawBitmap(aronaBitmap, srcRect, dstRect, bmpPaint);
+            }
+            if (planaBitmap != null && !planaBitmap.isRecycled())
+            {
+                drawGlow(canvas, cx + spreadX, cy - bob, crestSize * 0.66f, schaleRoseGlow, (int) (110f * crestP * masterAlpha));
+                bmpPaint.setAlpha(ba);
+                srcRect.set(0, 0, planaBitmap.getWidth(), planaBitmap.getHeight());
+                float half = crestSize * 0.5f;
+                dstRect.set(cx + spreadX - half, cy - bob - half, cx + spreadX + half, cy - bob + half);
+                canvas.drawBitmap(planaBitmap, srcRect, dstRect, bmpPaint);
+            }
+        }
+
+        // Central Shittim tablet bezel & single cyan scanline sweep
+        float frameP = easeOutCubic(ramp(t, 0.28f, 0.48f));
+        float fw = Math.min(w * 0.78f, haloR * 3.4f);
+        float fh = haloR * 2.0f;
+        if (frameP > 0f)
+        {
+            reticlePaint.setColor(0xFF72DAFF);
+            reticlePaint.setAlpha((int) (118f * frameP * masterAlpha));
+            drawReticleCorners(canvas, cx, cy, Math.max(haloR * 1.1f, fw * 0.48f) * mix(1.18f, 1.0f, frameP), 14f * density);
+        }
+        float scanP = ramp(t, 0.65f, 0.95f);
+        if (scanP > 0f && scanP < 1f)
+        {
+            float sy = mix(cy - fh * 0.65f, cy + fh * 0.65f, easeInOutCubic(scanP));
+            fillPaint.setShader(schaleScanShader);
+            fillPaint.setAlpha((int) (200f * masterAlpha));
+            canvas.save();
+            canvas.translate(0f, sy);
+            canvas.drawRect(cx - fw * 0.52f, -46f * density, cx + fw * 0.52f, 46f * density, fillPaint);
+            canvas.restore();
+            fillPaint.setShader(null);
+        }
+
+        // Title + Tagline + Dual-accent progress hairline
+        float textP = easeOutCubic(ramp(t, 0.95f, 0.58f));
+        if (textP > 0f)
+        {
+            float textY = cy + haloR * 1.48f + (1f - textP) * 10f * density;
+            float ruleW = 48f * density * textP;
+            fillPaint.setShader(null);
+            fillPaint.setColor(0xFF72DAFF);
+            fillPaint.setAlpha((int) (230f * textP * masterAlpha));
+            canvas.drawRect(cx - ruleW, textY - 30f * density, cx, textY - 28f * density, fillPaint);
+            fillPaint.setColor(0xFFF04E6B);
+            canvas.drawRect(cx, textY - 30f * density, cx + ruleW, textY - 28f * density, fillPaint);
+
+            titlePaint.setTextAlign(Paint.Align.CENTER);
+            titlePaint.setColor(0xFFF2F8FF);
+            titlePaint.setTextSize(Math.min(22f * density, Math.max(15f * density, w * 0.028f)));
+            titlePaint.setLetterSpacing(mix(0.32f, 0.16f, textP));
+            titlePaint.setAlpha((int) (255f * textP * masterAlpha));
+            canvas.drawText("SCHALE · 什亭之匣", cx, textY, titlePaint);
+
+            float tagP = easeOutCubic(ramp(t, 1.18f, 0.48f));
+            if (tagP > 0f)
+            {
+                titlePaint.setColor(0xFFAAD8FF);
+                titlePaint.setLetterSpacing(0.06f);
+                float tagSz = Math.min(13.5f * density, Math.max(11f * density, w * 0.019f));
+                titlePaint.setTextSize(tagSz);
+                while (tagSz > 10f * density && titlePaint.measureText(tagline) > w * 0.84f)
+                {
+                    tagSz -= 0.8f * density;
+                    titlePaint.setTextSize(tagSz);
+                }
+                titlePaint.setAlpha((int) (235f * tagP * masterAlpha));
+                canvas.drawText(tagline, cx, textY + 24f * density, titlePaint);
+            }
+
+            float barW = Math.min(isPort ? w * 0.68f : w * 0.40f, 340f * density);
+            float barX = cx - barW * 0.5f;
+            float barY = textY + 46f * density;
+            fillPaint.setColor(0xFF28426B);
+            fillPaint.setAlpha((int) (140f * masterAlpha));
+            canvas.drawRect(barX, barY, barX + barW, barY + 2.4f * density, fillPaint);
+            fillPaint.setShader(schaleBarShader);
+            fillPaint.setAlpha((int) (250f * masterAlpha));
+            canvas.drawRect(barX, barY, barX + barW * clamp01(t / 2.75f), barY + 2.4f * density, fillPaint);
+            fillPaint.setShader(null);
+        }
+
+        canvas.restore();
+
+        // Corner telemetry & skip hint
+        float padL = Math.max(18f * density, getPaddingLeft() + 14f * density);
+        float padR = Math.max(18f * density, getPaddingRight() + 14f * density);
+        float topY = Math.max(24f * density, getPaddingTop() + 14f * density);
+        float botY = Math.max(22f * density, getPaddingBottom() + 14f * density);
+        monoPaint.setLetterSpacing(0.10f);
+        monoPaint.setColor(0xFF8FB8E6);
+        monoPaint.setAlpha((int) (185f * openP * masterAlpha));
+        monoPaint.setTextAlign(Paint.Align.LEFT);
+        canvas.drawText("SHITTIM CHEST · OS", padL, topY + 10f * density, monoPaint);
+        canvas.drawText("RIMWORLD " + versionLabel.toUpperCase(java.util.Locale.US), padL, h - botY, monoPaint);
+
+        monoPaint.setTextAlign(Paint.Align.RIGHT);
+        if (t >= 0.45f) { monoPaint.setColor(0xFF72DAFF); canvas.drawText("CORE · CLR   OK", w - padR, topY + 10f * density, monoPaint); }
+        if (t >= 0.75f) { monoPaint.setColor(0xFF7EE0B5); canvas.drawText("VULKAN       OK", w - padR, topY + 26f * density, monoPaint); }
+        if (t >= 1.08f) { monoPaint.setColor(0xFFFFD666); canvas.drawText("SYNC   100%", w - padR, topY + 42f * density, monoPaint); }
+        monoPaint.setColor(0xFF9AC0E8);
+        monoPaint.setAlpha((int) (175f * masterAlpha));
+        canvas.drawText("轻点任意处跳过", w - padR, h - botY, monoPaint);
+    }
+
+    private void drawOrbitalDrop(Canvas canvas, int w, int h)
+    {
+        ensureExtraShaders(w, h);
+        float t = timeSec;
+        boolean isPort = h > w;
+
+        float exitP = ramp(t, 2.35f, 0.45f);
+        float masterAlpha = 1f - easeInOutCubic(exitP);
+        if (masterAlpha <= 0.004f) return;
+
+        bgPaint.setShader(orbitalBgShader);
+        bgPaint.setAlpha((int) (255f * masterAlpha));
+        canvas.drawRect(0f, 0f, w, h, bgPaint);
+        bgPaint.setShader(null);
+
+        // Starfield
+        float starsIn = easeOutCubic(ramp(t, 0f, 0.45f));
+        fillPaint.setShader(null);
+        for (int i = 0; i < bgStarX.length; i++)
+        {
+            float a = (0.20f + 0.55f * (0.5f + 0.5f * (float) Math.sin(t * 2.8f + bgStarPh[i]))) * starsIn * masterAlpha;
+            fillPaint.setColor(i % 5 == 0 ? 0xFF99F6E4 : 0xFFE2E8F0);
+            fillPaint.setAlpha((int) (255f * a));
+            canvas.drawCircle(bgStarX[i] * w, bgStarY[i] * h * 0.72f, bgStarR[i], fillPaint);
+        }
+
+        // Curved planet limb with atmospheric rim
+        float limbR = Math.max(w, h) * 1.05f;
+        float lx = w * 0.5f;
+        float ly = h * 0.80f + limbR;
+        canvas.save();
+        canvas.translate(lx, ly);
+        fillPaint.setShader(orbitalLimbShader);
+        fillPaint.setAlpha((int) (255f * masterAlpha));
+        canvas.drawCircle(0f, 0f, limbR, fillPaint);
+        fillPaint.setShader(null);
+        ringStrokePaint.setShader(orbitalRimShader);
+        ringStrokePaint.setStrokeWidth(Math.max(2f, 2.6f * density));
+        ringStrokePaint.setAlpha((int) (210f * masterAlpha));
+        canvas.drawCircle(0f, 0f, limbR, ringStrokePaint);
+        ringStrokePaint.setShader(null);
+        canvas.restore();
+
+        // Landing beacon coordinates
+        float landX = w * 0.5f;
+        float landY = isPort ? h * 0.56f : h * 0.55f;
+        float startX = w * 0.90f;
+        float startY = h * 0.04f;
+        float ctrlX = w * 0.66f;
+        float ctrlY = h * 0.14f;
+
+        // Subtle predicted trajectory dashed curve
+        float arcP = easeOutCubic(ramp(t, 0.06f, 0.45f));
+        if (arcP > 0f)
+        {
+            extraPath.reset();
+            extraPath.moveTo(startX, startY);
+            extraPath.quadTo(ctrlX, ctrlY, landX, landY);
+            orbitPaint.setColor(0xFF5EEAD4);
+            orbitPaint.setAlpha((int) (68f * arcP * masterAlpha));
+            canvas.drawPath(extraPath, orbitPaint);
+        }
+
+        // Burning atmospheric drop-pod entry (0.24s .. 1.02s)
+        float dropP = ramp(t, 0.24f, 0.78f);
+        if (dropP > 0f && dropP <= 1f)
+        {
+            float e = dropP * dropP;
+            float u = 1f - e;
+            float px = u * u * startX + 2f * u * e * ctrlX + e * e * landX;
+            float py = u * u * startY + 2f * u * e * ctrlY + e * e * landY;
+            float tailE = Math.max(0f, e - 0.28f);
+            float tu = 1f - tailE;
+            float tx = tu * tu * startX + 2f * tu * tailE * ctrlX + tailE * tailE * landX;
+            float ty = tu * tu * startY + 2f * tu * tailE * ctrlY + tailE * tailE * landY;
+
+            hairlinePaint.setColor(0xFFFFB84D);
+            hairlinePaint.setStrokeWidth(Math.max(2.6f, 3.6f * density));
+            hairlinePaint.setAlpha((int) (210f * masterAlpha));
+            canvas.drawLine(tx, ty, px, py, hairlinePaint);
+            hairlinePaint.setColor(0xFFFFFFFF);
+            hairlinePaint.setStrokeWidth(Math.max(1.2f, 1.8f * density));
+            canvas.drawLine(mix(tx, px, 0.45f), mix(ty, py, 0.45f), px, py, hairlinePaint);
+            hairlinePaint.setStrokeWidth(Math.max(1f, 1.0f * density));
+
+            drawGlow(canvas, px, py, 30f * density, orbitalAmberGlow, (int) (220f * masterAlpha));
+            fillPaint.setShader(null);
+            fillPaint.setColor(0xFFFFF8E1);
+            fillPaint.setAlpha((int) (255f * masterAlpha));
+            canvas.drawCircle(px, py, 3.8f * density, fillPaint);
+        }
+
+        // Impact shockwave rings + beacon flash (1.00s ..)
+        float hitP = ramp(t, 1.00f, 0.65f);
+        if (hitP > 0f)
+        {
+            float wave1 = easeOutCubic(hitP);
+            float r1 = mix(8f * density, (isPort ? w * 0.34f : h * 0.34f), wave1);
+            ringStrokePaint.setColor(0xFFFFB84D);
+            ringStrokePaint.setStrokeWidth(Math.max(1.4f, 2.8f * density * (1f - wave1 * 0.6f)));
+            ringStrokePaint.setAlpha((int) (210f * (1f - wave1) * masterAlpha));
+            canvas.drawCircle(landX, landY, r1, ringStrokePaint);
+
+            float hitP2 = ramp(t, 1.12f, 0.72f);
+            if (hitP2 > 0f)
+            {
+                float wave2 = easeOutCubic(hitP2);
+                float r2 = mix(6f * density, (isPort ? w * 0.44f : h * 0.44f), wave2);
+                ringStrokePaint.setColor(0xFF5EEAD4);
+                ringStrokePaint.setStrokeWidth(Math.max(1f, 1.8f * density * (1f - wave2 * 0.5f)));
+                ringStrokePaint.setAlpha((int) (165f * (1f - wave2) * masterAlpha));
+                canvas.drawCircle(landX, landY, r2, ringStrokePaint);
+            }
+
+            if (hitP < 0.45f)
+            {
+                float flash = 1f - (hitP / 0.45f);
+                drawGlow(canvas, landX, landY, 64f * density * (1f + (1f - flash) * 0.6f), orbitalAmberGlow, (int) (235f * flash * masterAlpha));
+            }
+        }
+
+        // Colony beacon reticle & pulsing diamond
+        float lockP = easeOutCubic(ramp(t, 0.96f, 0.42f));
+        if (lockP > 0f)
+        {
+            float pulse = 0.85f + 0.15f * (float) Math.sin(t * 6.5f);
+            drawGlow(canvas, landX, landY, 38f * density * pulse, orbitalTealGlow, (int) (125f * lockP * masterAlpha));
+            reticlePaint.setColor(0xFF5EEAD4);
+            reticlePaint.setAlpha((int) (175f * lockP * masterAlpha));
+            drawReticleCorners(canvas, landX, landY, 34f * density * mix(1.85f, 1.0f, lockP), 10f * density);
+
+            float d = 7.5f * density * lockP;
+            fillPaint.setShader(null);
+            fillPaint.setColor(0xFFFFD166);
+            fillPaint.setAlpha((int) (240f * lockP * masterAlpha));
+            extraPath.reset();
+            extraPath.moveTo(landX, landY - d);
+            extraPath.lineTo(landX + d, landY);
+            extraPath.lineTo(landX, landY + d);
+            extraPath.lineTo(landX - d, landY);
+            extraPath.close();
+            canvas.drawPath(extraPath, fillPaint);
+        }
+
+        // Title & Tagline above horizon
+        float textP = easeOutCubic(ramp(t, 1.12f, 0.55f));
+        if (textP > 0f)
+        {
+            float titleY = isPort ? h * 0.34f : h * 0.33f;
+            float ruleHalf = 36f * density * textP;
+            accentPaint.setColor(0xFFFFB84D);
+            accentPaint.setAlpha((int) (230f * textP * masterAlpha));
+            canvas.drawRect(landX - ruleHalf, titleY - 30f * density, landX + ruleHalf, titleY - 28f * density, accentPaint);
+            accentPaint.setColor(0xFF93C2AC);
+
+            titlePaint.setTextAlign(Paint.Align.CENTER);
+            titlePaint.setColor(0xFFF8FAFC);
+            titlePaint.setTextSize(Math.min(23f * density, Math.max(15f * density, w * 0.030f)));
+            titlePaint.setLetterSpacing(mix(0.32f, 0.16f, textP));
+            titlePaint.setAlpha((int) (255f * textP * masterAlpha));
+            canvas.drawText("ORBITAL DROP · 坠落信标", landX, titleY, titlePaint);
+
+            titlePaint.setColor(0xFF99F6E4);
+            titlePaint.setLetterSpacing(0.06f);
+            float tagSz = Math.min(13.5f * density, Math.max(11f * density, w * 0.019f));
+            titlePaint.setTextSize(tagSz);
+            while (tagSz > 10f * density && titlePaint.measureText(tagline) > w * 0.84f)
+            {
+                tagSz -= 0.8f * density;
+                titlePaint.setTextSize(tagSz);
+            }
+            titlePaint.setAlpha((int) (235f * textP * masterAlpha));
+            canvas.drawText(tagline, landX, titleY + 25f * density, titlePaint);
+        }
+
+        // Bottom landing progress bar & HUD corners
+        float padL = Math.max(18f * density, getPaddingLeft() + 14f * density);
+        float padR = Math.max(18f * density, getPaddingRight() + 14f * density);
+        float topY = Math.max(24f * density, getPaddingTop() + 14f * density);
+        float botY = Math.max(22f * density, getPaddingBottom() + 14f * density);
+        float barW = Math.min(isPort ? w * 0.66f : w * 0.36f, 300f * density);
+        float barX = landX - barW * 0.5f;
+        float barY = landY + 54f * density;
+        fillPaint.setShader(null);
+        fillPaint.setColor(0xFF1F3640);
+        fillPaint.setAlpha((int) (180f * masterAlpha));
+        canvas.drawRect(barX, barY, barX + barW, barY + 2.2f * density, fillPaint);
+        fillPaint.setColor(t >= 1.0f ? 0xFF5EEAD4 : 0xFFFFB84D);
+        fillPaint.setAlpha((int) (245f * masterAlpha));
+        canvas.drawRect(barX, barY, barX + barW * clamp01(t / 2.38f), barY + 2.2f * density, fillPaint);
+
+        monoPaint.setLetterSpacing(0.10f);
+        monoPaint.setColor(0xFF7DD3C7);
+        monoPaint.setAlpha((int) (180f * starsIn * masterAlpha));
+        monoPaint.setTextAlign(Paint.Align.LEFT);
+        canvas.drawText("DROP ZONE · 01", padL, topY + 10f * density, monoPaint);
+        canvas.drawText("BUILD " + versionLabel.toUpperCase(java.util.Locale.US), padL, h - botY, monoPaint);
+
+        monoPaint.setTextAlign(Paint.Align.RIGHT);
+        canvas.drawText("ARM64 · Vulkan", w - padR, topY + 10f * density, monoPaint);
+        monoPaint.setColor(0xFFE2E8F0);
+        monoPaint.setAlpha((int) (170f * masterAlpha));
+        canvas.drawText("轻点任意处跳过", w - padR, h - botY, monoPaint);
     }
 
     private void ensureGeminiShaders(int w, int h)

@@ -129,6 +129,7 @@ typedef struct Event
 #define QUEUE_CAP 4096
 static Event g_queue[QUEUE_CAP];
 static int g_qhead, g_qtail;
+static int g_wake;
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t g_cond = PTHREAD_COND_INITIALIZER;
 
@@ -1515,25 +1516,31 @@ API void glfwPollEvents(void) { drain(); }
 API void glfwWaitEvents(void)
 {
     pthread_mutex_lock(&g_lock);
-    while (g_qhead == g_qtail) pthread_cond_wait(&g_cond, &g_lock);
+    while (g_qhead == g_qtail && !g_wake) pthread_cond_wait(&g_cond, &g_lock);
+    g_wake = 0;
     pthread_mutex_unlock(&g_lock);
     drain();
 }
 API void glfwWaitEventsTimeout(double timeout)
 {
-    struct timespec until;
-    timespec_after(&until, timeout);
     pthread_mutex_lock(&g_lock);
-    while (g_qhead == g_qtail)
+    if (timeout > 0.0 && g_qhead == g_qtail && !g_wake)
     {
-        if (pthread_cond_timedwait(&g_cond, &g_lock, &until) == ETIMEDOUT) break;
+        struct timespec until;
+        timespec_after(&until, timeout);
+        while (g_qhead == g_qtail && !g_wake)
+        {
+            if (pthread_cond_timedwait(&g_cond, &g_lock, &until) == ETIMEDOUT) break;
+        }
     }
+    g_wake = 0;
     pthread_mutex_unlock(&g_lock);
     drain();
 }
 API void glfwPostEmptyEvent(void)
 {
     pthread_mutex_lock(&g_lock);
+    g_wake = 1;
     pthread_cond_broadcast(&g_cond);
     pthread_mutex_unlock(&g_lock);
 }

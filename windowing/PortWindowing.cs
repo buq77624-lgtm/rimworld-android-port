@@ -418,6 +418,7 @@ namespace PortWindowing
 		private PhysicalSize surfaceSize;
 		private LogicalSize logicalSize;
 		private long frameCounter;
+		private volatile bool hasPresented;
 
 		private string title;
 		private bool disposed;
@@ -480,7 +481,7 @@ namespace PortWindowing
 		public IMonitor CurrentMonitor => monitor;
 		public SurfaceHandle Surface { get { lock (surfaceLock) return surface; } }
 		public bool ShouldPresent { get { lock (surfaceLock) return !disposed && surface != null && !surfaceSize.IsZero; } }
-		public bool HasPresented => Interlocked.Read(ref frameCounter) > 0;
+		public bool HasPresented => hasPresented;
 		public IKeyboardState Keyboard => this;
 		public PointerButtons PressedButtons => pressedButtons;
 		public bool CursorVisible { get => cursorVisible; set => cursorVisible = value; }
@@ -874,7 +875,10 @@ namespace PortWindowing
 				can = !disposed && surface != null && !surfaceSize.IsZero;
 			}
 			ulong id = (ulong)Interlocked.Increment(ref frameCounter);
-			return MakePresentScope(id, can);
+			var scope = MakePresentScope(id, can);
+			// Mark splash readiness only on the first eligible surface, matching 1.7.5041 IWindow.HasPresented.
+			if (can && !hasPresented) hasPresented = true;
+			return scope;
 		}
 
 		public void RequestRedraw()
