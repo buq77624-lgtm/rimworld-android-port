@@ -59,14 +59,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
-/**
- * Port17 Spatial Editorial Glass Launcher (inspired by ignoredone.space + Arknights tactical precision):
- *  - Full-bleed tab-reactive ambient dot-matrix & warm-gold backdrop
- *  - Minimal architectural top bar + floating bottom liquid-glass pill dock (no heavy settings sidebar)
- *  - 2-column Bento grid layout across all 5 workspaces
- *  - Isolated ":launcher" process (~79 MB PSS), zero black-screen game import, multi-version + bound modpacks,
- *    save importer, offline ModPrep v16 precompiler, live progress sheets, and Arknights-style launch splash.
- */
+/** Launcher UI lives in :launcher, isolated from the game runtime. */
 public final class LauncherActivity extends Activity
 {
     static final String EXTRA_OPEN_TAB = "open_tab";
@@ -138,6 +131,10 @@ public final class LauncherActivity extends Activity
     private String aiDetectedProvider = "";
     private List<String> discoveredAiModels = new ArrayList<String>();
     private boolean showAllAiMods = false;
+    private android.graphics.Bitmap colonyArt;
+    private String colonyAsset;
+    private volatile String loadingColonyAsset;
+    private LaunchPanorama currentPanorama;
     private android.graphics.Bitmap geminiAvatarBmp;
     private int geminiPokeIdx = 0;
     private android.graphics.Bitmap baAronaBmp;
@@ -148,7 +145,7 @@ public final class LauncherActivity extends Activity
     private static final String[] BA_POKE_LINES_ARONA = {
         "老师，什亭之匣已就绪——今天打算开启哪个殖民地存档呢？",
         "晴空高对比界面已加载，模组与排序状态都在掌控之中哦～",
-        "已确认 1.7.5036 环境兼容，点按右侧即可切换普拉娜暗色主题。",
+        "点按右侧可切换普拉娜暗色主题。",
         "零报错开局是最棒的汇报！需要重排模组或下载工坊内容随时吩咐～"
     };
 
@@ -189,7 +186,7 @@ public final class LauncherActivity extends Activity
     {
         @Override public void run()
         {
-            if (isFinishing() || isDestroyed()) return;
+            if (!launcherResumed || isFinishing() || isDestroyed()) return;
             boolean nowRunning = AiTranslateService.running;
             if (AiTranslateService.latestScanResult != null && AiTranslateService.latestScanResult != lastAiScan)
             {
@@ -340,11 +337,12 @@ public final class LauncherActivity extends Activity
     private volatile boolean workshopPollInFlight = false;
     private final ExecutorService wsPollWorker = Executors.newSingleThreadExecutor();
 
+    private boolean pendingModRefresh;
     private final Runnable workshopPollTicker = new Runnable()
     {
         @Override public void run()
         {
-            if (isFinishing() || isDestroyed()) return;
+            if (!launcherResumed || isFinishing() || isDestroyed()) return;
             if (workshopPollInFlight)
             {
                 uiHandler.postDelayed(this, 600L);
@@ -379,6 +377,10 @@ public final class LauncherActivity extends Activity
                         @Override public void run()
                         {
                             if (isFinishing() || isDestroyed()) return;
+                            if (!launcherResumed) {
+                                if (dirty) pendingModRefresh = true;
+                                return;
+                            }
                             if (dirty)
                             {
                                 refreshStatsAsync();
@@ -418,9 +420,16 @@ public final class LauncherActivity extends Activity
                                     if (wsWorkspaceBuilt) updateWorkshopTabInPlace();
                                     else renderActiveTab();
                                 }
-                                else if (activeTab == TAB_HOME)
+                                else if (activeTab == TAB_HOME && !(getCurrentFocus() instanceof EditText))
                                 {
-                                    if (!(getCurrentFocus() instanceof EditText)) renderActiveTab();
+                                    // Byte counts and transfer rates only affect the header. Do not
+                                    // rebuild the overview or interrupt a drag on each download poll.
+                                    boolean busy = svcRunning && wsSnapshot != null && wsSnapshot.busy;
+                                    String account = wsSnapshot == null ? "" : wsSnapshot.account;
+                                    if (homeWorkshopBusy != busy || homeWorkshopOnline != svcRunning ||
+                                        !TextUtils.equals(homeWorkshopAccount, account) ||
+                                        homeWorkshopUpdates != LauncherBackend.countWorkshopOutdated(wsSnapshot))
+                                        renderActiveTab();
                                 }
                             }
                             if (shouldTick)
@@ -511,6 +520,16 @@ public final class LauncherActivity extends Activity
     private LinearLayout workshopViewportContainer;
     private View dockScrimRef;
     private FrameLayout dockFrameRef;
+    private HomeLayout layoutDraft;
+    private HomeEditor board;
+    private View editStrip;
+    private static final String[] CARDS = { "启用模组", "游戏存档", "可用内存", "智能汉化", "创意工坊", "数据目录" };
+    private MovableGrid dashboard;
+    private TextView homeAiCount, homeAiHint;
+    private int homeWorkshopUpdates;
+    private boolean homeWorkshopOnline, homeWorkshopBusy;
+    private String homeWorkshopAccount = "";
+    private boolean homeRefreshDeferred;
     private HorizontalScrollView dockScrollRef;
     private LaunchSplashOverlay splashOverlayRef;
 
@@ -673,6 +692,7 @@ public final class LauncherActivity extends Activity
     protected void onNewIntent(Intent intent)
     {
         super.onNewIntent(intent);
+        layoutDraft = null;
         setIntent(intent);
         if (intent != null)
         {
@@ -687,6 +707,12 @@ public final class LauncherActivity extends Activity
     {
         super.onResume();
         launcherResumed = true;
+        if (activeTab == TAB_HOME && currentPanorama != null) requestColonyArt();
+        if (pendingModRefresh) {
+            pendingModRefresh = false;
+            refreshModIndexAsync(true);
+            refreshLocalWorkshopDirsAsync();
+        }
         activeInstanceRef = new WeakReference<LauncherActivity>(this);
         LauncherTaskManager.addListener(taskListener);
         refreshStatsAsync();
@@ -715,7 +741,7 @@ public final class LauncherActivity extends Activity
         {
             renderActiveTab();
         }
-        if (AiTranslateService.running)
+        if (AiTranslateService.running || lastKnownAiBgRunning)
         {
             uiHandler.removeCallbacks(aiPollTicker);
             uiHandler.postDelayed(aiPollTicker, 350L);
@@ -748,12 +774,17 @@ public final class LauncherActivity extends Activity
         {
             modThumbCache.evictAll();
             wsThumbCache.evictAll();
+            if (!launcherResumed) {
+                colonyArt = null;
+                if (currentPanorama != null) currentPanorama.setImage(null);
+            }
         }
     }
 
     @Override
     protected void onDestroy()
     {
+        layoutDraft = null;
         if (countedAlive)
         {
             aliveInstances.decrementAndGet();
@@ -855,6 +886,7 @@ public final class LauncherActivity extends Activity
     public void onConfigurationChanged(android.content.res.Configuration newConfig)
     {
         super.onConfigurationChanged(newConfig);
+
         if (isFinishing() || isDestroyed()) return;
         android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
         int curW = Math.round(dm.widthPixels / Math.max(0.5f, dm.density));
@@ -1263,6 +1295,10 @@ public final class LauncherActivity extends Activity
     {
         if (activeTab != idx)
         {
+            if (layoutDraft != null) {
+                layoutDraft.save(getSharedPreferences(PREFS, MODE_PRIVATE));
+                layoutDraft = null;
+            }
             final int dir = idx > activeTab ? 1 : -1;
             activeTab = idx;
             if (swipeFrame != null) swipeFrame.resetChildren();
@@ -1388,7 +1424,10 @@ public final class LauncherActivity extends Activity
                     perfProfileEnsured = true;
                 }
                 LauncherBackend.DashboardStats result = null;
-                try { result = LauncherBackend.collectStats(appCtx); }
+                try {
+                    LauncherBackend.installBundledTPS(appCtx);
+                    result = LauncherBackend.collectStats(appCtx);
+                }
                 catch (RuntimeException e) { android.util.Log.w("RimeGua", "Launcher statistics unavailable", e); }
                 final LauncherBackend.WorkshopStateSnapshot wsBg = LauncherBackend.readWorkshopState(appCtx);
                 final LauncherBackend.DashboardStats fresh = result;
@@ -1457,7 +1496,7 @@ public final class LauncherActivity extends Activity
     private boolean isShortHeight() { return windowHeightDp() < 480f; }
     private float pageSideMarginDp()
     {
-        if (isPhonePortrait()) return 10f;
+        if (isPhonePortrait()) return 14f;
         if (isPhoneLandscape()) return 14f;
         float w = windowWidthDp();
         if (w >= 840f) return 28f;
@@ -1535,6 +1574,7 @@ public final class LauncherActivity extends Activity
         opts.add("导出诊断日志");
         opts.add("设备与内存状态");
         opts.add("开源组件与许可声明");
+        opts.add("自定义首页");
         LauncherUi.showAppleChoiceListDialog(this, "更多工具", "常用功能、主题风格与系统状态：", opts, -1, new LauncherUi.ChoiceListener()
         {
             @Override public void onPick(int index)
@@ -1547,17 +1587,36 @@ public final class LauncherActivity extends Activity
                 else if (index == 5) runExportLogsFlow();
                 else if (index == 6) showMemoryStatusDialog();
                 else if (index == 7) showOpenSourceDialog();
+                else if (index == 8) showLayoutMenu();
             }
         });
+    }
+
+    private boolean arranging() { return (dashboard != null && dashboard.isDragging()) || (board != null && board.dragging()); }
+
+    private void showLayoutMenu() {
+        if (activeTab != TAB_HOME) switchTab(TAB_HOME);
+        layoutDraft = new HomeLayout(getSharedPreferences(PREFS, MODE_PRIVATE));
+        renderActiveTab();
+    }
+
+    private void finishLayout(boolean save) {
+        if (save && layoutDraft != null) layoutDraft.save(getSharedPreferences(PREFS, MODE_PRIVATE));
+        layoutDraft = null;
+        renderActiveTab();
     }
 
     private void buildRootView()
     {
         stopTaskPillIndetAnim();
+        if (dockAnim != null) { dockAnim.cancel(); dockAnim = null; }
+        dashboard = null;
+        homeRefreshDeferred = false;
         dockScrimRef = null;
         guideOverlayRef = null;
         guideTargetTopBar = null;
         guideTargetHero = null;
+        currentPanorama = null;
         guideTargetVerHeader = null;
         guideTargetModsBar = null;
         guideTargetWsCard = null;
@@ -1904,7 +1963,7 @@ public final class LauncherActivity extends Activity
         {
             @Override public int currentIndex() { return activeTab; }
             @Override public int pageCount() { return 6; }
-            @Override public boolean swipeAllowed() { return pickedUpModNorm == null && !isFinishing(); }
+            @Override public boolean swipeAllowed() { return layoutDraft == null && pickedUpModNorm == null && !isFinishing(); }
             @Override public void onSwipeProgress(float pos)
             {
                 if (backdrop != null) backdrop.setPagePosition(pos);
@@ -2101,7 +2160,7 @@ public final class LauncherActivity extends Activity
         updateDockSelection();
         updateHeaderAndDockMeta();
         updateHeaderTaskPill();
-        dockFrame.post(new Runnable() { @Override public void run() { setDockIndicatorPosition(activeTab); } });
+        dockFrame.post(() -> { if (dock == dockRow) setDockIndicatorPosition(activeTab); });
     }
 
     // ---- Top-Right Live Progress Capsule & Unified Task Center ----
@@ -2237,7 +2296,7 @@ public final class LauncherActivity extends Activity
         }
 
         boolean aiActive = AiTranslateService.running;
-        boolean wsBusyActive = isProcessRunning(":workshop") && wsSnapshot != null && wsSnapshot.busy;
+        boolean wsBusyActive = wsServiceKnownRunning && wsSnapshot != null && wsSnapshot.busy;
         int activeTotal = running.size() + (aiActive ? 1 : 0) + (wsBusyActive ? 1 : 0);
 
         if (activeTotal > 0)
@@ -2475,7 +2534,7 @@ public final class LauncherActivity extends Activity
 
         List<LauncherTaskManager.TaskItem> items = LauncherTaskManager.snapshot();
         boolean aiActive = AiTranslateService.running;
-        boolean wsBusyActive = isProcessRunning(":workshop") && wsSnapshot != null && wsSnapshot.busy;
+        boolean wsBusyActive = wsServiceKnownRunning && wsSnapshot != null && wsSnapshot.busy;
         int runningCnt = (aiActive ? 1 : 0) + (wsBusyActive ? 1 : 0);
         for (LauncherTaskManager.TaskItem it : items)
         {
@@ -2899,7 +2958,7 @@ public final class LauncherActivity extends Activity
         }
         setDockBadge(TAB_VER, stats.saveCount > 0 ? String.valueOf(stats.saveCount) : "");
         setDockBadge(TAB_MODS, stats.activeModCount > 0 ? String.valueOf(stats.activeModCount) : "");
-        boolean wsUp = isProcessRunning(":workshop");
+        boolean wsUp = wsServiceKnownRunning;
         setDockBadge(TAB_WORKSHOP, wsUp ? (wsSnapshot != null && wsSnapshot.busy ? "下载中" : "在线") : "");
         boolean aiScanBusy = LauncherTaskManager.findRunningByKey("ai_scan") != null;
         setDockBadge(TAB_AI, AiTranslateService.running ? "进行中" : (aiScanBusy ? "扫描中" : (lastAiScan.isEmpty() ? "" : String.valueOf(lastAiScan.size()))));
@@ -3055,6 +3114,7 @@ public final class LauncherActivity extends Activity
     @Override
     public void onBackPressed()
     {
+        if (layoutDraft != null) { finishLayout(false); return; }
         if (guideOverlayRef != null)
         {
             guideOverlayRef.dismissAnimated(false);
@@ -3085,7 +3145,7 @@ public final class LauncherActivity extends Activity
             new GuideSpotlightOverlay.StepSpec(
                 "02 // LAUNCH & PERFORMANCE",
                 "主控制台与性能档位",
-                "点「立即启动」进游戏；右侧「极速 / 均衡 / 省内存」按内存切换运行策略。",
+                "从启动卡进入游戏。下方可切换性能档位，点芯片名称查看保护选项。",
                 "② 启动与性能档位",
                 new String[] { "立即启动", "极速 / 均衡 / 省内存" },
                 false
@@ -3093,9 +3153,9 @@ public final class LauncherActivity extends Activity
             new GuideSpotlightOverlay.StepSpec(
                 "03 // DOCK & SWIPE GESTURE",
                 "底栏导航与左右滑切页",
-                "点下方胶囊栏或空白处左右滑动切页，角标显示存档、模组与待译数。",
+                "左右滑动切页。点首页的「布局」可调整模块位置、宽度和显示内容。",
                 "③ 底栏导航 & 左右滑动",
-                new String[] { "← 左滑 / 右滑 →", "实时角标" },
+                new String[] { "← 左滑 / 右滑 →", "长按拖动" },
                 true
             ),
             new GuideSpotlightOverlay.StepSpec(
@@ -3274,13 +3334,13 @@ public final class LauncherActivity extends Activity
         }
         catch (Throwable ignored)
         {
-            return "0.7.8.30";
+            return "1.0";
         }
     }
 
     private void showOpenSourceDialog()
     {
-        String header = "RimeGua 启动器 v" + appVersionName() + "（适配 RimWorld 1.7.5036 · 非官方 Fork 分支）\n"
+        String header = "RimeGua 启动器 v" + appVersionName() + "（适配 RimWorld " + LauncherBackend.RECOMMENDED_GAME + " · 非官方 Fork 分支）\n"
             + "本项目为上游开源项目 samilry/rimworld-android-port（MIT License）的 Fork 与二次定制版本：\n"
             + "https://github.com/samilry/rimworld-android-port\n"
             + "免费开源，不含任何 RimWorld 游戏本体或素材，需导入玩家自购正版 RimWorld 1.7。\n\n"
@@ -3288,6 +3348,7 @@ public final class LauncherActivity extends Activity
             + "Portions of the materials used to create this content/mod are trademarks and/or copyrighted works of Ludeon Studios Inc. All rights reserved by Ludeon. This content/mod is not official and is not endorsed by Ludeon.\n\n"
             + "【Fork 扩展与借鉴致谢的开源项目】\n"
             + "• samilry/rimworld-android-port (MIT) —— 上游核心移植（CoreCLR / Waylith / Vulkan / PortHooks / PortMobile / PortSetup / PortWorkshop）\n"
+            + "• concord-net/FlClash  首页卡片分层和布局编辑交互参考\n  https://github.com/concord-net/FlClash\n"
             + "• ToumanLin/RimArcho —— 模组智能排序、强/弱拓扑约束与日志语料权重表（observed.json）及多版本/排错参考：\n  https://github.com/ToumanLin/RimArcho\n"
             + "• Inky-Feather/RimCrow —— 双栏模组工作台交互、缩略图预览、依赖高亮、快照与贴图/日志诊断设计参考：\n  https://github.com/Inky-Feather/RimCrow\n"
             + "• AI 智能汉化网络 (RimWorld-Auto-AI-Translation-Core) —— 多 AI 供应商兼容、模组词条扫描与后台智能汉化体验参考：\n  https://github.com/as5611198/RimWorld-Auto-AI-Translation-Core\n"
@@ -3354,6 +3415,13 @@ public final class LauncherActivity extends Activity
 
     private void renderActiveTab()
     {
+        if (activeTab == TAB_HOME && arranging()) { homeRefreshDeferred = true; return; }
+        dashboard = null;
+        homeRefreshDeferred = false;
+        if (editStrip != null) mainShellRef.removeView(editStrip);
+        editStrip = null;
+        board = null;
+        homeAiCount = homeAiHint = null;
         liveAiProgressBar = null;
         liveAiHeadline = null;
         liveAiSubline = null;
@@ -3465,7 +3533,7 @@ public final class LauncherActivity extends Activity
             LinearLayout col = new LinearLayout(this);
             col.setOrientation(LinearLayout.VERTICAL);
             col.setPadding(LauncherUi.dp(this, 14), LauncherUi.dp(this, 10), LauncherUi.dp(this, 14), LauncherUi.dp(this, 8));
-            col.addView(LauncherUi.kicker(this, pal, kickerStr));
+            if (pal.ba) col.addView(LauncherUi.kicker(this, pal, kickerStr));
             TextView t = LauncherUi.text(this, titleStr, 15.5f, pal.label, true);
             t.setPadding(0, LauncherUi.dp(this, 2), 0, 0);
             col.addView(t);
@@ -3479,7 +3547,7 @@ public final class LauncherActivity extends Activity
             LauncherUi.dp(this, phone ? 14 : 16), LauncherUi.dp(this, phone ? 7 : 8));
         LinearLayout left = new LinearLayout(this);
         left.setOrientation(LinearLayout.VERTICAL);
-        left.addView(LauncherUi.kicker(this, pal, kickerStr));
+        if (pal.ba) left.addView(LauncherUi.kicker(this, pal, kickerStr));
         TextView t = LauncherUi.text(this, titleStr, phone ? 15.5f : 17f, pal.label, true);
         t.setPadding(0, LauncherUi.dp(this, phone ? 2 : 3), 0, 0);
         left.addView(t);
@@ -3717,10 +3785,130 @@ public final class LauncherActivity extends Activity
         return cardWrap;
     }
 
+    private TextView singleLine(String value, float size, int color, boolean bold) {
+        TextView t = LauncherUi.text(this, value, size, color, bold);
+        t.setSingleLine(true);
+        t.setHorizontallyScrolling(false);
+        t.setEllipsize(TextUtils.TruncateAt.END);
+        return t;
+    }
+
+    private String currentColonyAsset() {
+        if (pal.ba) return pal.dark ? "colony_plana.png" : "colony_arona.png";
+        if (pal.gemini) return pal.dark ? "colony.png" : "colony_prism.png";
+        return pal.dark ? "colony_camp.png" : "colony_mineral.png";
+    }
+
+    private void requestColonyArt() {
+        final String asset = currentColonyAsset();
+        if (!asset.equals(colonyAsset)) {
+            colonyArt = null;
+            colonyAsset = asset;
+        }
+        if (colonyArt != null || asset.equals(loadingColonyAsset)) return;
+        loadingColonyAsset = asset;
+        final Context context = getApplicationContext();
+        thumbLoader.execute(() -> {
+            if (!asset.equals(loadingColonyAsset)) return;
+            android.graphics.Bitmap image = LauncherUi.loadThemeAssetBitmap(context, asset, 1024);
+            if (image == null && !"colony.png".equals(asset))
+                image = LauncherUi.loadThemeAssetBitmap(context, "colony.png", 1024);
+            final android.graphics.Bitmap decoded = image;
+            uiHandler.post(() -> {
+                if (!asset.equals(loadingColonyAsset)) return;
+                loadingColonyAsset = null;
+                if (isFinishing() || isDestroyed() || !launcherResumed || decoded == null ||
+                    !asset.equals(currentColonyAsset())) return;
+                colonyArt = decoded;
+                if (currentPanorama != null) currentPanorama.setImage(decoded);
+            });
+        });
+    }
+
+    private void addHomeTile(int icon, String value, String hint, int tint, View.OnClickListener action) {
+        String name = CARDS[dashboard.getChildCount()];
+        boolean narrow = windowWidthDp() < 365;
+        int pad = LauncherUi.dp(this, narrow ? 11 : 14);
+        LinearLayout card = LauncherUi.glassCard(this, pal, 0, 0);
+        card.setGravity(Gravity.CENTER_VERTICAL);
+        card.setPadding(pad, LauncherUi.dp(this, 12), pad, LauncherUi.dp(this, 12));
+        TextView title = singleLine(name, 12.5f, pal.secondary, true);
+        Drawable gauge = null;
+        if (!narrow && lastLayoutFontScale <= 1.15f && (icon == PanelIcon.MEMORY || icon == PanelIcon.FILES)) {
+            long free = icon == PanelIcon.MEMORY ? stats.availRamMb : stats.freeStorageMb;
+            long total = icon == PanelIcon.MEMORY ? stats.totalRamMb : stats.totalStorageMb;
+            if (total > 0) gauge = PanelIcon.gauge(pal.separator, tint, LauncherUi.dp(this, 18), (float) free / total);
+        }
+        title.setCompoundDrawables(new PanelIcon(icon, tint, LauncherUi.dp(this, 17)), null, gauge, null);
+        title.setCompoundDrawablePadding(LauncherUi.dp(this, 7));
+        card.addView(title);
+        card.addView(LauncherUi.vGap(this, 7));
+        TextView metric = singleLine(value, 21, pal.label, true);
+        metric.setAutoSizeTextTypeUniformWithConfiguration(13, 22, 1, android.util.TypedValue.COMPLEX_UNIT_SP);
+        metric.setGravity(Gravity.CENTER_VERTICAL);
+        card.addView(metric, new LinearLayout.LayoutParams(-1, LauncherUi.dp(this, 29)));
+        card.addView(LauncherUi.vGap(this, 3));
+        TextView detail = singleLine(hint, 11.5f, pal.secondary, false);
+        card.addView(detail);
+        if (icon == PanelIcon.AI) {
+            homeAiCount = metric;
+            homeAiHint = detail;
+        }
+        card.setContentDescription(name + "，" + value + "，" + hint + "，长按拖动排序");
+        card.setOnClickListener(action);
+        LauncherUi.attachPressMotion(card);
+        dashboard.addTile(card);
+    }
+
+    private View buildHomePanel(boolean phone, SharedPreferences prefs, HomeLayout layout, boolean full) {
+        LinearLayout panel = new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout head = LauncherUi.row(this);
+        head.addView(LauncherUi.text(this, "概览", 17, pal.label, true), new LinearLayout.LayoutParams(0, -2, 1));
+        panel.addView(head);
+        panel.addView(LauncherUi.vGap(this, 9));
+        float width = windowWidthDp();
+        boolean wide = width >= 1080 || (width >= 550 && (width < 720 || full));
+        dashboard = new MovableGrid(this, layout.cards, wide ? 3 : 2, phone ? 9 : 12, pal.accentTint, new MovableGrid.Listener() {
+            public void onOrderChanged(String value) {
+                if (layoutDraft == null) prefs.edit().putString(HomeLayout.CARDS, value).apply();
+            }
+            public void onLift(boolean lifted) {
+                if (!lifted && homeRefreshDeferred) uiHandler.postDelayed(() -> {
+                    if (homeRefreshDeferred && activeTab == TAB_HOME && !isDestroyed() && !isFinishing()) renderActiveTab();
+                }, 240);
+            }
+        });
+        boolean loaded = stats.detailsLoaded;
+        addHomeTile(PanelIcon.MODS, loaded ? stats.activeModCount + " 个" : "…",
+            loaded ? "本地 " + stats.installedModCount + " 个" : "读取中", pal.accent, v -> switchTab(TAB_MODS));
+        addHomeTile(PanelIcon.SAVES, loaded ? stats.saveCount + " 份" : "…",
+            loaded ? LauncherBackend.formatBytes(stats.saveBytes) : "读取中", pal.accent, v -> switchTab(TAB_VER));
+        addHomeTile(PanelIcon.MEMORY, String.format(Locale.US, "%.1f GB", stats.availRamMb / 1024.0),
+            String.format(Locale.US, "共 %.1f GB", stats.totalRamMb / 1024.0), pal.green, v -> showMemoryStatusDialog());
+        boolean aiReady = !prefs.getString("ai_key", "").trim().isEmpty();
+        addHomeTile(PanelIcon.AI, AiTranslateService.running ? (AiTranslateService.scanning ? "扫描中" :
+            AiTranslateService.doneMods + "/" + Math.max(1, AiTranslateService.totalMods))
+            : (!lastAiScan.isEmpty() ? "待补 " + lastAiScan.size() : aiReady ? "已配置" : "待配置"),
+            AiTranslateService.running ? "已写入 " + AiTranslateService.totalTranslatedEntries + " 条" :
+            (aiReady ? "扫描与翻译" : "设置翻译接口"), pal.accent, v -> { aiSubMode = "translate"; switchTab(TAB_AI); });
+        int updates = LauncherBackend.countWorkshopOutdated(wsSnapshot);
+        homeWorkshopUpdates = updates;
+        homeWorkshopBusy = wsServiceKnownRunning && wsSnapshot != null && wsSnapshot.busy;
+        homeWorkshopOnline = wsServiceKnownRunning;
+        homeWorkshopAccount = wsSnapshot == null ? "" : wsSnapshot.account;
+        addHomeTile(PanelIcon.WORKSHOP, homeWorkshopBusy ? "处理中" :
+            updates > 0 ? updates + " 项更新" : "浏览", "Steam 创意工坊", pal.accent, v -> switchTab(TAB_WORKSHOP));
+        addHomeTile(PanelIcon.FILES, loaded ? LauncherBackend.formatBytes(stats.freeStorageMb << 20) : "…",
+            "剩余存储空间", pal.green, v -> { filesSubView = "browse"; switchTab(TAB_FILES); });
+        panel.addView(dashboard, new LinearLayout.LayoutParams(-1, -2, 1f));
+        return panel;
+    }
+
     private void renderHomeTab()
     {
         final SharedPreferences spHome = getSharedPreferences(PREFS, MODE_PRIVATE);
-        LauncherBackend.GameVersionInfo activeVer = LauncherBackend.getActiveGameVersion(this);
+        LauncherBackend.GameVersionInfo activeVer = stats.activeVersion;
         final boolean phone = isPhoneDevice();
         final boolean phonePort = isPhonePortrait();
         final boolean phoneLand = isPhoneLandscape();
@@ -3729,164 +3917,128 @@ public final class LauncherActivity extends Activity
         final String shortChip = LauncherBackend.shortChipTag(this);
         final long homeRamMb = stats != null ? stats.totalRamMb : 0L;
 
-        if (pal.gemini)
-        {
-            contentContainer.addView(buildGeminiCompanionCard(phonePort || isVeryNarrow()));
-            contentContainer.addView(LauncherUi.vGap(this, phone ? 10 : 12));
-        }
-        else if (pal.ba)
-        {
-            contentContainer.addView(buildBaCompanionCard(phonePort || isVeryNarrow()));
-            contentContainer.addView(LauncherUi.vGap(this, phone ? 10 : 12));
-        }
-
-        // ---- ROW 1: Asymmetric Hero Bento (56% Left Hero Card + 44% Right 2x2 Bento Tiles) ----
-        LinearLayout heroCard = LauncherUi.glassCard(this, pal,
-            phonePort ? 16f : (phoneLand ? 16f : 22f),
-            phonePort ? 14f : (phoneLand ? 12f : 20f));
-        guideTargetHero = heroCard;
-        LinearLayout heroTop = LauncherUi.row(this);
-        View statusDot = new View(this);
-        statusDot.setBackground(LauncherUi.roundRect(this, stats.gameProcessRunning ? pal.green : pal.accent, 0, 99f));
-        LauncherUi.attachBreathPulse(statusDot);
-        LinearLayout.LayoutParams dotLp = new LinearLayout.LayoutParams(LauncherUi.dp(this, 6.5f), LauncherUi.dp(this, 6.5f));
-        dotLp.rightMargin = LauncherUi.dp(this, 7);
-        heroTop.addView(statusDot, dotLp);
-        heroTop.addView(LauncherUi.kicker(this, pal, "当前实例"), new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        TextView modePill = LauncherUi.tag(this, curChipModeLabel + " ›", pal.accentTint, pal.accent);
-        modePill.setClickable(true);
-        modePill.setFocusable(true);
-        modePill.setOnClickListener(new View.OnClickListener()
-        {
-            @Override public void onClick(View v) { showAdvancedFeaturesDialog(2); }
-        });
-        LauncherUi.attachPressMotion(modePill);
-        heroTop.addView(modePill);
-        heroTop.addView(LauncherUi.hGap(this, 6));
-        TextView guidePill = LauncherUi.tag(this, phonePort ? "引导 ›" : "使用引导 ›", pal.accentTint, pal.accent);
-        guidePill.setClickable(true);
-        guidePill.setFocusable(true);
-        guidePill.setOnClickListener(new View.OnClickListener()
-        {
-            @Override public void onClick(View v) { showInteractiveGuideDialog(0); }
-        });
-        LauncherUi.attachPressMotion(guidePill);
-        heroTop.addView(guidePill);
-        if (stats.gameProcessRunning || (stats.lastBootSeconds != null && !stats.lastBootSeconds.isEmpty()))
-        {
-            heroTop.addView(LauncherUi.hGap(this, 6));
-        }
-        if (stats.gameProcessRunning)
-        {
-            heroTop.addView(LauncherUi.tag(this, phonePort ? "后台运行中" : "后台常驻中 · 切回免重载", pal.greenTint, pal.green));
-        }
-        else if (stats.lastBootSeconds != null && !stats.lastBootSeconds.isEmpty())
-        {
-            String bootTxt = phonePort ? ("上次 " + stats.lastBootSeconds + " ›") : ("上次进菜单 " + stats.lastBootSeconds + " ›");
-            TextView bootTag = LauncherUi.goldTag(this, pal, bootTxt);
-            bootTag.setClickable(true);
-            bootTag.setOnClickListener(new View.OnClickListener()
-            {
-                @Override public void onClick(View v)
-                {
-                    File watch = new File(LauncherBackend.extDir(LauncherActivity.this), "logs/watch.txt");
-                    String body = watch.isFile() ? LauncherBackend.readTailPreviewText(watch, 65536) : "暂无启动耗时记录。";
-                    LauncherUi.showAppleScrollDialog(LauncherActivity.this, "启动耗时轨迹 (watch.txt)", body,
-                        "前往日志目录", new Runnable()
-                        {
-                            @Override public void run()
-                            {
-                                activeTab = TAB_FILES;
-                                updateDockSelection();
-                                if (backdrop != null) backdrop.transitionToTab(TAB_FILES);
-                                jumpToFolderInBrowser(new File(LauncherBackend.extDir(LauncherActivity.this), "logs"));
-                            }
-                        }, "关闭");
-                }
-            });
-            LauncherUi.attachPressMotion(bootTag);
-            heroTop.addView(bootTag);
-        }
-        heroCard.addView(heroTop);
-
-        // Clickable Oversized Editorial Display Headline -> Jumps directly to Version & Save Manager!
-        LinearLayout verHitRow = LauncherUi.row(this);
-        verHitRow.setPadding(0, LauncherUi.dp(this, phone ? 8 : 10), 0, LauncherUi.dp(this, phone ? 4 : 6));
-        verHitRow.setClickable(true);
-        verHitRow.setFocusable(true);
-        verHitRow.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { switchTab(TAB_VER); } });
-        LauncherUi.attachPressMotion(verHitRow);
-        TextView bigVer = LauncherUi.text(this, stats.gameReady ? ("RimWorld " + shortVersion(stats.gameVersion)) : "尚未导入游戏本体",
-            (phonePort || isVeryNarrow()) ? 21f : (isCompactWidth() ? 25f : (phoneLand ? 24f : 30f)), pal.label, true);
-        bigVer.setLetterSpacing(-0.02f);
-        verHitRow.addView(bigVer, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        verHitRow.addView(LauncherUi.hGap(this, 8));
-        verHitRow.addView(LauncherUi.text(this, "›", phone ? 20f : 24f, pal.tertiary, false));
-        heroCard.addView(verHitRow);
-
-        String modpackName = (activeVer != null && activeVer.boundModpack != null && !activeVer.boundModpack.isEmpty()) ? activeVer.boundModpack : "当前排序";
-        String dlcStr = (activeVer != null && activeVer.dlcs != null && !activeVer.dlcs.isEmpty())
-            ? activeVer.dlcs : LauncherBackend.detectLiveDlcs(this);
-        if (dlcStr == null || dlcStr.isEmpty()) dlcStr = "无";
-        TextView metaLine = LauncherUi.text(this, "绑定方案：" + modpackName + "  ·  DLC：" + dlcStr + "  ›", phone ? 12.5f : 13f, pal.secondary, false);
-        metaLine.setPadding(0, 0, 0, LauncherUi.dp(this, phone ? 12 : 16));
-        metaLine.setClickable(true);
-        metaLine.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { switchTab(TAB_MODS); } });
-        LauncherUi.attachPressMotion(metaLine);
-        heroCard.addView(metaLine);
-
-        // Hero Action & CoreCLR Startup Profile Strip
-        LinearLayout heroBar = LauncherUi.row(this);
-        TextView heroPlay = LauncherUi.goldButton(this, pal, stats.gameProcessRunning ? "回到游戏" : "立即启动", new View.OnClickListener()
-        {
-            @Override public void onClick(View v) { launchGame(); }
-        });
-        heroPlay.setTextSize(phonePort ? 14.5f : 14.5f);
-        heroPlay.setPadding(LauncherUi.dp(this, phonePort ? 16 : (isVeryNarrow() ? 18 : 24)), LauncherUi.dp(this, phonePort ? 11.5f : 11f),
-            LauncherUi.dp(this, phonePort ? 16 : (isVeryNarrow() ? 18 : 24)), LauncherUi.dp(this, phonePort ? 11.5f : 11f));
-        if (phonePort)
-        {
-            heroBar.addView(heroPlay, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.35f));
-        }
-        else
-        {
-            heroBar.addView(heroPlay);
-            heroBar.addView(LauncherUi.hGap(this, 10));
-        }
-
-        if (stats.gameProcessRunning)
-        {
-            if (phonePort) heroBar.addView(LauncherUi.hGap(this, 8));
-            TextView killBtn = LauncherUi.destructiveButton(this, pal, "结束进程", new View.OnClickListener()
-            {
-                @Override public void onClick(View v)
-                {
-                    LauncherUi.showAppleDialog(LauncherActivity.this, "结束后台游戏", "结束前请确认已存档。", null, "结束", true, new Runnable()
-                    {
-                        @Override public void run() { LauncherBackend.stopGameProcess(LauncherActivity.this); refreshStatsAsync(); toast("已释放游戏内存"); }
-                    }, "取消", null);
-                }
-            });
-            if (phonePort)
-            {
-                killBtn.setPadding(LauncherUi.dp(this, 12), LauncherUi.dp(this, 11.5f), LauncherUi.dp(this, 12), LauncherUi.dp(this, 11.5f));
-                heroBar.addView(killBtn, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 0.85f));
+        HomeLayout layout = layoutDraft != null ? layoutDraft : new HomeLayout(spHome);
+        LinearLayout bar = LauncherUi.row(this);
+        if (layoutDraft != null) {
+            bar.setPadding(LauncherUi.dp(this,10),0,LauncherUi.dp(this,10),LauncherUi.dp(this,4));
+            bar.addView(LauncherUi.neutralButton(this,pal,"取消",v->finishLayout(false)));
+            bar.addView(LauncherUi.flexSpacer(this));
+            bar.addView(LauncherUi.tintedButton(this,pal,"还原",v->{ layout.reset(); renderActiveTab(); }));
+            bar.addView(LauncherUi.hGap(this,6));
+            bar.addView(LauncherUi.primaryButton(this,pal,"完成",v->finishLayout(true)));
+            editStrip = bar;
+            mainShellRef.addView(bar,mainShellRef.indexOfChild(swipeFrame));
+            LinearLayout hidden = LauncherUi.row(this);
+            for(int id=1;id<8;id++) {
+                if(layout.shown(id) || (id==7 && !pal.ba && !pal.gemini)) continue;
+                final int module=id;
+                hidden.addView(LauncherUi.tintedButton(this,pal,"＋ "+HomeLayout.NAMES[id],v->{
+                    layout.hidden &= ~(1<<module);
+                    renderActiveTab();
+                }));
             }
-            else
-            {
-                heroBar.addView(killBtn);
-                heroBar.addView(LauncherUi.hGap(this, 10));
-            }
+            if(hidden.getChildCount()>0) contentContainer.addView(scrollWrap(hidden));
+        } else {
+            bar.addView(LauncherUi.text(this,"我的首页",17,pal.label,true), new LinearLayout.LayoutParams(0,-2,1));
+            bar.addView(LauncherUi.tintedButton(this,pal,"布局",v->showLayoutMenu()));
+            contentContainer.addView(bar);
         }
+        contentContainer.addView(LauncherUi.vGap(this,8));
+        View companion = pal.gemini ? buildGeminiCompanionCard(phonePort || isVeryNarrow())
+            : pal.ba ? buildBaCompanionCard(phonePort || isVeryNarrow()) : null;
 
+        LinearLayout poster = new LinearLayout(this);
+        poster.setOrientation(LinearLayout.VERTICAL);
+        requestColonyArt();
+        currentPanorama = new LaunchPanorama(pal, getResources().getDisplayMetrics().density, colonyArt);
+        poster.setBackground(currentPanorama);
+        poster.setClipToOutline(true);
+        int inset = LauncherUi.dp(this, phone ? 18 : 22);
+        poster.setPadding(inset, inset, inset, inset);
+        poster.setMinimumHeight(LauncherUi.dp(this, phoneLand ? 175 : 196));
+        String state = stats.gameProcessRunning ? "游戏运行中" : stats.gameReady ? "准备就绪" : "首次设置";
+        LinearLayout status = LauncherUi.row(this);
+        View dot = new View(this);
+        dot.setBackground(LauncherUi.roundRect(this, stats.gameProcessRunning ? pal.green : pal.accent, 0, 99));
+        int size = LauncherUi.dp(this, 7);
+        status.addView(dot, new LinearLayout.LayoutParams(size, size));
+        status.addView(LauncherUi.hGap(this, 7));
+        status.addView(singleLine(state, 12, pal.accent, true));
+        poster.addView(status);
+        poster.addView(LauncherUi.vGap(this, 9));
+        TextView version = singleLine(stats.gameReady ? "RimWorld " + shortVersion(stats.gameVersion) : "导入 RimWorld", 25, pal.label, true);
+        version.setAutoSizeTextTypeUniformWithConfiguration(14, 27, 1, android.util.TypedValue.COMPLEX_UNIT_SP);
+        version.setGravity(Gravity.CENTER_VERTICAL);
+        version.setOnClickListener(v -> switchTab(TAB_VER));
+        version.setContentDescription(version.getText() + "，管理游戏版本");
+        version.setLetterSpacing(-.022f);
+        int reserved = LauncherUi.dp(this, windowWidthDp() < 355 ? 68 : phone ? 92 : 100);
+        LinearLayout.LayoutParams vlp = new LinearLayout.LayoutParams(-1, LauncherUi.dp(this, 36));
+        vlp.rightMargin = reserved;
+        poster.addView(version, vlp);
+        String pack = activeVer != null && !TextUtils.isEmpty(activeVer.boundModpack) ? activeVer.boundModpack : "当前排序";
+        String dlcs = activeVer == null ? "" : activeVer.dlcs;
+        String summary = TextUtils.isEmpty(dlcs) || "无".equals(dlcs) ? "" :
+            "  ·  " + dlcs.split(" · ").length + " 个 DLC";
+        TextView meta = singleLine(stats.gameReady ? pack + summary : "选择正版 PC 游戏目录或 ZIP", 12.5f, pal.secondary, false);
+        meta.setOnClickListener(v -> { if (stats.gameReady) switchTab(TAB_MODS); else launchGame(); });
+        LinearLayout.LayoutParams mlp = new LinearLayout.LayoutParams(-1, -2);
+        mlp.rightMargin = reserved + LauncherUi.dp(this, 10);
+        poster.addView(meta, mlp);
+        poster.addView(LauncherUi.vGap(this, 18));
+        poster.addView(LauncherUi.flexSpacer(this));
+        LinearLayout actions = LauncherUi.row(this);
+        TextView play = LauncherUi.goldButton(this, pal,
+            stats.gameProcessRunning ? "回到游戏" : stats.gameReady ? "立即启动" : "选择本体",
+            v -> launchGame());
+        play.setTextSize(15);
+        play.setSingleLine(true);
+        play.setCompoundDrawables(new PanelIcon(PanelIcon.PLAY, pal.goldInk, LauncherUi.dp(this, 16)), null, null, null);
+        play.setCompoundDrawablePadding(LauncherUi.dp(this, 7));
+        play.setGravity(Gravity.CENTER);
+        play.setMinimumHeight(LauncherUi.dp(this, 46));
+        play.setPadding(inset,0,inset,0);
+        actions.addView(play);
+        if (stats.gameProcessRunning) {
+            actions.addView(LauncherUi.hGap(this, 10));
+            actions.addView(LauncherUi.destructiveButton(this, pal, "结束进程", v ->
+                LauncherUi.showAppleDialog(this, "结束后台游戏", "结束前请确认已存档。", null, "结束", true, () -> {
+                    LauncherBackend.stopGameProcess(this);
+                    refreshStatsAsync();
+                }, "取消", null)));
+        }
+        poster.addView(actions);
+        guideTargetHero = poster;
+        LinearLayout profile = LauncherUi.glassCard(this, pal, 14, 12);
+        LinearLayout tuning = LauncherUi.row(this);
+        TextView mode = singleLine(curChipModeLabel + "  ›", 14, pal.accent, true);
+        mode.setOnClickListener(v -> showAdvancedFeaturesDialog(2));
+        tuning.addView(mode, new LinearLayout.LayoutParams(0,-2,1));
+        if (!TextUtils.isEmpty(stats.lastBootSeconds)) {
+            TextView bootTag = LauncherUi.goldTag(this, pal, "上次 " + stats.lastBootSeconds);
+            bootTag.setOnClickListener(v -> {
+                File watch = new File(LauncherBackend.extDir(this), "logs/watch.txt");
+                LauncherUi.showAppleScrollDialog(this, "启动耗时", watch.isFile() ?
+                    LauncherBackend.readTailPreviewText(watch, 65536) : "暂无记录", "日志目录", () -> {
+                    switchTab(TAB_FILES);
+                    jumpToFolderInBrowser(watch.getParentFile());
+                }, "关闭");
+            });
+            tuning.addView(bootTag);
+            tuning.addView(LauncherUi.hGap(this, 6));
+        }
+        TextView guide = LauncherUi.tag(this, "引导", pal.inputBg, pal.secondary);
+        guide.setOnClickListener(v -> showInteractiveGuideDialog(0));
+        tuning.addView(guide);
+        profile.addView(tuning);
+        profile.addView(LauncherUi.vGap(this, 9));
         String curPerf = LauncherBackend.currentPerfProfile(this);
-        boolean equalPerf = phonePort || isVeryNarrow();
         boolean blockFastBal = (isDimensityGuardLocked() && homeRamMb > 0L && homeRamMb <= 10500L)
             || (isSnapdragonGuardLocked() && homeRamMb > 0L && homeRamMb <= 8500L);
         View perfSeg = LauncherUi.segmentedControl(this, pal,
             new String[] { "极速", "均衡", "省内存" },
             new String[] { "fast", "balanced", "lowmem" },
-            curPerf, equalPerf, new boolean[] { blockFastBal, blockFastBal, false }, new LauncherUi.SegmentListener()
+            curPerf, true, new boolean[] { blockFastBal, blockFastBal, false }, new LauncherUi.SegmentListener()
             {
                 @Override public void onSelect(String v)
                 {
@@ -3894,19 +4046,7 @@ public final class LauncherActivity extends Activity
                     renderActiveTab();
                 }
             });
-        if (equalPerf)
-        {
-            heroCard.addView(heroBar);
-            heroCard.addView(LauncherUi.vGap(this, 10));
-            heroCard.addView(perfSeg, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-        }
-        else
-        {
-            heroBar.addView(LauncherUi.flexSpacer(this));
-            heroBar.addView(perfSeg);
-            heroCard.addView(heroBar);
-        }
-
+        profile.addView(perfSeg, new LinearLayout.LayoutParams(-1, -2));
         // Crisp 1-line preset explanation so users immediately know what Fast/Balanced/LowMem set
         {
             File homeEnv = LauncherBackend.runtimeEnvFile(this);
@@ -3935,119 +4075,25 @@ public final class LauncherActivity extends Activity
             }
             TextView profHintTv = LauncherUi.text(this, profNote, 11f, pal.secondary, false);
             profHintTv.setPadding(LauncherUi.dp(this, 2), LauncherUi.dp(this, 6), LauncherUi.dp(this, 2), 0);
-            profHintTv.setSingleLine(true);
+            profHintTv.setMaxLines(2);
             profHintTv.setEllipsize(TextUtils.TruncateAt.END);
             profHintTv.setClickable(true);
             profHintTv.setOnClickListener(new View.OnClickListener()
             {
                 @Override public void onClick(View v) { showAdvancedFeaturesDialog(2); }
             });
-            heroCard.addView(profHintTv);
+            profile.addView(profHintTv);
         }
-
-        // Concise Chip Mode status strip (Snapdragon / Dimensity) -> opens Engine Tuning directly
-        {
-            final boolean homeGuardOn = !LauncherBackend.isHardwareGuardUnlocked(this);
-            heroCard.addView(LauncherUi.vGap(this, phone ? 8 : 10));
-            LinearLayout chipStrip = LauncherUi.row(this);
-            chipStrip.setBackground(LauncherUi.roundRect(this,
-                homeGuardOn ? pal.accentTint : pal.orangeTint,
-                homeGuardOn ? pal.accent : pal.orange, 11f));
-            chipStrip.setPadding(LauncherUi.dp(this, phone ? 11 : 13), LauncherUi.dp(this, 7.5f),
-                LauncherUi.dp(this, phone ? 11 : 13), LauncherUi.dp(this, 7.5f));
-            chipStrip.setClickable(true);
-            chipStrip.setOnClickListener(new View.OnClickListener()
-            {
-                @Override public void onClick(View v)
-                {
-                    showAdvancedFeaturesDialog(2);
-                }
-            });
-            LauncherUi.attachPressMotion(chipStrip);
-            String chipMsg = homeGuardOn
-                ? (curChipModeLabel + " · " + shortChip + " · 防误触")
-                : (curChipModeLabel + " · 已临时解锁");
-            TextView chipTv = LauncherUi.text(this, chipMsg, 11.5f, homeGuardOn ? pal.accent : pal.orange, true);
-            chipTv.setSingleLine(true);
-            chipTv.setEllipsize(TextUtils.TruncateAt.END);
-            chipStrip.addView(chipTv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-            chipStrip.addView(LauncherUi.hGap(this, 6));
-            chipStrip.addView(LauncherUi.text(this, homeGuardOn ? "管理 ›" : "恢复 ›", 11.5f,
-                homeGuardOn ? pal.accent : pal.orange, true));
-            heroCard.addView(chipStrip);
-        }
-
-        // Sleek frosted telemetry strip inside Hero Card
-        heroCard.addView(LauncherUi.flexSpacer(this));
-        heroCard.addView(LauncherUi.vGap(this, phone ? 10 : 14));
-        LinearLayout heroStrip = LauncherUi.row(this);
-        heroStrip.setBackground(LauncherUi.roundRect(this, pal.inputBg, 0, 12f));
-        heroStrip.setPadding(LauncherUi.dp(this, phone ? 12 : 14), LauncherUi.dp(this, phone ? 8 : 9), LauncherUi.dp(this, phone ? 12 : 14), LauncherUi.dp(this, phone ? 8 : 9));
-        heroStrip.setClickable(true);
-        heroStrip.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { switchTab(TAB_FILES); } });
-        LauncherUi.attachPressMotion(heroStrip);
-        String stripTxt = phonePort
-            ? ("数据目录 · .../files")
-            : ("游戏数据目录 · Android/data/" + getPackageName() + "/files");
-        TextView stripTv = LauncherUi.text(this, stripTxt, 11.5f, pal.secondary, false);
-        stripTv.setSingleLine(true);
-        stripTv.setEllipsize(TextUtils.TruncateAt.MIDDLE);
-        heroStrip.addView(stripTv, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
-        heroStrip.addView(LauncherUi.hGap(this, 6));
-        heroStrip.addView(LauncherUi.text(this, "查看目录 ›", 11.5f, pal.label, true));
-        heroCard.addView(heroStrip);
-
-        // Right 2x2 Bento Metrics (all game-external metrics!)
-        LinearLayout rightBento = new LinearLayout(this);
-        rightBento.setOrientation(LinearLayout.VERTICAL);
-
-        LinearLayout t1 = LauncherUi.bentoTile(this, pal, "模组", stats.detailsLoaded ? stats.activeModCount + " 个" : "统计中…",
-            stats.detailsLoaded ? "本地 " + stats.installedModCount + " 个" : "", pal.label);
-        t1.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { switchTab(TAB_MODS); } });
-        LauncherUi.attachPressMotion(t1);
-
-        LinearLayout t2 = LauncherUi.bentoTile(this, pal, "存档", stats.detailsLoaded ? stats.saveCount + " 份" : "统计中…",
-            stats.detailsLoaded ? LauncherBackend.formatBytes(stats.saveBytes) : "", pal.label);
-        t2.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { switchTab(TAB_VER); } });
-        LauncherUi.attachPressMotion(t2);
-
-        String memVal = String.format(Locale.US, "%.1f GB", stats.availRamMb / 1024.0);
-        String memSub = !stats.detailsLoaded ? String.format(Locale.US, "共 %.0f GB", stats.totalRamMb / 1024.0) : phone
-            ? String.format(Locale.US, "共%.0fG · 启动器%dM", stats.totalRamMb / 1024.0, Math.max(15L, stats.launcherPssMb))
-            : String.format(Locale.US, "共 %.0f GB · 启动器 %dM", stats.totalRamMb / 1024.0, Math.max(15L, stats.launcherPssMb));
-        LinearLayout t3 = LauncherUi.bentoTile(this, pal, "可用内存", memVal, memSub, pal.green);
-        t3.setClickable(true);
-        t3.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { showMemoryStatusDialog(); } });
-        LauncherUi.attachPressMotion(t3);
-
-        String aiTileVal = AiTranslateService.running
-            ? (AiTranslateService.scanning ? "扫描中…" : (AiTranslateService.doneMods + "/" + Math.max(1, AiTranslateService.totalMods)))
-            : (lastAiScan.isEmpty() ? "已就绪" : ("待补 " + lastAiScan.size()));
-        String aiTileSub = AiTranslateService.running
-            ? ("后台已写入 " + AiTranslateService.totalTranslatedEntries + " 条")
-            : (!spHome.getString("ai_key", "").trim().isEmpty() ? "支持边玩边后台汉化" : "点击配置 AI 接口");
-        LinearLayout t4 = LauncherUi.bentoTile(this, pal, "智能汉化", aiTileVal, aiTileSub,
-            AiTranslateService.running ? pal.green : pal.label);
-        if (t4.getChildCount() > 0 && t4.getChildAt(0) instanceof TextView)
-        {
-            LauncherUi.attachLeadingSparkle(this, (TextView) t4.getChildAt(0), 11.5f, pal.gemini, false, pal.accent);
-        }
-        t4.setOnClickListener(new View.OnClickListener() { @Override public void onClick(View v) { switchTab(TAB_AI); } });
-        LauncherUi.attachPressMotion(t4);
-
-        float bentoGap = phonePort ? 10f : 12f;
-        rightBento.addView(twoColFixedRow(t1, 1f, t2, 1f, bentoGap));
-        rightBento.addView(LauncherUi.vGap(this, bentoGap));
-        rightBento.addView(twoColFixedRow(t3, 1f, t4, 1f, bentoGap));
-
-        LinearLayout row1 = twoColEqualRow(heroCard, 1.32f, rightBento, 1f, phone ? 10f : 14f);
-        LinearLayout.LayoutParams r1lp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        r1lp.bottomMargin = LauncherUi.dp(this, phone ? 10 : 14);
-        contentContainer.addView(row1, r1lp);
+        boolean guard = !LauncherBackend.isHardwareGuardUnlocked(this);
+        TextView chip = singleLine(shortChip + (guard ? " · 保护已开启" : " · 已临时解锁") + "  ›", 12, guard ? pal.secondary : pal.orange, true);
+        chip.setPadding(0, LauncherUi.dp(this, 7), 0, 0);
+        chip.setOnClickListener(v -> showAdvancedFeaturesDialog(2));
+        profile.addView(chip);
+        View right = buildHomePanel(phone, spHome, layout, layout.full(2));
 
         // ---- ROW 2: Two Equal Out-of-Game Glass Panels (Core Tools + Background AI & Optimization) ----
         LinearLayout leftCtrl = LauncherUi.groupCard(this, pal);
-        leftCtrl.addView(cardHeader("01 // PRECOMPILE & WORKSHOP", "启动准备与工坊工具", null));
+        leftCtrl.addView(cardHeader("01 // PRECOMPILE & WORKSHOP", "启动与工具", null));
         leftCtrl.addView(LauncherUi.fullDivider(this, pal));
 
         leftCtrl.addView(LauncherUi.settingRow(this, pal, "芯片模式",
@@ -4086,14 +4132,17 @@ public final class LauncherActivity extends Activity
             })));
         leftCtrl.addView(LauncherUi.insetDivider(this, pal));
 
-        int outdatedWsCount = LauncherBackend.countWorkshopOutdated(wsSnapshot);
+        LinearLayout workshop = LauncherUi.groupCard(this, pal);
+        workshop.addView(cardHeader("WORKSHOP", "工坊与诊断", null));
+        workshop.addView(LauncherUi.fullDivider(this, pal));
+        int outdatedWsCount = homeWorkshopUpdates;
         String wsSub = outdatedWsCount > 0
             ? ("发现 " + outdatedWsCount + " 个已装工坊模组有更新，点击前往一键更新")
-            : (isProcessRunning(":workshop")
+            : (wsServiceKnownRunning
                 ? ((wsSnapshot != null && !wsSnapshot.account.isEmpty()) ? ("已登录 " + wsSnapshot.account + " · 独立进程运行中") : "独立 :workshop 后台进程运行中")
-                : "已移出游戏本体，支持扫码/令牌码登录、合集依赖与自动预编译");
+                : "登录 Steam，浏览合集与下载模组");
         String wsBtnText = outdatedWsCount > 0 ? ("更新 (" + outdatedWsCount + ") ›") : "工坊下载 ›";
-        leftCtrl.addView(LauncherUi.settingRow(this, pal, "Steam 创意工坊下载", wsSub,
+        workshop.addView(LauncherUi.settingRow(this, pal, "Steam 创意工坊下载", wsSub,
             outdatedWsCount > 0
                 ? LauncherUi.goldButton(this, pal, wsBtnText, new View.OnClickListener()
                 {
@@ -4103,22 +4152,25 @@ public final class LauncherActivity extends Activity
                 {
                     @Override public void onClick(View v) { switchTab(TAB_WORKSHOP); }
                 })));
-        leftCtrl.addView(LauncherUi.insetDivider(this, pal));
+        workshop.addView(LauncherUi.insetDivider(this, pal));
 
         String logSub = lastLogDigest != null
             ? ("最近扫描：" + lastLogDigest.uniqueGroups + " 类红字（" + lastLogDigest.totalErrorLines + " 次）")
             : "扫描 Player / Port17 日志红字，AI 定位冲突模组";
-        leftCtrl.addView(LauncherUi.settingRow(this, pal, "AI 红字日志排错", logSub,
+        workshop.addView(LauncherUi.settingRow(this, pal, "AI 红字日志排错", logSub,
             LauncherUi.neutralButton(this, pal, "一键排错 ›", new View.OnClickListener()
             {
                 @Override public void onClick(View v) { aiSubMode = "logfix"; switchTab(TAB_AI); }
             })));
-        leftCtrl.addView(LauncherUi.insetDivider(this, pal));
+        workshop.addView(LauncherUi.insetDivider(this, pal));
 
+        LinearLayout appearance = LauncherUi.groupCard(this, pal);
+        appearance.addView(cardHeader("STYLE", "外观与动画", null));
+        appearance.addView(LauncherUi.fullDivider(this, pal));
         String styleSub = pal.ba
             ? ("当前：夏莱 · " + (pal.dark ? "普拉娜（暗色）" : "阿罗娜（浅色）"))
             : (pal.gemini ? "当前：双子星（支持明暗配色切换）" : "当前：默认极简（可选双子星 / 夏莱 BA）");
-        leftCtrl.addView(LauncherUi.settingRow(this, pal, "界面主题",
+        appearance.addView(LauncherUi.settingRow(this, pal, "界面主题",
             styleSub,
             LauncherUi.segmentedControl(this, pal,
                 new String[] { "默认极简", "双子星", "夏莱 · BA" },
@@ -4130,7 +4182,7 @@ public final class LauncherActivity extends Activity
                         if (v != null && !v.equals(pal.uiStyle)) toggleUiStyle(v);
                     }
                 })));
-        leftCtrl.addView(LauncherUi.insetDivider(this, pal));
+        appearance.addView(LauncherUi.insetDivider(this, pal));
 
         String curBgPreset = spHome.getString("ba_bg_style", "auto");
         boolean customActive = "custom".equals(curBgPreset) && LauncherBackend.hasCustomWallpaper(this);
@@ -4157,11 +4209,11 @@ public final class LauncherActivity extends Activity
         bgActs.addView(btnCustomBg);
         bgActs.addView(LauncherUi.hGap(this, 5));
         bgActs.addView(btnPickBg);
-        leftCtrl.addView(LauncherUi.settingRow(this, pal, "启动器背景图",
+        appearance.addView(LauncherUi.settingRow(this, pal, "启动器背景图",
             "当前：" + bgPresetLabel(curBgPreset, pal.dark)
                 + (customActive ? ("（不透明度 " + spHome.getInt("custom_bg_opacity", 100) + "% · 遮罩 " + spHome.getInt("custom_bg_dim", 16) + "%）") : ""),
             bgActs));
-        leftCtrl.addView(LauncherUi.insetDivider(this, pal));
+        appearance.addView(LauncherUi.insetDivider(this, pal));
 
         final boolean splashOn = spHome.getBoolean("splash_enabled", true);
         final String curSplashStyle = spHome.getString("splash_style", LaunchSplashOverlay.STYLE_DEFAULT);
@@ -4206,12 +4258,12 @@ public final class LauncherActivity extends Activity
                 renderActiveTab();
             }
         }));
-        leftCtrl.addView(LauncherUi.settingRow(this, pal, "启动动画（" + splashStyleLabel(curSplashStyle) + "）",
+        appearance.addView(LauncherUi.settingRow(this, pal, "启动动画（" + splashStyleLabel(curSplashStyle) + "）",
             curSplashText, (phonePort || isVeryNarrow()) ? scrollWrap(splashActs) : splashActs));
 
         // Right Panel: Background AI Translation (Works While Playing) + Quick External Tools
         LinearLayout rightCtrl = LauncherUi.groupCard(this, pal);
-        rightCtrl.addView(cardHeader("02 // BACKGROUND AI & ASSETS", "游玩期后台汉化与优化",
+        rightCtrl.addView(cardHeader("02 // BACKGROUND AI & ASSETS", "翻译与资源",
             AiTranslateService.running ? LauncherUi.tag(this, "后台进行中", pal.greenTint, pal.green) : null));
         rightCtrl.addView(LauncherUi.fullDivider(this, pal));
 
@@ -4281,7 +4333,15 @@ public final class LauncherActivity extends Activity
                 @Override public void onClick(View v) { filesSubView = "browse"; switchTab(TAB_FILES); }
             })));
 
-        contentContainer.addView(twoColEqualRow(leftCtrl, 1.04f, rightCtrl, 0.96f, 14f));
+        View[] panels = {poster, profile, right, leftCtrl, rightCtrl, workshop, appearance, companion};
+        int gap = phone ? 10 : 14;
+        board = new HomeEditor(this,pal,contentScroll,layout,panels,!isCompactWidth(),layoutDraft!=null,gap,
+            () -> renderActiveTab(), () -> {
+                if(homeRefreshDeferred) uiHandler.postDelayed(()->{
+                    if(homeRefreshDeferred && activeTab==TAB_HOME && !isDestroyed()) renderActiveTab();
+                },240);
+            });
+        contentContainer.addView(board,new LinearLayout.LayoutParams(-1,-2));
     }
 
     private void showMemoryStatusDialog()
@@ -5297,6 +5357,16 @@ public final class LauncherActivity extends Activity
             })));
         dispCard.addView(LauncherUi.insetDivider(this, pal));
 
+        String mobilePerf = LauncherBackend.getKv(mob, "mobilePerformance", "1");
+        final boolean optimizeTouch = !"0".equals(mobilePerf) && !"false".equalsIgnoreCase(mobilePerf);
+        dispCard.addView(LauncherUi.settingRow(this, pal, "手机触控优化",
+            "复用按键绘制回调，减少空闲视角摇杆计算。游戏内「选项 → 界面」也可切换。",
+            LauncherUi.appleSwitch(this, pal, optimizeTouch, () -> {
+                LauncherBackend.setKv(mob, "mobilePerformance", optimizeTouch ? "0" : "1");
+                rebuild.run();
+            })));
+        dispCard.addView(LauncherUi.insetDivider(this, pal));
+
         final boolean memOverlayOn = !"0".equals(LauncherBackend.getKv(mob, "showMemOverlay", "1"))
             && !"false".equalsIgnoreCase(LauncherBackend.getKv(mob, "showMemOverlay", "1"));
         dispCard.addView(LauncherUi.settingRow(this, pal, "显示顶部内存悬浮窗 (showMemOverlay)",
@@ -6240,6 +6310,63 @@ public final class LauncherActivity extends Activity
     // TAB 1: 版本与存档 — Clean 2-Column Bento Split
     // =========================================================================
 
+    private void backupSave(File file) {
+        Context app = getApplicationContext();
+        LauncherTaskManager.TaskItem task = LauncherTaskManager.startTask(
+            "save_copy", "备份存档", file.getName(), true, false, false, TAB_VER, item -> {
+                try {
+                    File dest = LauncherBackend.backupSaveCopy(app, file);
+                    if (dest == null) throw new java.io.IOException("源存档不存在");
+                    item.complete(dest.getName(), null, null);
+                    onBackgroundTaskResult(app, -1, () -> {
+                        LauncherActivity a = liveActivity();
+                        if (a == null || a.isDestroyed() || a.isFinishing()) return;
+                        a.refreshStatsAsync();
+                        if (a.activeTab == TAB_FILES && "backups".equals(a.filesSubView)) a.renderActiveTab();
+                    }, "已备份 " + dest.getName());
+                } catch (Exception e) {
+                    item.fail("备份失败 " + e.getMessage());
+                    onBackgroundTaskResult(app, -1, null, "备份失败，请查看任务中心");
+                }
+            });
+        if (task == null) showTaskCenterDialog();
+    }
+
+    private boolean deleteSave(LauncherBackend.SaveFileInfo save) {
+        if (LauncherTaskManager.findRunningByKey("save_copy") != null) {
+            toast("正在备份，请稍后再删除");
+            return false;
+        }
+        if (save.file.length() != save.sizeBytes || save.file.lastModified() != save.lastModified || !save.file.delete()) {
+            toast("文件已变更或无法删除，请刷新");
+            refreshStatsAsync();
+            return false;
+        }
+        return true;
+    }
+
+    private boolean checkingSaveOrder;
+    private void compareSaveOrder(LauncherBackend.SaveFileInfo save) {
+        if (checkingSaveOrder) { toast("正在核对存档"); return; }
+        checkingSaveOrder = true;
+        final File config = LauncherBackend.modsConfigFile(this);
+        statsWorker.execute(() -> {
+            String report;
+            try {
+                List<String> active = LauncherBackend.readActiveModIds(config);
+                report = active.isEmpty() ? "无法读取当前已保存的模组排序" : SaveOrder.compare(save.file, active);
+            } catch (Exception e) {
+                report = "无法读取存档头，请检查文件是否完整。";
+            }
+            final String body = report;
+            uiHandler.post(() -> {
+                checkingSaveOrder = false;
+                if (!isFinishing() && !isDestroyed() && launcherResumed && activeTab == TAB_VER)
+                    LauncherUi.showAppleScrollDialog(this, save.name + " · 模组对比", body, null, null, "关闭");
+            });
+        });
+    }
+
     private void renderVersionSaveTab()
     {
         SimpleDateFormat sdf = new SimpleDateFormat("MM/dd HH:mm", Locale.US);
@@ -6308,7 +6435,7 @@ public final class LauncherActivity extends Activity
 
         // Right Column: Save Library
         LinearLayout saveCol = LauncherUi.groupCard(this, pal);
-        List<LauncherBackend.SaveFileInfo> saves = LauncherBackend.listSaves(this);
+        List<LauncherBackend.SaveFileInfo> saves = stats.saves;
         saveCol.addView(cardHeader("02 // SAVES", "游戏存档（" + saves.size() + " 份 · " + LauncherBackend.formatBytes(stats.saveBytes) + "）",
             LauncherUi.primaryButton(this, pal, "导入存档", new View.OnClickListener()
             {
@@ -6316,7 +6443,10 @@ public final class LauncherActivity extends Activity
             })));
         saveCol.addView(LauncherUi.fullDivider(this, pal));
 
-        if (saves.isEmpty())
+        if (!stats.detailsLoaded) {
+            saveCol.addView(LauncherUi.settingRow(this, pal, "正在读取存档…", null, null));
+        }
+        else if (saves.isEmpty())
         {
             saveCol.addView(LauncherUi.settingRow(this, pal, "暂无存档", "支持导入 .rws 文件或 .zip 存档包", null));
         }
@@ -6331,12 +6461,7 @@ public final class LauncherActivity extends Activity
                 {
                     @Override public void onClick(View v)
                     {
-                        try
-                        {
-                            File bak = LauncherBackend.backupSaveCopy(LauncherActivity.this, sf.file);
-                            if (bak != null) { toast("已备份 " + bak.getName()); refreshStatsAsync(); }
-                        }
-                        catch (Throwable e) { toast("备份失败"); }
+                        backupSave(sf.file);
                     }
                 }));
                 acts.addView(LauncherUi.hGap(this, 6));
@@ -6346,12 +6471,15 @@ public final class LauncherActivity extends Activity
                     {
                         LauncherUi.showAppleDialog(LauncherActivity.this, "删除存档", "永久删除「" + sf.name + "」？", null, "删除", true, new Runnable()
                         {
-                            @Override public void run() { sf.file.delete(); toast("已删除"); refreshStatsAsync(); }
+                            @Override public void run() { if (deleteSave(sf)) { toast("已删除"); refreshStatsAsync(); } }
                         }, "取消", null);
                     }
                 }));
-                saveCol.addView(LauncherUi.settingRow(this, pal, sf.name,
-                    LauncherBackend.formatBytes(sf.sizeBytes) + " · " + sdf.format(new Date(sf.lastModified)), acts));
+                View saveRow = LauncherUi.settingRow(this, pal, sf.name,
+                    LauncherBackend.formatBytes(sf.sizeBytes) + " · " + sdf.format(new Date(sf.lastModified))
+                    + " · 对比模组 ›", acts);
+                saveRow.setOnClickListener(v -> compareSaveOrder(sf));
+                saveCol.addView(saveRow);
             }
         }
 
@@ -8738,8 +8866,7 @@ public final class LauncherActivity extends Activity
             pickedUpModNorm = null;
             clearModBatchSelections();
             if (modInspectCache != null) LauncherBackend.overlayLiveActiveOrder(LauncherActivity.this, modInspectCache);
-            stats = LauncherBackend.collectStats(LauncherActivity.this);
-            updateHeaderAndDockMeta();
+            refreshStatsAsync();
             recomputeModDiag();
             toast("已保存排序（已自动备份恢复快照）");
             if (activeTab == TAB_MODS && !showModToolsDrawer && modsWorkspaceBuilt) refreshModWorkspaceInPlace();
@@ -8820,8 +8947,7 @@ public final class LauncherActivity extends Activity
                             clearModBatchSelections();
                             if (modInspectCache != null) LauncherBackend.overlayLiveActiveOrder(LauncherActivity.this, modInspectCache);
                             toast("已启用「" + pack.name + "」");
-                            stats = LauncherBackend.collectStats(LauncherActivity.this);
-                            updateHeaderAndDockMeta();
+                            refreshStatsAsync();
                             renderActiveTab();
                         }
                     }
@@ -8987,8 +9113,7 @@ public final class LauncherActivity extends Activity
                                         if (!anyKeep) g.copies.get(0).keepRecommended = true;
                                     }
                                     toast("已删除 " + cp.folderName);
-                                    stats = LauncherBackend.collectStats(LauncherActivity.this);
-                                    updateHeaderAndDockMeta();
+                                    refreshStatsAsync();
                                     renderActiveTab();
                                 }
                             }, "取消", null);
@@ -9993,8 +10118,7 @@ public final class LauncherActivity extends Activity
                                     pickedUpSlotHint = -1;
                                     recentlyMovedModNorm = null;
                                     if (modInspectCache != null) LauncherBackend.overlayLiveActiveOrder(LauncherActivity.this, modInspectCache);
-                                    stats = LauncherBackend.collectStats(LauncherActivity.this);
-                                    updateHeaderAndDockMeta();
+                                    refreshStatsAsync();
                                     toast("已回滚至快照");
                                     if (activeTab == TAB_MODS && !showModToolsDrawer && modsWorkspaceBuilt) refreshModWorkspaceInPlace();
                                     else renderActiveTab();
@@ -10198,39 +10322,34 @@ public final class LauncherActivity extends Activity
                 if (rawName != null && rawName.contains("/")) rawName = rawName.substring(rawName.lastIndexOf('/') + 1);
                 if (rawName != null && rawName.contains(":")) rawName = rawName.substring(rawName.lastIndexOf(':') + 1);
                 if (rawName != null && rawName.contains(".")) rawName = rawName.substring(0, rawName.lastIndexOf('.'));
-                final String imported = LauncherBackend.importExternalModlist(this, rawName, content);
+                final LauncherBackend.ModpackInfo imported = LauncherBackend.importExternalModlist(this, rawName, content);
                 if (imported != null)
                 {
-                    List<LauncherBackend.ModpackInfo> packs = LauncherBackend.listModpacks(this);
-                    final LauncherBackend.ModpackInfo newest = packs.isEmpty() ? null : packs.get(0);
                     renderActiveTab();
-                    if (newest != null)
-                    {
-                        LauncherUi.showAppleDialog(this, "导入排序成功",
-                            "方案「" + newest.name + "」（" + newest.modCount + " 个模组），是否立即启用并绑定当前版本？",
-                            null, "立即启用", false, new Runnable()
+                    LauncherUi.showAppleDialog(this, "导入排序成功",
+                        "方案「" + imported.name + "」（" + imported.modCount + " 个模组），是否立即启用并绑定当前版本？",
+                        null, "立即启用", false, new Runnable()
+                        {
+                            @Override public void run()
                             {
-                                @Override public void run()
+                                LauncherBackend.createOrderSnapshot(LauncherActivity.this, "导入排序前");
+                                if (LauncherBackend.applyModpack(LauncherActivity.this, imported))
                                 {
-                                    if (LauncherBackend.applyModpack(LauncherActivity.this, newest))
-                                    {
-                                        draftActiveOrder = null;
-                                        modOrderDirty = false;
-                                        pickedUpModNorm = null;
-                                        pickedUpSlotHint = -1;
-                                        recentlyMovedModNorm = null;
-                                        LauncherBackend.GameVersionInfo av = LauncherBackend.getActiveGameVersion(LauncherActivity.this);
-                                        if (av != null) LauncherBackend.bindModpackToVersion(LauncherActivity.this, av.id, newest.name);
-                                        toast("已启用「" + newest.name + "」");
-                                        stats = LauncherBackend.collectStats(LauncherActivity.this);
-                                        updateHeaderAndDockMeta();
-                                        renderActiveTab();
-                                    }
-                                }
-                            }, "仅保存", null);
-                    }
+                                    draftActiveOrder = null;
+                                    modOrderDirty = false;
+                                    pickedUpModNorm = null;
+                                    pickedUpSlotHint = -1;
+                                    recentlyMovedModNorm = null;
+                                    LauncherBackend.GameVersionInfo av = LauncherBackend.getActiveGameVersion(LauncherActivity.this);
+                                    if (av != null) LauncherBackend.bindModpackToVersion(LauncherActivity.this, av.id, imported.name);
+                                    toast("已启用「" + imported.name + "」");
+                                    refreshStatsAsync();
+                                    renderActiveTab();
+                                } else toast("启用失败，请检查方案文件");
+                            }
+                        }, "仅保存", null);
                 }
-                else toast("未找到有效的模组排序");
+                else toast("排序文件无效或方案无法保存");
             }
             catch (Throwable e) { toast("读取失败：" + e.getMessage()); }
         }
@@ -10400,8 +10519,7 @@ public final class LauncherActivity extends Activity
                     lastDupScan = new ArrayList<LauncherBackend.DuplicateGroup>();
                     hasScannedDups = true;
                     toast("已清理 " + deleted + " 个冗余副本");
-                    stats = LauncherBackend.collectStats(LauncherActivity.this);
-                    updateHeaderAndDockMeta();
+                    refreshStatsAsync();
                     renderActiveTab();
                 }
             }, "取消", null);
@@ -15186,6 +15304,16 @@ public final class LauncherActivity extends Activity
 
     private void updateLiveAiViewsInPlace()
     {
+        if (activeTab == TAB_HOME && homeAiCount != null && AiTranslateService.running) {
+            String progress = AiTranslateService.scanning ? "扫描中" :
+                AiTranslateService.doneMods + "/" + Math.max(1, AiTranslateService.totalMods);
+            String hint = "已写入 " + AiTranslateService.totalTranslatedEntries + " 条";
+            if (!TextUtils.equals(progress, homeAiCount.getText()) || !TextUtils.equals(hint, homeAiHint.getText())) {
+                homeAiCount.setText(progress);
+                homeAiHint.setText(hint);
+                ((View) homeAiCount.getParent()).setContentDescription("智能汉化，" + progress + "，" + hint + "，长按拖动排序");
+            }
+        }
         if (liveAiProgressBar != null) liveAiProgressBar.setProgress(AiTranslateService.overallPercent());
         if (liveAiHeadline != null) liveAiHeadline.setText(buildLiveAiHeadline());
         if (liveAiSubline != null && AiTranslateService.statusLine != null) liveAiSubline.setText(AiTranslateService.statusLine);
@@ -18993,12 +19121,7 @@ public final class LauncherActivity extends Activity
                     {
                         @Override public void onClick(View v)
                         {
-                            try
-                            {
-                                File b = LauncherBackend.backupSaveCopy(LauncherActivity.this, sf.file);
-                                if (b != null) { toast("已备份：" + b.getName()); refreshStatsAsync(); renderActiveTab(); }
-                            }
-                            catch (Throwable e) { toast("备份失败"); }
+                            backupSave(sf.file);
                         }
                     }));
                     acts.addView(LauncherUi.hGap(this, 6));
@@ -19012,7 +19135,7 @@ public final class LauncherActivity extends Activity
                             @Override public void run()
                             {
                                 long sz = sf.sizeBytes;
-                                sf.file.delete();
+                                if (!deleteSave(sf)) return;
                                 if (storageBreakdown != null) LauncherBackend.adjustStorageCacheOnDelete(LauncherActivity.this, storageBreakdown, sf.file, sz);
                                 toast("已删除");
                                 refreshStatsAsync();

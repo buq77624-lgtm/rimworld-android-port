@@ -337,6 +337,12 @@ final class AmbientBackdropView extends View
         syncBgBitmap();
         float limbR = Math.max(w, h) * 0.95f;
         boolean isGemini = "gemini".equals(uiStyle);
+        rimPaint.setShader(new LinearGradient(-limbR * 0.6f, 0, limbR * 0.6f, 0,
+            isGemini
+                ? new int[] { 0x00000000, dark ? 0x667B8CFF : 0x455D4AE0, dark ? 0x556CD6E8 : 0x361B8FA8, dark ? 0x44E88CE6 : 0x2CB849B0, 0x00000000 }
+                : new int[] { 0x00000000, dark ? 0x5593C2AC : 0x402E6B5E, 0x00000000 },
+            isGemini ? new float[] { 0f, 0.28f, 0.56f, 0.80f, 1f } : new float[] { 0f, 0.5f, 1f },
+            Shader.TileMode.CLAMP));
         boolean isBa = "ba".equals(uiStyle);
         if (isBa)
         {
@@ -544,16 +550,8 @@ final class AmbientBackdropView extends View
         canvas.save();
         canvas.translate(cx, cy);
         canvas.drawCircle(0, 0, limbR, limbPaint);
+        canvas.drawCircle(0, 0, limbR, rimPaint);
         canvas.restore();
-
-        // Thin atmospheric rim
-        rimPaint.setShader(new LinearGradient(cx - limbR * 0.6f, 0, cx + limbR * 0.6f, 0,
-            isGemini
-                ? new int[] { 0x00000000, dark ? 0x667B8CFF : 0x455D4AE0, dark ? 0x556CD6E8 : 0x361B8FA8, dark ? 0x44E88CE6 : 0x2CB849B0, 0x00000000 }
-                : new int[] { 0x00000000, dark ? 0x5593C2AC : 0x402E6B5E, 0x00000000 },
-            isGemini ? new float[] { 0f, 0.28f, 0.56f, 0.80f, 1f } : new float[] { 0f, 0.5f, 1f },
-            Shader.TileMode.CLAMP));
-        canvas.drawCircle(cx, cy, limbR, rimPaint);
 
         // Faint topographic contour arcs, slower parallax layer
         contourPaint.setColor(isGemini

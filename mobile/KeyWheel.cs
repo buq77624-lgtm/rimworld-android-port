@@ -1543,6 +1543,10 @@ namespace PortMobile
 			return new Vector2(Mathf.Clamp(center.x, halfW + 2f, UI.screenWidth - halfW - 2f), Mathf.Clamp(center.y, halfH + 2f, UI.screenHeight - halfH - 2f));
 		}
 
+		private static readonly SlotDrawCache wheelDrawers = new SlotDrawCache(DrawSlot);
+		private static readonly SlotDrawCache flatDrawers = new SlotDrawCache(DrawFlatSlot);
+		private static readonly Action setupDrawer = () => DrawSlot(SetupSlot);
+
 		public static void OnGui()
 		{
 			if (!Enabled || Current.ProgramState != ProgramState.Playing || Current.Game == null || Find.UIRoot == null || LongEventHandler.ShouldWaitForEvent)
@@ -1574,7 +1578,7 @@ namespace PortMobile
 					int index = i < defs.Count ? i : SetupSlot;
 					Vector2 c = slotCenters[i];
 					var rect = new Rect(c.x - SlotSize / 2f, c.y - SlotSize / 2f, SlotSize, SlotSize);
-					Find.WindowStack.ImmediateWindow(SlotIdBase + i, rect, WindowLayer.Super, () => DrawSlot(index), doBackground: false, absorbInputAroundWindow: false, shadowAlpha: 0f);
+					Find.WindowStack.ImmediateWindow(SlotIdBase + i, rect, WindowLayer.Super, index == SetupSlot ? setupDrawer : wheelDrawers.Get(index, MobilePerformance.Enabled), doBackground: false, absorbInputAroundWindow: false, shadowAlpha: 0f);
 				}
 			}
 			var hubRect = new Rect(shownCenter.x - HubSize / 2f, shownCenter.y - HubSize / 2f, HubSize, HubSize);
@@ -1702,7 +1706,7 @@ namespace PortMobile
 				}
 				btn.ShownRect = placed;
 				int idx = i;
-				Find.WindowStack.ImmediateWindow(FlatIdBase + i, placed, WindowLayer.SubSuper, () => DrawFlatSlot(idx), doBackground: false, absorbInputAroundWindow: false, shadowAlpha: 0f);
+				Find.WindowStack.ImmediateWindow(FlatIdBase + i, placed, WindowLayer.SubSuper, flatDrawers.Get(idx, MobilePerformance.Enabled), doBackground: false, absorbInputAroundWindow: false, shadowAlpha: 0f);
 			}
 			drawnFrame = Time.frameCount;
 		}

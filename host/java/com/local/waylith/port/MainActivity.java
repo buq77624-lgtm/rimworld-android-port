@@ -322,7 +322,7 @@ public final class MainActivity extends NativeActivity
             FileOutputStream fos = new FileOutputStream(tmp);
             try
             {
-                fos.write((cmd + " " + now + "\n").getBytes("UTF-8"));
+                fos.write((cmd + " " + now + " " + android.os.Process.myPid() + "\n").getBytes("UTF-8"));
             }
             finally
             {
@@ -364,28 +364,24 @@ public final class MainActivity extends NativeActivity
     // and the game may look at the clipboard every frame (whether pasting is possible). Text goes as UTF-8 bytes both
     // ways (JNI's own string conversion mangles characters outside the BMP).
     private volatile boolean clipboardChanged = true;
-    private boolean clipboardListening;
+    private volatile boolean clipboardListening;
+    private final java.util.concurrent.atomic.AtomicBoolean clipboardRegistering =
+        new java.util.concurrent.atomic.AtomicBoolean();
+    private final android.content.ClipboardManager.OnPrimaryClipChangedListener clipListener =
+        () -> clipboardChanged = true;
 
     private android.content.ClipboardManager clipboard()
     {
         final android.content.ClipboardManager manager = (android.content.ClipboardManager) getSystemService(Context.CLIPBOARD_SERVICE);
-        if (manager != null && !clipboardListening)
+        if (manager != null && !clipboardListening && clipboardRegistering.compareAndSet(false, true))
         {
-            clipboardListening = true;
-            runOnUiThread(new Runnable()
-            {
-                @Override
-                public void run()
-                {
-                    manager.addPrimaryClipChangedListener(new android.content.ClipboardManager.OnPrimaryClipChangedListener()
-                    {
-                        @Override
-                        public void onPrimaryClipChanged()
-                        {
-                            clipboardChanged = true;
-                        }
-                    });
-                }
+            runOnUiThread(() -> {
+                try {
+                    if (isDestroyed() || isFinishing() || clipboardListening) return;
+                    manager.addPrimaryClipChangedListener(clipListener);
+                    clipboardListening = true;
+                } catch (RuntimeException denied) { clipboardChanged = true; }
+                finally { clipboardRegistering.set(false); }
             });
         }
         return manager;
@@ -1341,6 +1337,13 @@ public final class MainActivity extends NativeActivity
     @Override
     protected void onDestroy()
     {
+        if (clipboardListening) {
+            clipboardListening = false;
+            try {
+                android.content.ClipboardManager manager = getSystemService(android.content.ClipboardManager.class);
+                if (manager != null) manager.removePrimaryClipChangedListener(clipListener);
+            } catch (RuntimeException ignored) { }
+        }
         // Who ended it: the player or the app (finishing), or the system on its own (a phone short of memory, or the
         // developer option 不保留活动, which destroys every activity that leaves the screen).
         String by = isFinishing() ? " (finishing)" : " (by the system" + (Diagnostics.activitiesNotKept(this) ? ", developer option 不保留活动 on" : "") + ")";

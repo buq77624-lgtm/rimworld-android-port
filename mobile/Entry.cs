@@ -60,6 +60,7 @@ namespace PortMobile
 			}
 			Squad.Start(harmony);
 			DoubleTap.Start(harmony);
+			MobilePerformance.Start();
 			Counters.Start(harmony);
 			MemTrim.Start(harmony);
 			BakeDepth.Start(harmony);
@@ -462,7 +463,7 @@ namespace PortMobile
 				WriteEngineAudit("main-menu");
 			}
 			frames++;
-			if (menuTimed)
+			if (menuTimed && !clipboardProbeSeen && frames % 120 == 0)
 			{
 				ClipboardTest(false);
 			}
@@ -600,6 +601,7 @@ namespace PortMobile
 				sb.AppendLine("[3] 帧率、CPU 亲和与内存裁剪 (热更新生效)");
 				sb.AppendLine("  FrameRate (目标帧率/策略)  = " + FrameRate.Describe());
 				sb.AppendLine("  Sched (CPU亲和与ADPF状态)  = " + Sched.Describe());
+				sb.AppendLine("  mobilePerformance 手机触控优化 = " + (MobilePerformance.Enabled ? "ON" : "OFF"));
 				sb.AppendLine("  showCounters 右下角TPS/FPS = " + (Counters.IsOn ? "ON (实时时钟下方)" : "OFF"));
 				sb.AppendLine("  showMemOverlay 内存悬浮窗  = " + (Counters.IsMemOverlayOn ? "ON (顶部居中 RSS/VRAM · DevMode自动避让)" : "OFF"));
 				sb.AppendLine("  trimAfterLoad 内存裁剪     = " + MemTrim.AuditSummary());

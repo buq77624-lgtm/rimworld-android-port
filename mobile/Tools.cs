@@ -22,7 +22,7 @@ namespace PortMobile
 		private static DateTime lastWriteUtc = DateTime.MinValue;
 		private static long lastFileSize = -1;
 		private static string lastRawContent;
-		private static float lastPollTime = -10f;
+		private static float lastPollTime = -10f, lastOptionsPoll = -10f;
 
 		internal static bool IsDeferred => deferred;
 		internal static bool HasPendingWrites => pendingWrites.Count > 0;
@@ -150,11 +150,18 @@ namespace PortMobile
 			}
 		}
 
-		/// <summary>Checks whether mobile.txt changed externally (at most once per second unless forced) and notifies subscribers.</summary>
+		/// <summary>Checks whether mobile.txt changed externally (once per second, up to four times per second in options) and notifies subscribers.</summary>
 		public static void PollExternalChanges(bool force)
 		{
 			float now = Time.realtimeSinceStartup;
-			if (!force && now - lastPollTime < 1f)
+			// The two options pages may call this repeatedly for Layout, input and Repaint.
+			// Coalesce full reads without flushing unsaved changes in the HUD editor.
+			if (force)
+			{
+				if (deferred || (now >= lastOptionsPoll && now - lastOptionsPoll < .25f)) return;
+				lastOptionsPoll = now;
+			}
+			else if (now >= lastPollTime && now - lastPollTime < 1f)
 			{
 				return;
 			}

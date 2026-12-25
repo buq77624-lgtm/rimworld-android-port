@@ -24,6 +24,12 @@ namespace PortMobile
 		private static int lastFrame = -1, framesAtStart, ticksAtStart;
 		private static float sampleStart = -1f, lastMemAt = -10f, tps, fps;
 		private static bool measured;
+		private static string memoryText, tpsText, fpsText;
+		private static Color memoryColor, tpsColor;
+		private static bool memoryChinese, tpsChinese;
+		private static float displayedTarget, memoryWidth, memoryScale;
+		private static string measuredText;
+		private static void InvalidateRates() { tpsText = fpsText = null; }
 		private static long rssMb, vramUsedMb, vramBudgetMb, vramCapMb;
 		private static int sysMemPct = -1;
 		private static bool vramValid;
@@ -59,6 +65,7 @@ namespace PortMobile
 			DebugViewSettings.showFpsCounter = show;
 			sampleStart = -1f;
 			measured = false;
+			InvalidateRates();
 		}
 
 		/// <summary>Transpiler of Dialog_Options.DoUIOptions: the rows go right after the real-time clock's (after Prefs.ShowRealtimeClock is set).</summary>
@@ -168,6 +175,12 @@ namespace PortMobile
 					}
 				}
 
+				bool optimize = MobilePerformance.Enabled;
+				listing.CheckboxLabeled(Texts.Chinese ? "手机触控优化" : "Mobile control optimization", ref optimize,
+					Texts.Chinese ? "复用按键绘制回调，减少空闲视角摇杆计算。异常时可关闭。" :
+					"Reuse key drawing callbacks and skip idle camera stick work.", 30f, 0.6f);
+				if (optimize != MobilePerformance.Enabled) MobilePerformance.Set(optimize);
+
 				// Touch, or the game's mouse and keyboard handling.
 				InputMode.OptionRow(listing);
 				// The key wheel's switch, in the same place, and the mouse buttons' after it.
@@ -231,6 +244,7 @@ namespace PortMobile
 				ticksAtStart = ticks;
 				framesAtStart = frame;
 				measured = false;
+				InvalidateRates();
 				return;
 			}
 			float span = now - sampleStart;
@@ -239,6 +253,7 @@ namespace PortMobile
 				tps = (ticks - ticksAtStart) / span;
 				fps = (frame - framesAtStart) / span;
 				measured = true;
+				InvalidateRates();
 				sampleStart = now;
 				ticksAtStart = ticks;
 				framesAtStart = frame;
@@ -248,35 +263,15 @@ namespace PortMobile
 		private static void SampleMemoryIfDue()
 		{
 			float now = Time.realtimeSinceStartup;
-			if (now - lastMemAt >= 1f || rssMb <= 0)
+			if (now < lastMemAt || now - lastMemAt >= 1f || memoryChinese != Texts.Chinese)
 			{
 				lastMemAt = now;
-				long kb = MemTrim.StatusKb("VmRSS:");
-				if (kb > 0)
-				{
-					rssMb = kb >> 10;
-				}
+				memoryText = null;
+				memoryChinese = Texts.Chinese;
+				rssMb = Math.Max(0L, MemTrim.StatusKb("VmRSS:")) >> 10;
 				sysMemPct = MemTrim.SystemMemUsedPercent();
 				vramValid = VramBudget.TrySampleLive(out vramUsedMb, out vramBudgetMb, out vramCapMb);
-			}
-		}
-
-		private static string FormatGb(long mb)
-		{
-			return (mb / 1024f).ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + "G";
-		}
-
-		/// <summary>Top-center memory & VRAM load percentage pill drawn on Repaint only (never intercepts touches).</summary>
-		public static void OnGui()
-		{
-			if (!memOverlay || Event.current == null || Event.current.type != EventType.Repaint)
-			{
-				return;
-			}
-			try
-			{
-				SampleMemoryIfDue();
-				bool zh = Texts.Chinese;
+				bool zh = memoryChinese;
 				int vramPct = (vramValid && vramCapMb > 0 && vramUsedMb > 0)
 					? (int)Math.Max(0L, Math.Min(999L, (vramUsedMb * 100L + vramCapMb / 2L) / vramCapMb))
 					: -1;
@@ -296,21 +291,41 @@ namespace PortMobile
 							: (FormatGb(vramUsedMb) + "/" + (zh ? "不限" : "Unl")));
 				}
 
-				string text;
-				if (ramPart != null && vramPart != null) text = ramPart + "  |  " + vramPart;
-				else if (ramPart != null) text = ramPart;
-				else if (vramPart != null) text = vramPart;
+				if (ramPart != null && vramPart != null) memoryText = ramPart + "  |  " + vramPart;
+				else if (ramPart != null) memoryText = ramPart;
+				else if (vramPart != null) memoryText = vramPart;
 				else return;
 
-				Color textColor = Color.white;
+				memoryColor = Color.white;
 				if ((vramPct >= 92) || (sysMemPct >= 92) || (vramValid && vramCapMb <= 0 && vramUsedMb >= 5600))
 				{
-					textColor = new Color(1f, 0.45f, 0.42f);
+					memoryColor = new Color(1f, 0.45f, 0.42f);
 				}
 				else if ((vramPct >= 80) || (sysMemPct >= 82) || (vramValid && vramCapMb <= 0 && vramUsedMb >= 4800))
 				{
-					textColor = new Color(1f, 0.85f, 0.4f);
+					memoryColor = new Color(1f, 0.85f, 0.4f);
 				}
+			}
+		}
+
+		private static string FormatGb(long mb)
+		{
+			return (mb / 1024f).ToString("0.0", System.Globalization.CultureInfo.InvariantCulture) + "G";
+		}
+
+		/// <summary>Top-center memory & VRAM load percentage pill drawn on Repaint only (never intercepts touches).</summary>
+		public static void OnGui()
+		{
+			if (!memOverlay || Event.current == null || Event.current.type != EventType.Repaint)
+			{
+				return;
+			}
+			try
+			{
+				SampleMemoryIfDue();
+				string text = memoryText;
+				if (text == null) return;
+				Color textColor = memoryColor;
 
 				GameFont oldFont = Text.Font;
 				TextAnchor oldAnchor = Text.Anchor;
@@ -323,7 +338,13 @@ namespace PortMobile
 					GUI.matrix = Matrix4x4.TRS(Vector3.zero, Quaternion.identity, new Vector3(uiScale, uiScale, 1f));
 					Text.Font = GameFont.Small;
 					float padX = 26f;
-					float w = Mathf.Clamp(Text.CalcSize(text).x + padX, 160f, Mathf.Max(200f, UI.screenWidth - 32f));
+					if (measuredText != text || memoryScale != uiScale)
+					{
+						memoryWidth = Text.CalcSize(text).x;
+						memoryScale = uiScale;
+						measuredText = text;
+					}
+					float w = Mathf.Clamp(memoryWidth + padX, 160f, Mathf.Max(200f, UI.screenWidth - 32f));
 					float h = 28f;
 					float x;
 					float y = 4f;
@@ -380,21 +401,26 @@ namespace PortMobile
 			Measure();
 			TickManager tickManager = Find.TickManager;
 			float target = 60f * tickManager.TickRateMultiplier;
-			string text;
-			Color color = Color.white;
-			if (target <= 0f)
+			// Reformat at the measurement boundary, or immediately on pause/speed/language changes.
+			if (tpsText == null || displayedTarget != target || tpsChinese != Texts.Chinese)
 			{
-				text = "TPS: " + (Texts.Chinese ? "暂停" : "paused");
-			}
-			else
-			{
-				text = "TPS: " + (measured ? Mathf.Min(tps, target).ToString("F0") : "-") + " / " + target.ToString("F0") + " (" + tickManager.MeanTickTime.ToString("F1") + "ms)";
-				if (measured && tps < target * 0.9f)
+				displayedTarget = target;
+				tpsChinese = Texts.Chinese;
+				tpsColor = Color.white;
+				if (target <= 0f)
 				{
-					color = new Color(1f, 0.85f, 0.4f);
+					tpsText = "TPS: " + (tpsChinese ? "暂停" : "paused");
+				}
+				else
+				{
+					tpsText = "TPS: " + (measured ? Mathf.Min(tps, target).ToString("F0") : "-") + " / " + target.ToString("F0") + " (" + tickManager.MeanTickTime.ToString("F1") + "ms)";
+					if (measured && tps < target * 0.9f)
+					{
+						tpsColor = new Color(1f, 0.85f, 0.4f);
+					}
 				}
 			}
-			Line(leftX, width, ref curBaseY, text, color);
+			Line(leftX, width, ref curBaseY, tpsText, tpsColor);
 			return false;
 		}
 
@@ -406,9 +432,13 @@ namespace PortMobile
 				return true;
 			}
 			Measure();
-			float frameTime = Root.AverageFrameTime;
-			float shown = measured ? fps : (frameTime > 0f ? 1000f / frameTime : 0f);
-			Line(leftX, width, ref curBaseY, "FPS: " + shown.ToString("F0") + " (" + frameTime.ToString("F1") + "ms)", Color.white);
+			if (fpsText == null)
+			{
+				float frameTime = Root.AverageFrameTime;
+				float shown = measured ? fps : (frameTime > 0f ? 1000f / frameTime : 0f);
+				fpsText = "FPS: " + shown.ToString("F0") + " (" + frameTime.ToString("F1") + "ms)";
+			}
+			Line(leftX, width, ref curBaseY, fpsText, Color.white);
 			return false;
 		}
 

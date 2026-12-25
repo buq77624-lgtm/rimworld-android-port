@@ -6,7 +6,13 @@
 >
 > 应用显示名为 **RimeGua**；包名仍为 `com.local.waylith.port.custom`，数据目录与偏好键保持 `port17*`，因此可以直接覆盖更新、保留存档与设置。
 
-## 本定制分支新增特性（当前版本 v0.7.8.20，已适配 RimWorld 1.7.5036）
+## 本定制分支新增特性（v0.7.8.36 · RimWorld 1.7.5041）
+
+- 首页殖民地插画随三套主题和深浅模式切换，恢复原主题卡片。游戏内复用监控文字和显示模式列表，减少设置页重复读盘。无需更改模组排序。
+- 在「我的首页 → 布局」调整启动卡、性能档位、概览、启动工具、翻译与资源、工坊与诊断、外观与动画和主题横幅。拖动模块顶部手柄可实时重排，点完成保存。宽屏可选整行或自动并排。底栏沿用 0.7.8.30 的样式和顺序。
+- 默认、双子星、夏莱继续使用原有的明暗配色。首页分层和拖动交互参考 [FlClash](https://github.com/concord-net/FlClash/tree/main/lib/views/dashboard)，使用 Android 原生视图实现。
+- 存档备份进入后台任务中心。同一存档可连续备份，复制完成后才生成可见的存档文件。
+- 适配目标为 1.7.5041。旧窗口接口构建说明及测试范围见 [启动器验证记录](docs/launcher-07831.md)。
 
 在上游 Port17 核心移植的基础上，本分支重点扩展了**桌面级启动器工作台、模组生态管理、视觉与布局调控、显存/引擎调优**：
 
@@ -192,7 +198,9 @@ flowchart TB
 
 > An unofficial fan fork of [samilry/rimworld-android-port](https://github.com/samilry/rimworld-android-port) (MIT), not affiliated with or endorsed by Ludeon Studios. This repository contains no RimWorld code, assets or binaries, and neither does the APK made for players; you need your own copy of the game. See the [disclaimer](#disclaimer).
 
-### Custom Fork Additions & Inspirations (v0.7.8.20 · RimWorld 1.7.5036)
+### Custom Fork Additions & Inspirations (v0.7.8.36 · RimWorld 1.7.5041)
+
+The home editor supports reordering, hiding and resizing sections, separate card ordering, live drag feedback and reset. The dock retains the 0.7.8.30 design and order. Existing theme palettes are unchanged. Save backups run in the task center.
 
 Built on top of upstream Port17, this fork adds a desktop-style Android Launcher with three switchable themes (**Default Minimal**, **Twin Starlight**, and **Schale BA** featuring **Arona Light** & **Plana Dark** skewed geometry), home performance profiles (**Fast** `TieredPGO=0` for quicker menu load, **Balanced** `TieredPGO=1` + balanced GC for sustained late-game throughput, **Low Memory** `TieredPGO=0` + `GCConserveMemory=7/9` + tightened Gen0 cap to curb OOM/low-memory kills), post-launch `:launcher` memory slimming & trim refinements (`MemTrim.cs` / `ColdTextures.cs`), a dual-pane Mod Manager (multi-select, Shift-style range select, swipe-to-select, DLC auto-detection, directory-fingerprinted index cache, legacy Mono `Prepatcher` red diagnostic), offline `:modprep` (with Dimensity safe-mode `GC7/24M`, 4-mod/8 MB Cecil GC trim & WakeLock), headless `:workshop`, background `:aitranslate`, low-RAM 4×4-aligned offline Texture Optimizer (with `TextureCache/astc1` invalidation & live ASTC cache telemetry), Vulkan VRAM budget control, full MediaTek Dimensity / ARM Mali 6-signal auto-detection & safety guardrails (auto-locking risky Vulkan/ASTC/GC/CPU options in Launcher & in-game with optional developer unlock), a unified **Snapdragon / Dimensity chip mode** switch (Dimensity keeps ASTC 4×4, full Vulkan barriers, W^X off; Snapdragon keeps native BC7 pipeline caches and adds an 8 GB low-RAM guard; locked options carry a RimWorld-style red guard icon and can be released from Engine Tuning), RAM-tiered default `GCConserveMemory` in `host/host.c`, a new 8-step first-run spotlight guide, a single **Steam acceleration on/off switch** (on follows the WS-443 / region / concurrency / proxy strategy; off connects directly and applies nothing), **upstream-aligned UI defaults** for new installs (radial key wheel at 100% interface scale), HUD Studio, an independent UIScale-aware memory overlay (`RSS | VRAM`) that steps aside for the DevMode toolbar, floating **on-screen sticks and mouse buttons** (`mobile/Sticks.cs` single-atlas rendering, pointer smoothing, DevTools/window yield, cutout avoidance, and hot-path optimizations), **RimWorld 1.7.5036** compatibility with performance optimizations (`Touch.cs`, `FrameRate.cs`, `MemTrim.cs` high-swap Gen-1 trim, `Fit.cs` `GizmoFit` array reuse, rebuilt `libglfw.so` with touch/cursor coalescing + `ANativeWindow` lifetime & frame-rate re-voting, launcher cold-start dedup, and config write-skip in `LauncherBackend`), and the **Other Launcher Versions** scanner/installer (`LauncherScan.java` / `ApkProvider.java` with seekable ZIP EOCD+CD APK probing, same-package APK support, deduplication/sorting, background staging, and `ApkProvider.query()` support).
 

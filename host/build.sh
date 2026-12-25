@@ -67,7 +67,8 @@ ls -la "$LIB" | awk 'NR>3 {print $5"\t"$9}'
 # The Java side: our Boot class plus the runtime's crypto helper classes, in one classes.dex.
 rm -rf "$OUT/classes" "$OUT/dex"
 mkdir -p "$OUT/classes" "$OUT/dex"
-"$JDK/bin/javac.exe" -encoding UTF-8 -source 8 -target 8 -nowarn -bootclasspath "$SDK/platforms/android-34/android.jar" -d "$OUT/classes" host/java/com/local/waylith/port/*.java
+# javac needs the Java 8 LambdaMetafactory signature. D8 desugars lambdas for Android.
+"$JDK/bin/javac.exe" -encoding UTF-8 --release 8 -nowarn -classpath "$SDK/platforms/android-34/android.jar" -d "$OUT/classes" host/java/com/local/waylith/port/*.java
 # (d8.bat breaks on the space in the JDK path; the jar is run directly.)
 "$JDK/bin/java.exe" -cp "$BT/lib/d8.jar" com.android.tools.r8.D8 --release --min-api 26 --lib "$SDK/platforms/android-34/android.jar" --output "$OUT/dex" "$OUT"/classes/com/local/waylith/port/*.class "$DOTNET_RUNTIME_PACK/runtimes/android-arm64/native/libSystem.Security.Cryptography.Native.Android.dex"
 cp "$OUT/dex/classes.dex" "$OUT/apk/classes.dex"
@@ -84,6 +85,21 @@ fi
 (cd "$OUT/apk" && "$JDK/bin/jar.exe" uf ../unsigned.apk lib classes.dex)
 # The notices, in every APK: host/licenses/NOTICE.txt (the notice RimWorld's EULA asks of mods, the open source parts and
 # their licenses) and the license texts; the tester's import dialog shows them (MainActivity.showNotices).
+TPS="$OUT/apk/assets/bundled/RimeGuaTPS"
+{
+  echo "-nologo -target:library -optimize+ -nostdlib+ -deterministic+ -out:build/RimeGuaTPS.dll"
+  for f in System.Runtime System.Private.CoreLib System.Collections System.Runtime.InteropServices System.Threading System.Reflection.Primitives System.Reflection.Emit System.Reflection.Emit.ILGeneration System.Numerics.Vectors System.Linq System.Collections.NonGeneric System.Memory; do
+    echo "-r:\"$(cygpath -w "$RT/$f.dll")\""
+  done
+  for f in Assembly-CSharp UnityStubs 0Harmony Waylith Waylith.UnityCompat Brutal.Vulkan Brutal.Vulkan.Abstractions Brutal.Vulkan.Vma Brutal.Core.Numerics System.IO.Hashing; do
+    echo "-r:\"$(cygpath -w "build/game/$f.dll")\""
+  done
+  echo "mods/RimeGuaTPS/Source/MobileTPS.cs"
+} > build/tps.rsp
+dotnet "$CSC" @build/tps.rsp
+mkdir -p "$TPS/About" "$TPS/1.7/Assemblies"
+cp mods/RimeGuaTPS/About/About.xml "$TPS/About/"
+cp build/RimeGuaTPS.dll "$TPS/1.7/Assemblies/"
 mkdir -p "$OUT/apk/assets/licenses"
 cp host/licenses/* "$OUT/apk/assets/licenses/"
 if [ -d host/assets/theme ]; then

@@ -42,15 +42,15 @@ namespace PortMobile
 			{
 				title = Texts.Chinese ? "游戏版本太旧" : "Old game version";
 				text = Texts.Chinese
-					? "你的游戏是 " + current + "，这个移植版是按 RimWorld " + recommended + " 做的。\n\n在这么旧的版本上，很多为新版 1.7 做的 mod 会出错，移植版的一些功能也可能不正常。\n\n请在电脑上把 RimWorld 更新到最新，再长按桌面上的 Port17 图标，选“重新导入游戏”，选择更新后的游戏文件。"
-					: "Your game is " + current + "; this port is made for RimWorld " + recommended + ".\n\nOn a version this old many mods made for newer 1.7 builds fail, and parts of the port may not work.\n\nUpdate RimWorld on the PC, then long-press the Port17 icon, choose \"重新导入游戏\" (import the game again) and pick the updated game files.";
+					? "你的游戏是 " + current + "，这个移植版是按 RimWorld " + recommended + " 做的。\n\n在这么旧的版本上，很多为新版 1.7 做的 mod 会出错，移植版的一些功能也可能不正常。\n\n请在电脑上把 RimWorld 更新到最新，再到启动器「存档」页导入新版本，选择更新后的游戏文件。"
+					: "Your game is " + current + "; this port is made for RimWorld " + recommended + ".\n\nOn a version this old many mods made for newer 1.7 builds fail, and parts of the port may not work.\n\nUpdate RimWorld on the PC, then import it from the launcher’s Saves tab and pick the updated game files.";
 			}
 			else if (build < recommendedBuild)
 			{
 				title = Texts.Chinese ? "游戏版本提醒" : "Game version";
 				text = Texts.Chinese
-					? "你的游戏是 " + current + "，这个移植版是按 RimWorld " + recommended + " 做的。\n\n可以正常用，但建议换成 " + recommended + "：在电脑上把 RimWorld 更新到最新，再长按桌面上的 Port17 图标，选“重新导入游戏”。"
-					: "Your game is " + current + "; this port is made for RimWorld " + recommended + ".\n\nIt works, but " + recommended + " is recommended: update RimWorld on the PC, then long-press the Port17 icon and choose \"重新导入游戏\" (import the game again).";
+					? "你的游戏是 " + current + "，这个移植版是按 RimWorld " + recommended + " 做的。\n\n如果遇到版本兼容问题，可切换到 " + recommended + "：在电脑上把 RimWorld 更新到最新，再到启动器「存档」页导入新版本。"
+					: "Your game is " + current + "; this port is made for RimWorld " + recommended + ".\n\nFor compatibility issues, " + recommended + " is recommended: update RimWorld on the PC, then import it from the launcher’s Saves tab (import the game again).";
 			}
 			else
 			{

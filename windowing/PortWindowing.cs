@@ -37,6 +37,19 @@ namespace PortWindowing
 				return;
 			}
 			started = true;
+#if EMBED_LEGACY_WINDOWING
+			// Older Windowing builds lack both this property and its enum type. Select
+			// the adapter before the JIT touches the newer AndroidGlfwPlatform class.
+			if (typeof(IPlatform).GetProperty("DiagnosticTopics") == null)
+			{
+				using var embedded = typeof(Entry).Assembly.GetManifestResourceStream("PortWindowing.Legacy.dll")
+					?? throw new InvalidOperationException("Legacy window adapter is missing");
+				var legacy = System.Runtime.Loader.AssemblyLoadContext.Default.LoadFromStream(embedded);
+				legacy.GetType("PortWindowing.Entry", true).GetMethod(nameof(Start)).Invoke(null, new object[] { harmony });
+				Console.WriteLine("[port17] windowing: using the pre-DiagnosticTopics adapter");
+				return;
+			}
+#endif
 			MethodInfo run = AccessTools.Method(typeof(WindowingPlatform), nameof(WindowingPlatform.Run), new[] { typeof(IApplicationHandler), typeof(PlatformOptions) });
 			if (run == null)
 			{
@@ -132,7 +145,9 @@ namespace PortWindowing
 		private int exitCode;
 		private AppState appState = AppState.Resumed;
 		private LoopMode loopMode = LoopMode.Continuous;
+#if !LEGACY_WINDOWING
 		private DiagnosticTopics diagnosticTopics;
+#endif
 
 		public Backend Backend => Backend.Android;
 		public LoopMode LoopMode { get => loopMode; set => loopMode = value; }
@@ -140,7 +155,7 @@ namespace PortWindowing
 		public bool IsActive => appState == AppState.Resumed;
 		public ModalLoop ModalLoop => ModalLoop.None;
 		public IReadOnlyList<IWindow> Windows => windows;
-		public IReadOnlyList<IMonitor> Monitors => new IMonitor[] { monitor };
+		public IReadOnlyList<IMonitor> Monitors { get; }
 		public IMonitor PrimaryMonitor => monitor;
 		public PlatformCapabilities Capabilities => capabilities;
 		public IClipboard Clipboard => clipboard;
@@ -152,7 +167,9 @@ namespace PortWindowing
 		public IReadOnlyList<string> RequiredVulkanInstanceExtensions => VulkanExtensions;
 		public IHeadlessControl Headless => null;
 		public NativePlatformHandle NativeHandle => null;
+#if !LEGACY_WINDOWING
 		public DiagnosticTopics DiagnosticTopics { get => diagnosticTopics; set => diagnosticTopics = value; }
+#endif
 		public bool IsApplicationThread => Environment.CurrentManagedThreadId == appThreadId;
 
 		public event Action ConnectionLost { add { } remove { } }
@@ -160,6 +177,7 @@ namespace PortWindowing
 		private AndroidGlfwPlatform()
 		{
 			appThreadId = Environment.CurrentManagedThreadId;
+			Monitors = Array.AsReadOnly(new IMonitor[] { monitor });
 		}
 
 		public static int Run(IApplicationHandler app, PlatformOptions options)
@@ -344,13 +362,16 @@ namespace PortWindowing
 		public RefreshRate? RefreshRate => refreshRate;
 		public PhysicalRect? Bounds => new PhysicalRect(new PhysicalPosition(0, 0), size);
 		public PhysicalRect? WorkArea => new PhysicalRect(new PhysicalPosition(0, 0), size);
-		public IReadOnlyList<VideoMode> Modes => new[] { CurrentMode };
+		public IReadOnlyList<VideoMode> Modes { get; private set; }
+		public GlfwMonitor() => Modes = Array.AsReadOnly(new[] { CurrentMode });
 		public VideoMode CurrentMode => new VideoMode(size, refreshRate, 1.0);
 		public bool IsPrimary => true;
 		public bool IsConnected => true;
 
 		public void Refresh()
 		{
+			var oldSize = size;
+			var oldRate = refreshRate;
 			Native.glfwAndroidViewSize(out int w, out int h);
 			if (w > 0 && h > 0)
 			{
@@ -361,6 +382,9 @@ namespace PortWindowing
 			{
 				refreshRate = Waylith.Windowing.RefreshRate.FromMillihertz((uint)Math.Round(rate * 1000.0));
 			}
+			// Retain immutable snapshots. A mode query must never allocate per frame.
+			if (!size.Equals(oldSize) || !refreshRate.Equals(oldRate))
+				Modes = Array.AsReadOnly(new[] { CurrentMode });
 		}
 	}
 

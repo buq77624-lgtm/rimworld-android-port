@@ -1,0 +1,9 @@
+<ModMetaData>
+  <name>RimeGua TPS · 移动端预约索引</name>
+  <author>RimeGua</author>
+  <packageId>rimegua.mobile.tps</packageId>
+  <supportedVersions><li>1.7</li></supportedVersions>
+  <modDependencies><li><packageId>brrainz.harmony</packageId><displayName>Harmony</displayName></li></modDependencies>
+  <loadAfter><li>brrainz.harmony</li><li>ludeon.rimworld</li></loadAfter>
+  <description>1.0 手机优化。需要 Harmony，支持自动、保守两种策略。加速大量工作预约下的空目标查询，不跳过游戏 Tick。建议放在排序末尾，勿与 RimTurbo 同开。日志搜索 RimeGuaTPS。停用后重启游戏即可移除。</description>
+</ModMetaData>

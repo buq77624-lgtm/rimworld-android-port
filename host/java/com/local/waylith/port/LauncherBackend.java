@@ -84,9 +84,13 @@ final class LauncherBackend
         void onProgress(int percent, String logLine);
     }
 
+    static final String RECOMMENDED_GAME = "1.7.5041";
+
     static final class DashboardStats
     {
         String gameVersion;
+        GameVersionInfo activeVersion;
+        List<SaveFileInfo> saves = Collections.emptyList();
         String rulesHash;
         boolean gameReady;
         int activeModCount;
@@ -98,6 +102,7 @@ final class LauncherBackend
         long launcherPssMb;
         boolean gameProcessRunning;
         long freeStorageMb;
+        long totalStorageMb;
         long textureCacheBytes;
         long shaderCacheBytes;
         long bundleCacheBytes;
@@ -231,6 +236,45 @@ final class LauncherBackend
     static File gameDir(Context c)
     {
         return new File(extDir(c), "game");
+    }
+
+    // One installation per Mods directory. A user deletion must stay deleted.
+    static synchronized void installBundledTPS(Context c)
+    {
+        if (extDir(c) == null || !new File(gameDir(c), "Data/Core").isDirectory()) return;
+        File root = modsDir(c);
+        File done = new File(root, ".rimegua-tps-installed-1");
+        if (done.exists()) return;
+        File temp = null;
+        try {
+            if (!root.isDirectory() && !root.mkdirs()) return;
+            File dest = new File(root, "RimeGuaTPS");
+            if (root.list() == null) return;
+            Map<String, ModMeta> known = new java.util.HashMap<>();
+            scanModsInRoot(root, known);
+            if (dest.exists() || known.containsKey("rimegua.mobile.tps")) {
+                done.createNewFile();
+                return;
+            }
+            temp = java.nio.file.Files.createTempDirectory(root.toPath(), ".tps-").toFile();
+            byte[] buf = new byte[32768];
+            for (String name : new String[]{"About/About.xml","1.7/Assemblies/RimeGuaTPS.dll"}) {
+                File f = new File(temp, name);
+                if (!f.getParentFile().mkdirs()) throw new java.io.IOException("Cannot stage TPS");
+                try (java.io.InputStream in = c.getAssets().open("bundled/RimeGuaTPS/"+name);
+                     java.io.FileOutputStream out = new java.io.FileOutputStream(f)) {
+                    int n;
+                    while ((n=in.read(buf))!=-1) out.write(buf,0,n);
+                }
+                if (f.length()==0) throw new java.io.IOException("Empty TPS asset");
+            }
+            if (LauncherTaskManager.hasExclusiveGameCoreTask() || dest.exists()) return;
+            if (temp.renameTo(dest)) { temp=null; done.createNewFile(); }
+        } catch (Exception e) {
+            android.util.Log.w("RimeGua", "TPS installation deferred", e);
+        } finally {
+            if (temp!=null) deleteRecursive(temp);
+        }
     }
 
     static File modsDir(Context c)
@@ -2047,17 +2091,13 @@ final class LauncherBackend
         }
         s.installedModCount = mCount;
 
-        File[] saves = savesDir(c).listFiles();
-        if (saves != null)
+        // The overview and save page use the same snapshot, including upper-case .RWS.
+        s.saves = listSaves(c);
+        s.saveCount = s.saves.size();
+        for (SaveFileInfo save : s.saves) s.saveBytes += save.sizeBytes;
+        for (GameVersionInfo version : listGameVersions(c, false))
         {
-            for (File f : saves)
-            {
-                if (f.isFile() && f.getName().endsWith(".rws"))
-                {
-                    s.saveCount++;
-                    s.saveBytes += f.length();
-                }
-            }
+            if (version.active) { s.activeVersion = version; break; }
         }
 
         // Own isolated launcher process memory (typically ~20-35 MB)
@@ -2075,6 +2115,7 @@ final class LauncherBackend
         {
             StatFs sf = new StatFs(extDir(c).getAbsolutePath());
             s.freeStorageMb = sf.getAvailableBytes() >> 20;
+            s.totalStorageMb = sf.getTotalBytes() >> 20;
         }
         catch (Throwable ignored)
         {
@@ -3284,8 +3325,12 @@ final class LauncherBackend
 
     static List<String> readActiveModIds(File xmlFile)
     {
-        List<String> ids = new ArrayList<String>();
-        String raw = readUtf8(xmlFile);
+        return parseActiveModIds(readUtf8(xmlFile), false);
+    }
+
+    private static List<String> parseActiveModIds(String raw, boolean strict)
+    {
+        List<String> ids = new ArrayList<>();
         if (raw.isEmpty()) return ids;
         if (raw.charAt(0) == '\uFEFF') raw = raw.substring(1);
         try
@@ -3325,8 +3370,9 @@ final class LauncherBackend
                 ev = p.next();
             }
         }
-        catch (Throwable ignored)
+        catch (Exception ignored)
         {
+            if (strict) return new ArrayList<>();
         }
         if (ids.isEmpty())
         {
@@ -3411,7 +3457,7 @@ final class LauncherBackend
         StringBuilder sb = new StringBuilder();
         sb.append("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n");
         sb.append("<ModsConfigData>\n");
-        sb.append("  <version>").append(xmlEscape(version != null && !version.isEmpty() ? version : "1.7.5036")).append("</version>\n");
+        sb.append("  <version>").append(xmlEscape(version != null && !version.isEmpty() ? version : RECOMMENDED_GAME)).append("</version>\n");
         sb.append("  <activeMods>\n");
         for (String id : activeIds)
         {
@@ -3555,7 +3601,7 @@ final class LauncherBackend
             int nl = ver.indexOf('\n');
             if (nl > 0) ver = ver.substring(0, nl).trim();
         }
-        if (ver.isEmpty()) ver = "1.7.5036";
+        if (ver.isEmpty()) ver = RECOMMENDED_GAME;
 
         StringBuilder metaIds = new StringBuilder();
         StringBuilder metaSteamIds = new StringBuilder();
@@ -3698,21 +3744,31 @@ final class LauncherBackend
         return writeModsConfigXml(cur, ver, newIds, known);
     }
 
-    static String importExternalModlist(Context c, String name, String xmlOrRmlContent)
+    static synchronized ModpackInfo importExternalModlist(Context c, String name, String xmlOrRmlContent)
     {
         String safe = sanitizeName(name);
         if (safe.isEmpty()) safe = "导入方案_" + (System.currentTimeMillis() / 1000L);
-        File tmp = new File(modpacksDir(c), ".import_tmp.xml");
-        writeUtf8(tmp, xmlOrRmlContent);
-        List<String> ids = readActiveModIds(tmp);
-        tmp.delete();
+        List<String> ids = parseActiveModIds(xmlOrRmlContent, true);
+        for (int i=0; i<ids.size(); i++) ids.set(i, ids.get(i).trim().toLowerCase(Locale.US));
         if (ids.isEmpty()) return null;
         String ver = readUtf8(new File(gameDir(c), "Version.txt")).trim();
         int nl = ver.indexOf('\n');
         if (nl > 0) ver = ver.substring(0, nl).trim();
         List<String> known = readKnownExpansions(modsConfigFile(c));
-        File target = new File(modpacksDir(c), safe + ".xml");
-        return writeModsConfigXml(target, ver, ids, known) ? safe + " (" + ids.size() + " 模组)" : null;
+        ModpackInfo result = new ModpackInfo();
+        result.name = SaveOrder.availableName(modpacksDir(c), rimworldModListsDir(c), safe);
+        result.file = new File(modpacksDir(c), result.name + ".xml");
+        try {
+            if (!result.file.createNewFile()) return null;
+        } catch (IOException e) { return null; }
+        if (!writeModsConfigXml(result.file, ver, ids, known)
+                || !ids.equals(parseActiveModIds(readUtf8(result.file), true))) {
+            result.file.delete();
+            return null;
+        }
+        result.modCount = ids.size();
+        result.lastModified = result.file.lastModified();
+        return result;
     }
 
     static String sanitizeName(String s)
@@ -6730,6 +6786,12 @@ final class LauncherBackend
 
     static List<GameVersionInfo> listGameVersions(Context c)
     {
+        return listGameVersions(c, true);
+    }
+
+    // Stats workers must never overwrite a registry while the player edits a binding.
+    private static List<GameVersionInfo> listGameVersions(Context c, boolean persist)
+    {
         List<GameVersionInfo> list = new ArrayList<GameVersionInfo>();
         File regFile = versionRegistryFile(c);
         String activeId = "";
@@ -6795,14 +6857,14 @@ final class LauncherBackend
                 act.active = true;
                 act.updatedAt = System.currentTimeMillis();
                 list.add(0, act);
-                saveVersionRegistry(c, list);
+                if (persist) saveVersionRegistry(c, list);
             }
             else
             {
                 boolean changed = !liveFull.equals(act.versionText) || !liveDlcs.equals(act.dlcs);
                 act.versionText = liveFull;
                 act.dlcs = liveDlcs;
-                if (changed) saveVersionRegistry(c, list);
+                if (persist && changed) saveVersionRegistry(c, list);
             }
         }
         return list;
@@ -7484,10 +7546,7 @@ final class LauncherBackend
         if (saveFile == null || !saveFile.isFile()) return null;
         String nm = saveFile.getName();
         String base = nm.toLowerCase(Locale.US).endsWith(".rws") ? nm.substring(0, nm.length() - 4) : nm;
-        String stamp = new java.text.SimpleDateFormat("MMdd_HHmm", Locale.US).format(new java.util.Date());
-        File dst = new File(savesDir(c), base + "_备份_" + stamp + ".rws");
-        copyFile(saveFile, dst);
-        return dst;
+        return SaveBackup.create(saveFile, savesDir(c), base);
     }
 
     static SaveImportResult importSaves(Context c, List<android.net.Uri> uris, ProgressCallback cb)
@@ -9972,7 +10031,7 @@ final class LauncherBackend
         StringBuilder sb = new StringBuilder();
         sb.append("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n");
         sb.append("<ModsConfigData>\n");
-        sb.append("  <version>").append(xmlEscape(!ver.isEmpty() ? ver : "1.7.5036")).append("</version>\n");
+        sb.append("  <version>").append(xmlEscape(!ver.isEmpty() ? ver : RECOMMENDED_GAME)).append("</version>\n");
         sb.append("  <activeMods>\n");
         for (String id : newActiveIds)
         {

@@ -493,7 +493,7 @@ namespace PortMobile
 			for (int i = 0; i < windows.Count; i++)
 			{
 				Window window = windows[i];
-				if (window == null || !window.IsOpen || window is ImmediateWindow)
+				if (window == null || window is ImmediateWindow || !window.IsOpen)
 				{
 					continue;
 				}
@@ -885,6 +885,10 @@ namespace PortMobile
 			}
 			if (!AnyOn && !EditMode && !releasePending[Left] && !releasePending[Right] &&
 				owner[View] < 0 && owner[Mouse] < 0 && owner[ClickL] < 0 && owner[ClickR] < 0) return;
+			// Touch and repaint compute geometry separately. Keep pending input releases intact.
+			if (MobilePerformance.Enabled && !EditMode && !on[Mouse] && !on[ClickL] && !on[ClickR]
+				&& owner[View] < 0 && owner[Mouse] < 0 && owner[ClickL] < 0 && owner[ClickR] < 0
+				&& !releasePending[Left] && !releasePending[Right]) return;
 			ComputeGeometry();
 			// 保持原释放顺序；只有仍启用且持有触点的控件才需要本次更新的遮挡信息。
 			bool coverageRefreshed = false;

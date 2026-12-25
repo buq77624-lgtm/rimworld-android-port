@@ -57,7 +57,7 @@ namespace PortMobile
 		private static double[] probeAt = new double[0];
 		private static int probeNext;
 		private static readonly Stopwatch sinceLoad = new Stopwatch();
-		private static int trimPollCounter;
+		private static long nextTrimCheck;
 		private static DateTime lastTrimReqUtc;
 		private static readonly Stopwatch sinceEmergencyTrim = new Stopwatch();
 		private static string trimReqPath;
@@ -134,8 +134,11 @@ namespace PortMobile
 		/// <summary>Once a frame (the interface's postfix).</summary>
 		public static void OnFrame()
 		{
-			if (++trimPollCounter % 30 == 0)
+			// Keep response time independent of the render cap, including paused maps.
+			long nowMs = Environment.TickCount64;
+			if (nowMs >= nextTrimCheck)
 			{
+				nextTrimCheck = nowMs + 500;
 				PollExternalTrimSignal();
 			}
 			if (enabled && loaded != null && !LongEventHandler.AnyEventNowOrWaiting && ++framesAfterLoad >= trimFrames)
@@ -280,17 +283,17 @@ namespace PortMobile
 		{
 			try
 			{
-				if (string.IsNullOrEmpty(trimReqPath) || !File.Exists(trimReqPath))
+				if (string.IsNullOrEmpty(trimReqPath))
 				{
 					return;
 				}
 				DateTime mtime = File.GetLastWriteTimeUtc(trimReqPath);
-				if (mtime == lastTrimReqUtc)
+				if (mtime.Year <= 1601 || mtime == lastTrimReqUtc)
 				{
 					return;
 				}
-				lastTrimReqUtc = mtime;
 				string content = File.ReadAllText(trimReqPath).Trim();
+				lastTrimReqUtc = mtime;
 				if (string.IsNullOrEmpty(content))
 				{
 					return;
@@ -298,7 +301,10 @@ namespace PortMobile
 				int nl = content.IndexOf('\n');
 				if (nl >= 0) content = content.Substring(0, nl).Trim();
 				string[] parts = content.Split(new[] { ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries);
-				if (parts.Length >= 2 && parts[0] == "trim" && int.TryParse(parts[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out int level))
+				// The signal file survives process restarts. Never replay an old emergency request.
+				if (parts.Length != 4 || !int.TryParse(parts[3], out int pid) || pid != Environment.ProcessId)
+					return;
+				if (parts[0] == "trim" && int.TryParse(parts[1], NumberStyles.Integer, CultureInfo.InvariantCulture, out int level))
 				{
 					int evictSec = level >= 15 ? 15 : (level >= 10 ? 30 : 60);
 					SafeEmergencyTrim("system trim level " + level, evictSec, level >= 15);
