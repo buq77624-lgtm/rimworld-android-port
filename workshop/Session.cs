@@ -1358,6 +1358,41 @@ namespace PortWorkshop
 			return all;
 		}
 
+#if HEADLESS_WORKSHOP
+		internal static ulong OnlineUser => Online ? client?.SteamID?.ConvertToUInt64() ?? 0 : 0;
+
+		internal static async Task<CPublishedFile_QueryFiles_Response> Browse(string query, uint sort,
+			uint days, uint page, string[] tags)
+		{
+			RequireOnline();
+			var request = new CPublishedFile_QueryFiles_Request
+			{
+				appid = App, query_type = sort, page = page, numperpage = 30,
+				search_text = query, days = days, language = 6, match_all_tags = true,
+				return_tags = true, return_children = true, return_short_description = true,
+				strip_description_bbcode = true,
+			};
+			request.requiredtags.AddRange(tags);
+			var response = await publishedFiles.QueryFiles(request);
+			if (response.Result != EResult.OK) throw new Exception("工坊查询失败 " + response.Result);
+			return response.Body;
+		}
+
+		internal static async Task<PublishedFileDetails> FullDetails(ulong id)
+		{
+			RequireOnline();
+			var request = new CPublishedFile_GetDetails_Request
+			{
+				appid = App, includechildren = true, includetags = true,
+				short_description = false, strip_description_bbcode = true, language = 6,
+			};
+			request.publishedfileids.Add(id);
+			var response = await publishedFiles.GetDetails(request);
+			if (response.Result != EResult.OK) throw new Exception("无法获取详情 " + response.Result);
+			return response.Body.publishedfiledetails.FirstOrDefault();
+		}
+#endif
+
 		/// <summary>The account's subscriptions for RimWorld.</summary>
 		public static async Task<List<PublishedFileDetails>> Subscriptions()
 		{

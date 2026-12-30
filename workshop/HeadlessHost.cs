@@ -7,15 +7,15 @@ using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Threading;
-using System.Xml.Linq;
 using PortHooks;
+#if !UPDATE_TEST
 using QRCoder;
+#endif
 
 namespace PortWorkshop
 {
 	/// <summary>
-	/// Installs a Workshop-staged mod folder directly into game/Mods/ using Port17's exact packageId + .workshop
-	/// deduplication rules and runs ModPrep v16 in-process via PortHooks.PortPlatform.PrepareModFolder.
+	/// Validates the local update source under the game-files lock before preparing and publishing mods.
 	/// </summary>
 	internal static class HeadlessInstall
 	{
@@ -81,7 +81,7 @@ namespace PortWorkshop
             }
         }
 
-		public static bool Install(string stage, string modsRoot, Version gameVersion, string expectedInstall, out string problems)
+		public static bool Install(string stage, string modsRoot, Version gameVersion, string expectedInstall, ulong workshopId, string nonce, out string problems)
 		{
 			problems = "";
 			try
@@ -103,20 +103,19 @@ namespace PortWorkshop
                     if (Directory.Exists(Path.Combine(root,"versions",".switch-pending"))) throw new IOException("请先恢复游戏版本");
                     if(Installation(modsRoot)!=expectedInstall) throw new IOException("下载期间已切换本体，原模组未更改，请确认版本后重试");
                     Directory.CreateDirectory(modsRoot);
-                    var present = IndexInstalledByPackageId(modsRoot);
-					foreach (string folder in found)
-					{
-						string about = AboutFile(folder, true);
-						Describe(about, out string id, out string name);
-						string shown = string.IsNullOrEmpty(name) ? Path.GetFileName(folder) : name;
-
-						string target = null;
-						if (!string.IsNullOrEmpty(id) && present.TryGetValue(id, out List<string> same))
-						{
-							ulong item = WorkshopItem(folder);
-							target = same.FirstOrDefault(f => WorkshopItem(f) == item)
-								?? same.FirstOrDefault(f => item == 0 || WorkshopItem(f) == 0);
-						}
+                    if (nonce!=null && found.Count!=1) throw new IOException("首次绑定仅支持单个模组");
+                    var batch=new HashSet<string>(found.Select(UpdateTarget.Package));
+                    if (batch.Count!=found.Count) throw new IOException("条目中存在重复的 packageId");
+                    var targets=found.ToDictionary(folder=>folder,folder=>UpdateTarget.Resolve(modsRoot,folder,workshopId,nonce,batch));
+                    foreach (string folder in found)
+                    {
+                        AboutFile(folder,true);
+                        File.Delete(Path.Combine(folder,UpdateTarget.Choice));
+                        File.Delete(Path.Combine(folder,UpdateTarget.Source));
+                        string receipt=Path.Combine(stage,workshopId.ToString(),".workshop");
+                        if (Path.GetDirectoryName(receipt)!=folder) File.Copy(receipt,Path.Combine(folder,".workshop"),true);
+                        string target=targets[folder];
+                        string shown=workshopId.ToString();
                         if (target == null)
                         {
 							target = Path.Combine(modsRoot, Path.GetFileName(folder));
@@ -126,8 +125,6 @@ namespace PortWorkshop
 							}
 						}
 
-						if (string.IsNullOrWhiteSpace(id) && string.IsNullOrWhiteSpace(name))
-                            throw new IOException("无法识别模组元数据");
                         if (HasAssemblies(folder))
                         {
                             Version v=gameVersion ?? new Version(1,7);
@@ -137,18 +134,6 @@ namespace PortWorkshop
                                 throw new IOException("预编译失败，已保留原模组 · " + string.Join("; ",errors.Take(2)));
                         }
                         Publish(folder,target,root);
-						if (!string.IsNullOrEmpty(id))
-						{
-							if (!present.TryGetValue(id, out List<string> list))
-							{
-								present[id] = list = new List<string>();
-							}
-							if (!list.Contains(target))
-							{
-								list.Add(target);
-							}
-						}
-
 					}
 					try
 					{
@@ -168,33 +153,6 @@ namespace PortWorkshop
 				Console.WriteLine("[workshop-host] install failed: " + e);
 				return false;
 			}
-		}
-
-		private static Dictionary<string, List<string>> IndexInstalledByPackageId(string modsRoot)
-		{
-			var map = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
-			if (!Directory.Exists(modsRoot)) return map;
-			foreach (string folder in Directory.GetDirectories(modsRoot))
-			{
-				try
-				{
-					string about = AboutFile(folder, false);
-					if (about == null) continue;
-					Describe(about, out string id, out _);
-					if (!string.IsNullOrEmpty(id))
-					{
-						if (!map.TryGetValue(id, out List<string> list))
-						{
-							map[id] = list = new List<string>();
-						}
-						list.Add(folder);
-					}
-				}
-				catch (Exception)
-				{
-				}
-			}
-			return map;
 		}
 
 		private static void FindMods(string folder, int depth, List<string> into)
@@ -238,68 +196,8 @@ namespace PortWorkshop
 			}
 		}
 
-		private static void Describe(string aboutFile, out string packageId, out string name)
-		{
-			packageId = "";
-			name = "";
-			if (string.IsNullOrEmpty(aboutFile) || !File.Exists(aboutFile)) return;
-			try
-			{
-				var doc = XDocument.Load(aboutFile);
-				if (doc.Root != null)
-				{
-					foreach (var el in doc.Root.Elements())
-					{
-						if (string.Equals(el.Name.LocalName, "packageId", StringComparison.OrdinalIgnoreCase))
-							packageId = (el.Value ?? "").Trim();
-						else if (string.Equals(el.Name.LocalName, "name", StringComparison.OrdinalIgnoreCase))
-							name = (el.Value ?? "").Trim();
-					}
-					if (!string.IsNullOrEmpty(packageId) || !string.IsNullOrEmpty(name)) return;
-				}
-			}
-			catch (Exception)
-			{
-			}
-			try
-			{
-				string xml = File.ReadAllText(aboutFile);
-				xml = Regex.Replace(xml, "<(modDependencies\\w*|loadAfter\\w*|loadBefore\\w*|incompatibleWith\\w*|forceLoad\\w*)>.*?</\\1>", "", RegexOptions.Singleline | RegexOptions.IgnoreCase);
-				var m1 = Regex.Match(xml, "<packageId>\\s*([^<]*?)\\s*</packageId>", RegexOptions.IgnoreCase);
-				if (m1.Success) packageId = m1.Groups[1].Value.Trim();
-				var m2 = Regex.Match(xml, "<name>\\s*([^<]*?)\\s*</name>", RegexOptions.IgnoreCase);
-				if (m2.Success) name = m2.Groups[1].Value.Trim();
-			}
-			catch (Exception)
-			{
-			}
-		}
-
         private static bool HasAssemblies(string folder) =>
             Directory.EnumerateFiles(folder,"*",SearchOption.AllDirectories).Any(PortPlatform.IsModAssembly);
-
-		private static ulong WorkshopItem(string folder)
-		{
-			try
-			{
-				string stamp = Path.Combine(folder, ".workshop");
-				if (File.Exists(stamp))
-				{
-					string[] lines = File.ReadAllLines(stamp);
-					if (lines.Length > 0 && ulong.TryParse(lines[0], out ulong downloaded) && downloaded != 0)
-						return downloaded;
-				}
-				string about = Lookup(folder, "About", true);
-				string pub = about == null ? null : Lookup(about, "PublishedFileId.txt", false);
-				if (pub != null && ulong.TryParse(File.ReadAllText(pub).Trim(), out ulong uploaded) && uploaded != 0)
-					return uploaded;
-			}
-			catch (Exception)
-			{
-			}
-			string nm = Path.GetFileName(folder);
-			return Regex.IsMatch(nm, "^[0-9]{6,20}$") && ulong.TryParse(nm, out ulong named) ? named : 0;
-		}
 
 		private static void MoveDirectoryCrossSafe(string src, string dst)
 		{
@@ -324,6 +222,7 @@ namespace PortWorkshop
 		}
 	}
 
+#if !UPDATE_TEST
 	/// <summary>
 	/// Standalone headless Steam Workshop service entry point running inside ":workshop" CoreCLR process.
 	/// Communicates with the Android Launcher UI via atomic JSON files under &lt;ext&gt;/workshop_ipc/.
@@ -332,6 +231,7 @@ namespace PortWorkshop
 	{
 		private static string ipcDir;
 		private static string stateFile;
+		private static WorkshopQueue queue;
 		private static volatile bool shutdownRequested;
 
 		private static string lastQrUrl = "";
@@ -346,6 +246,8 @@ namespace PortWorkshop
 				if (!string.IsNullOrEmpty(ipcDir))
 				{
 					Directory.CreateDirectory(ipcDir);
+			foreach (var result in Directory.GetFiles(ipcDir, "browse_*.json*"))
+				try { File.Delete(result); } catch (IOException) {}
 					File.WriteAllText(Path.Combine(ipcDir, "mods_dirty"), DateTimeOffset.UtcNow.ToUnixTimeMilliseconds().ToString());
 				}
 			}
@@ -367,6 +269,7 @@ namespace PortWorkshop
 			stateFile = Path.Combine(ipcDir, "state.json");
 			Directory.CreateDirectory(ipcDir);
 
+			queue = new WorkshopQueue(ipcDir);
 			Downloads.ModsFolder = Path.Combine(extDir, "game", "Mods");
 			Downloads.GameVersion = ReadGameVersion(Path.Combine(extDir, "game", "Version.txt"));
 			LoadAndApplyNetConfig(ipcDir);
@@ -378,6 +281,7 @@ namespace PortWorkshop
 			long tick = 0;
 			while (!shutdownRequested)
 			{
+				queue.Pump();
 				ProcessCommands();
 				WriteStateSnapshot(force: (tick % 8 == 0));
 				Thread.Sleep(180);
@@ -444,6 +348,9 @@ namespace PortWorkshop
 						Console.WriteLine("[workshop-host] cmd: " + cmd);
 						switch (cmd)
 						{
+							case "query_files":
+								Browse.Request(ipcDir, root);
+								break;
 							case "connect":
 								Session.Start();
 								break;
@@ -479,8 +386,18 @@ namespace PortWorkshop
 							case "sign_out":
 								Session.SignOut();
 								break;
+							case "replace_bound":
+                                if (Session.OnlineUser==0 || Downloads.Busy) Downloads.Status="请先登录并等待当前工坊任务结束";
+                                else if (ulong.TryParse(GetStr(root,"id"),out ulong boundId) && Guid.TryParse(GetStr(root,"nonce"),out _))
+                                    Downloads.ReplaceBound(boundId,GetStr(root,"nonce"));
+                                break;
+                            case "enqueue":
 							case "add_links":
-								Downloads.AddFromText(GetStr(root, "text"));
+								queue.Enqueue(Downloads.ParseIds(GetStr(root, "text")), cmd == "enqueue" &&
+									root.TryGetProperty("start", out var start) && start.GetBoolean());
+								break;
+							case "cancel_one":
+								if (ulong.TryParse(GetStr(root, "id"), out ulong cancelId)) queue.Cancel(cancelId);
 								break;
 							case "load_subscriptions":
 								Downloads.AddSubscriptions();
@@ -489,7 +406,9 @@ namespace PortWorkshop
 								Downloads.AddInstalled();
 								break;
 							case "download_selected":
-								Downloads.DownloadSelected();
+								if (Downloads.Busy)
+									queue.Enqueue(Downloads.Snapshot().Where(i => i.Selected).Select(i => i.Id), true);
+								else Downloads.DownloadSelected();
 								break;
 							case "toggle_select":
 								if (root.TryGetProperty("id", out JsonElement idEl) && ulong.TryParse(idEl.ToString(), out ulong tid))
@@ -507,6 +426,9 @@ namespace PortWorkshop
 							case "clear_list":
 								Downloads.ClearIdleItems();
 								break;
+							case "clear_resume":
+								Downloads.ClearResume();
+								break;
 							case "switch_node":
 								Session.SwitchNodeAndReconnect();
 								break;
@@ -522,17 +444,20 @@ namespace PortWorkshop
 								}
 								break;
 							case "cancel_downloads":
-								Downloads.CancelDownloads();
+								queue.CancelAll();
 								break;
 							case "download_one":
 								if (root.TryGetProperty("id", out JsonElement dIdEl) && ulong.TryParse(dIdEl.ToString(), out ulong dId))
 								{
-									Downloads.DownloadOne(dId);
+									if (Downloads.Busy || !Downloads.Snapshot().Any(i => i.Id == dId && (i.Manifest != 0 || !string.IsNullOrEmpty(i.FileUrl))))
+										queue.Enqueue(new[] { dId }, true);
+									else Downloads.DownloadOne(dId);
 								}
 								break;
 							case "remove_item":
 								if (root.TryGetProperty("id", out JsonElement rIdEl) && ulong.TryParse(rIdEl.ToString(), out ulong rId))
 								{
+									queue.Cancel(rId);
 									Downloads.RemoveItem(rId);
 								}
 								break;
@@ -667,6 +592,9 @@ namespace PortWorkshop
 				UpdateQrCache(qrUrl);
 
 				List<Item> items = Downloads.Snapshot();
+				var known = items.Select(it => it.Id).ToHashSet();
+				foreach (ulong waiting in queue.Waiting)
+					if (known.Add(waiting)) items.Add(new Item { Id = waiting, Title = waiting.ToString(), State = ItemState.Queued });
 				using var ms = new MemoryStream();
 				using (var w = new Utf8JsonWriter(ms))
 				{
@@ -692,6 +620,9 @@ namespace PortWorkshop
 					w.WriteNumber("concurrency", Session.ChunkConcurrency);
 					w.WriteNumber("queueDone", Downloads.QueueDone);
 					w.WriteNumber("queueTotal", Downloads.QueueTotal);
+					int total = Downloads.QueueTotal;
+					float progress = items.FirstOrDefault(i => i.Id == Downloads.ActiveDownloadId)?.Progress ?? 0f;
+					w.WriteNumber("queuePercent", total == 0 ? 0 : Math.Clamp((int)(100 * (Downloads.QueueDone + progress) / total), 0, 100));
 					w.WriteString("activeItemId", Downloads.ActiveDownloadId == 0 ? "" : Downloads.ActiveDownloadId.ToString());
 					w.WriteStartArray("items");
 					foreach (Item it in items)
@@ -732,4 +663,5 @@ namespace PortWorkshop
 			}
 		}
 	}
+#endif
 }

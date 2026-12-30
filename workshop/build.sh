@@ -43,7 +43,7 @@ if [ -f build/PortHooks.dll ]; then
     for f in System.Runtime System.Private.CoreLib System.Console System.Collections System.Collections.NonGeneric System.Linq System.Threading System.Threading.Thread System.Net.Http System.Net.Primitives System.Net.Sockets System.Net.WebProxy System.Net.NameResolution System.IO.Compression System.IO.Compression.ZipFile System.Security.Cryptography System.Text.RegularExpressions System.Runtime.InteropServices System.Memory System.Private.Uri System.Text.Json System.Text.Encodings.Web System.Private.Xml System.Private.Xml.Linq System.ComponentModel.Primitives netstandard; do echo "-r:\"$(cygpath -w "$RT/$f.dll")\""; done
     echo "-r:\"$(cygpath -w build/PortHooks.dll)\""
     for f in SteamKit2 protobuf-net protobuf-net.Core QRCoder ZstdSharp System.IO.Hashing; do echo "-r:\"$(cygpath -w "build/workshop/$f.dll")\""; done
-    echo "workshop/Session.cs workshop/Downloads.cs workshop/HeadlessHost.cs"
+    echo "workshop/Session.cs workshop/Downloads.cs workshop/HeadlessHost.cs workshop/Browse.cs workshop/WorkshopQueue.cs workshop/DepotResume.cs workshop/UpdateTarget.cs"
   } > build/workshop_host.rsp
   dotnet "$CSC" @build/workshop_host.rsp
   ls -la build/workshop/PortWorkshopHost.dll | awk '{print "PortWorkshopHost.dll", $5, "bytes"}'

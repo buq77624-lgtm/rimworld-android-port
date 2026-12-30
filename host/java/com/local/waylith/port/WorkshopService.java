@@ -1,6 +1,9 @@
 package com.local.waylith.port;
 
 import android.app.Service;
+import android.app.Notification;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
 import android.content.Intent;
 import android.os.Handler;
 import android.os.IBinder;
@@ -10,6 +13,9 @@ import android.util.Log;
 
 import java.io.File;
 import java.io.FileOutputStream;
+import java.io.FileInputStream;
+import java.io.InputStreamReader;
+import android.util.JsonReader;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 /**
@@ -22,6 +28,7 @@ public final class WorkshopService extends Service
     static final String ACTION_STOP = "stop";
 
     private static final AtomicBoolean workerStarted = new AtomicBoolean(false);
+    private volatile boolean monitorStopped;
     private static native int runWorkshop(String ext, boolean safe, String libdir, String tmp);
 
     @Override
@@ -35,14 +42,14 @@ public final class WorkshopService extends Service
         }
 
         final boolean safe = intent != null && intent.getBooleanExtra("safe", false);
-        ImportService.goForeground(this, ImportService.SETUP_ID + 2,
-            safe ? "Steam 创意工坊下载服务运行中（安全模式）" : "Steam 创意工坊下载服务运行中");
+        ImportService.goForeground(this, ImportService.SETUP_ID + 2, notification(0,0,0));
         if (!workerStarted.compareAndSet(false, true))
         {
             return START_NOT_STICKY;
         }
 
         final File ext = getExternalFilesDir(null);
+        monitorProgress(new File(ext, "workshop_ipc/state.json"));
         final String libdir = getApplicationInfo().nativeLibraryDir;
         final String tmp = new File(getFilesDir(), "tmp").getPath();
 
@@ -129,6 +136,62 @@ public final class WorkshopService extends Service
             }
         }, "PortWorkshopService").start();
         return START_NOT_STICKY;
+    }
+
+    private Notification notification(int done, int total, int percent)
+    {
+        Intent queue = new Intent(this, LauncherActivity.class).putExtra(LauncherActivity.EXTRA_OPEN_TAB,3)
+            .putExtra("workshop_queue",true).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
+        PendingIntent open = PendingIntent.getActivity(this, 20, queue,
+            PendingIntent.FLAG_UPDATE_CURRENT | PendingIntent.FLAG_IMMUTABLE);
+        String text = total > 0 ? "下载与安装 · " + done + "/" + total + " 已完成 · " + percent + "%"
+            : "工坊服务运行中 · 点此查看下载";
+        Notification base = ImportService.notification(this, "workshop", "工坊下载",
+            android.R.drawable.stat_sys_download, text);
+        Notification.Builder b = Notification.Builder.recoverBuilder(this,base).setOnlyAlertOnce(true).setContentIntent(open);
+        if (total > 0) b.setProgress(100, percent, false);
+        return b.build();
+    }
+
+    // Read only the fixed-size header. Avoid decoding the item list and thumbnail URLs every second.
+    private void monitorProgress(final File state)
+    {
+        Thread monitor = new Thread(() -> {
+            NotificationManager manager = getSystemService(NotificationManager.class);
+            String previous = "";
+            while (manager != null && !monitorStopped) {
+                try {
+                    Thread.sleep(1500);
+                    if (!manager.areNotificationsEnabled() || !state.isFile()) continue;
+                    int done = 0, total = 0, pct = 0;
+                    try (JsonReader reader = new JsonReader(new InputStreamReader(new FileInputStream(state),"UTF-8"))) {
+                        reader.beginObject();
+                        while (reader.hasNext()) {
+                            String key = reader.nextName();
+                            if ("items".equals(key)) break;
+                            if ("queueDone".equals(key)) done = reader.nextInt();
+                            else if ("queueTotal".equals(key)) total = reader.nextInt();
+                            else if ("queuePercent".equals(key)) pct = reader.nextInt();
+                            else reader.skipValue();
+                        }
+                    }
+                    String fingerprint = done + "/" + total + "/" + pct;
+                    if (!fingerprint.equals(previous)) {
+                        manager.notify(ImportService.SETUP_ID + 2,notification(done,total,pct));
+                        previous = fingerprint;
+                    }
+                } catch (InterruptedException stopped) { return; }
+                catch (Exception ignored) { /* A missing state or notification permission never stops Steam. */ }
+            }
+        }, "WorkshopNotification");
+        monitor.setDaemon(true);
+        monitor.start();
+    }
+
+    @Override public void onDestroy()
+    {
+        monitorStopped = true;
+        super.onDestroy();
     }
 
     private void requestGracefulStop()

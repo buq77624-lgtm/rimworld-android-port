@@ -62,6 +62,12 @@ import java.util.zip.ZipInputStream;
 public final class MainActivity extends NativeActivity
 {
     private TextInputView textInput;
+    private GameArea gameArea;
+
+    @Override public void onConfigurationChanged(android.content.res.Configuration config) {
+        super.onConfigurationChanged(config);
+        if (gameArea != null && !gameArea.full()) gameArea.apply(this);
+    }
 
     @Override
     protected void onCreate(Bundle savedInstanceState)
@@ -95,6 +101,8 @@ public final class MainActivity extends NativeActivity
             attributes.layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
         }
         getWindow().setAttributes(attributes);
+        gameArea = GameArea.read(this);
+        if (!gameArea.full()) gameArea.apply(this);
         if (Build.VERSION.SDK_INT >= 28)
         {
             // Where the camera's hole is, for the game to keep its interface clear of it (cutoutRects): the insets come

@@ -7,6 +7,7 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- The import of the player's game (the tester's APK) and the game itself keep their processes alive as foreground
          services (ImportService, GameService). -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
@@ -78,6 +79,19 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <activity
+            android:name="com.local.waylith.port.ModSourceActivity"
+            android:exported="false"
+            android:process=":launcher"
+            android:theme="@android:style/Theme.Material.Light.NoActionBar"
+            android:windowSoftInputMode="adjustResize"
+            android:configChanges="orientation|screenSize|smallestScreenSize|keyboardHidden|keyboard|screenLayout|uiMode|density|fontScale|navigation|touchscreen|layoutDirection|colorMode|locale|mcc|mnc" />
+        <activity
+            android:name="com.local.waylith.port.GameAreaActivity"
+            android:theme="@android:style/Theme.Material.NoActionBar.Fullscreen"
+            android:process=":launcher"
+            android:exported="false"
+            android:screenOrientation="sensorLandscape" />
         <activity
             android:name="com.local.waylith.port.MainActivity"
             android:label="RimWorld 定制版"

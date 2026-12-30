@@ -5,7 +5,7 @@ import android.graphics.drawable.Drawable;
 
 /** A single 24-unit line family for tabs and dashboard controls. */
 final class PanelIcon extends Drawable {
-    static final int HOME=0, SAVES=1, MODS=2, WORKSHOP=3, AI=4, FILES=5, MEMORY=6, GRID=7, PLAY=8;
+    static final int HOME=0, SAVES=1, MODS=2, WORKSHOP=3, AI=4, FILES=5, MEMORY=6, GRID=7, PLAY=8, SCREEN=9, IMPORT=10, SOURCE=11, TASKS=12, CHECK=13, CLOCK=14, SUN=15, SETTINGS=16;
     private final Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
     private final Path path = new Path();
     private int track;
@@ -62,6 +62,28 @@ final class PanelIcon extends Drawable {
             case GRID:
                 box(3,3,10,10); box(14,3,21,10); box(3,14,10,21); box(14,14,21,21);
                 break;
+            case SCREEN:
+                box(2,4,22,20); line(6,10,6,8,10,8); line(14,16,18,16,18,14); break;
+            case IMPORT:
+                line(3,14,3,20,21,20,21,14); line(12,16,12,3); line(7,8,12,3,17,8); break;
+            case SOURCE:
+                path.addCircle(12,12,9,Path.Direction.CW);
+                path.addOval(8,3,16,21,Path.Direction.CW); line(3,12,21,12); break;
+            case TASKS:
+                for(int y=5;y<=19;y+=7) { line(3,y,4,y+1,7,y-2); line(11,y,21,y); } break;
+            case CHECK:
+                path.addCircle(12,12,9,Path.Direction.CW); line(7,12,11,16,17,9); break;
+            case CLOCK:
+                path.addCircle(12,12,9,Path.Direction.CW); line(12,6,12,12,16,14); break;
+            case SUN:
+                path.addCircle(12,12,5,Path.Direction.CW);
+                for(int i=0;i<8;i++) {
+                    float x=(float)Math.cos(i*Math.PI/4), y=(float)Math.sin(i*Math.PI/4);
+                    line(12+8*x,12+8*y,12+10*x,12+10*y);
+                } break;
+            case SETTINGS:
+                line(3,7,6,7); line(11,7,21,7); line(3,17,13,17); line(18,17,21,17);
+                path.addCircle(8.5f,7,2.5f,Path.Direction.CW); path.addCircle(15.5f,17,2.5f,Path.Direction.CW); break;
             case PLAY:
                 p.setStyle(Paint.Style.FILL_AND_STROKE);
                 line(6,4, 19,12, 6,20); path.close();

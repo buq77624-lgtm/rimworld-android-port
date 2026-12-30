@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "providers": {
+    "framework": {
+      "harmony": {
+        "type": "git",
+        "name": "harmony",
+        "url": "https://github.com/pardeike/HarmonyRimWorld",
+        "display_name": "Harmony",
+        "description": "RimWorld 模组前置库",
+        "mod_id": "brrainz.harmony",
+        "rimworld_versions": [
+          "1.7"
+        ]
+      }
+    }
+  }
+}

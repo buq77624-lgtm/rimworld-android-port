@@ -82,6 +82,18 @@ namespace PortWorkshop
 		}
 		private static readonly object ctsLock = new object();
 		private static CancellationTokenSource downloadCts;
+		private static CancellationTokenSource currentItemCts;
+		private static readonly HashSet<ulong> skipped = new HashSet<ulong>();
+
+		internal static void CancelOne(ulong id)
+		{
+			lock (ctsLock)
+			{
+				if (downloadCts == null) return;
+				skipped.Add(id);
+				if (ActiveDownloadId == id) currentItemCts?.Cancel();
+			}
+		}
 		private static readonly List<object> outcomes = new List<object>();
 		public static volatile bool ReportReady;
 
@@ -89,6 +101,19 @@ namespace PortWorkshop
 		public static Version GameVersion;
 
 		private static string StageRoot => Path.Combine(Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..")), "WorkshopStage");
+#if HEADLESS_WORKSHOP
+		internal static void ClearResume()
+		{
+			if (Busy || Session.OnlineUser == 0) { Status = "请先登录并等下载停止"; return; }
+			ulong user = Session.OnlineUser;
+			Run("正在清理续传缓存…", () =>
+			{
+				DepotResume.Clear(StageRoot, user);
+				Status = "已清理当前账号的续传缓存";
+				return Task.CompletedTask;
+			});
+		}
+#endif
 
 		private static void Log(string text)
 		{
@@ -146,6 +171,14 @@ namespace PortWorkshop
 			{
 				try
 				{
+#if HEADLESS_WORKSHOP
+                    if (File.Exists(Path.Combine(folder,UpdateTarget.Choice))) {
+                        ulong chosen=UpdateTarget.ChoiceId(folder);
+                        if (chosen!=0 && !found.ContainsKey(chosen)) found[chosen]=null;
+                        continue;
+                    }
+                    if (File.Exists(Path.Combine(folder,UpdateTarget.Source))) continue;
+#endif
 					string stampFile = Path.Combine(folder, ".workshop");
 					if (File.Exists(stampFile))
 					{
@@ -267,11 +300,13 @@ namespace PortWorkshop
 		}
 
 		/// <summary>Looks the ids up and puts them into the list, a collection's items and an item's required items with them.</summary>
-		private static async Task Add(List<ulong> ids, bool select)
+		internal static async Task<HashSet<ulong>> Add(List<ulong> ids, bool select,
+			Dictionary<ulong, ulong[]> edges = null)
 		{
 			Dictionary<ulong, Stamp> installed = Installed(ModsFolder);
 			var pending = new Queue<(ulong id, ulong requiredBy)>(ids.Select(i => (i, 0UL)));
 			var seen = new HashSet<ulong>();
+			var resolved = new HashSet<ulong>();
 			while (pending.Count > 0)
 			{
 				var batch = new List<(ulong id, ulong requiredBy)>();
@@ -291,7 +326,9 @@ namespace PortWorkshop
 				foreach (PublishedFileDetails one in details)
 				{
 					var (_, requiredBy) = batch.FirstOrDefault(b => b.id == one.publishedfileid);
-					if (one.file_type == 2)
+					if (edges != null && one.result == 1 && (one.consumer_appid == 0 || one.consumer_appid == Session.App))
+						edges[one.publishedfileid] = one.children.Select(x => x.publishedfileid).ToArray();
+					if (one.file_type == 2 && one.result == 1 && (one.consumer_appid == 0 || one.consumer_appid == Session.App))
 					{
 						// A collection is a list of items, not an item to download.
 						foreach (var child in one.children)
@@ -304,6 +341,14 @@ namespace PortWorkshop
 					lock (Items)
 					{
 						Fill(item, one, installed);
+						if (item.State == ItemState.Failed)
+						{
+							item.FileUrl = "";
+							item.Manifest = 0;
+							item.Selected = false;
+							continue;
+						}
+						resolved.Add(item.Id);
 						if (requiredBy != 0 && item.RequiredBy == 0)
 						{
 							item.RequiredBy = requiredBy;
@@ -319,9 +364,10 @@ namespace PortWorkshop
 					}
 				}
 			}
+			return resolved;
 		}
 
-		private static void Run(string what, Func<Task> work)
+		internal static void Run(string what, Func<Task> work)
 		{
 			if (Busy)
 			{
@@ -533,7 +579,13 @@ namespace PortWorkshop
 			}
 		}
 
-		private static void StartDownloadQueue(List<Item> chosen)
+#if HEADLESS_WORKSHOP
+        internal static void ReplaceBound(ulong id,string nonce)
+        {
+            StartDownloadQueue(new List<Item>{Get(id,true)},nonce);
+        }
+#endif
+		internal static void StartDownloadQueue(List<Item> chosen,string nonce=null)
 		{
 			if (chosen == null || chosen.Count == 0 || Busy)
 			{
@@ -553,6 +605,7 @@ namespace PortWorkshop
 			var cts = new CancellationTokenSource();
 			lock (ctsLock)
 			{
+				skipped.Clear();
 				downloadCts = cts;
 			}
 			QueueDone = 0;
@@ -571,16 +624,36 @@ namespace PortWorkshop
 					foreach (Item item in chosen)
 					{
 						ct.ThrowIfCancellationRequested();
-						ActiveDownloadId = item.Id;
+						using var single = CancellationTokenSource.CreateLinkedTokenSource(ct);
+						lock (ctsLock)
+						{
+							currentItemCts = single;
+							ActiveDownloadId = item.Id;
+							if (skipped.Remove(item.Id)) single.Cancel();
+						}
 						Status = Texts.Say($"下载中（{done + 1}/{chosen.Count}）：{item.Title}", $"Downloading ({done + 1}/{chosen.Count}): {item.Title}");
 						try
 						{
-							await Download(item, ct);
+#if HEADLESS_WORKSHOP
+                            if (nonce!=null) {
+                                var one=(await Session.Details(new List<ulong>{item.Id})).FirstOrDefault(f=>f.publishedfileid==item.Id);
+                                if (one==null || one.result!=1 || one.file_type==2 || one.consumer_appid!=Session.App)
+                                    throw new IOException("请确认绑定的是可访问的 RimWorld 单个模组");
+                                lock (Items) Fill(item,one,new Dictionary<ulong,Stamp>());
+                            }
+#endif
+							await Download(item, single.Token,nonce);
 						}
-						catch (OperationCanceledException)
+						catch (OperationCanceledException) when (!ct.IsCancellationRequested && single.IsCancellationRequested)
 						{
-							throw;
+							item.Progress = 0f;
+							item.DownloadedBytes = 0;
+							item.SpeedBytesPerSec = 0;
+							item.Selected = false;
+							ApplyInstalledState(item, Installed(ModsFolder));
+							item.Error = "已取消";
 						}
+						catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
 						catch (Exception e)
 						{
 							Log("download of " + item.Id + " failed: " + e);
@@ -588,11 +661,15 @@ namespace PortWorkshop
 							item.Error = e.Message;
 							item.SpeedBytesPerSec = 0;
 						}
+						finally
+						{
+							lock (ctsLock) { currentItemCts = null; ActiveDownloadId = 0; }
+						}
 						done++;
 						QueueDone = done;
 					}
 					int ok = chosen.Count(i => i.State == ItemState.Done);
-					Status = Texts.Say($"完成：{ok} 个装好了" + (ok < chosen.Count ? $"，{chosen.Count - ok} 个失败" : "") + "。", $"Finished: {ok} installed" + (ok < chosen.Count ? $", {chosen.Count - ok} failed" : "") + ".");
+					Status = Texts.Say($"完成：{ok} 个装好了" + (ok < chosen.Count ? $"，{chosen.Count - ok} 个未完成" : "") + "。", $"Finished: {ok} installed" + (ok < chosen.Count ? $", {chosen.Count - ok} failed" : "") + ".");
 #if HEADLESS_WORKSHOP
 					if (ok > 0)
 					{
@@ -611,7 +688,7 @@ namespace PortWorkshop
 					{
 						foreach (Item item in chosen)
 						{
-							if (item.State == ItemState.Queued || item.State == ItemState.Downloading)
+							if (item.State == ItemState.Queued || item.State == ItemState.Downloading || item.State == ItemState.Installing)
 							{
 								item.Progress = 0f;
 								item.DownloadedBytes = 0;
@@ -705,7 +782,7 @@ namespace PortWorkshop
 #endif
 		}
 
-		private static async Task Download(Item item, CancellationToken ct)
+		private static async Task Download(Item item, CancellationToken ct,string nonce)
 		{
 			ct.ThrowIfCancellationRequested();
 			item.State = ItemState.Downloading;
@@ -743,7 +820,7 @@ namespace PortWorkshop
 				string problems;
 #if HEADLESS_WORKSHOP
 				bool ok;
-                while (!(ok = HeadlessInstall.Install(stage, ModsFolder, GameVersion, destination, out problems)) && problems=="RG_BUSY")
+                while (!(ok = HeadlessInstall.Install(stage, ModsFolder, GameVersion, destination,item.Id,nonce,out problems)) && problems=="RG_BUSY")
                 {
                     item.Error="已下载，退出游戏或任务完成后安装";
                     await Task.Delay(1500,ct);
@@ -846,6 +923,9 @@ namespace PortWorkshop
 		private static async Task FromDepot(Item item, string folder, CancellationToken ct)
 		{
 			ct.ThrowIfCancellationRequested();
+#if HEADLESS_WORKSHOP
+			ulong account = Session.OnlineUser;
+#endif
 			byte[] key = await Session.DepotKey();
 			List<Server> servers = await Session.Servers();
 			ulong code = await Session.RequestCode(item.Manifest);
@@ -896,6 +976,10 @@ namespace PortWorkshop
 			ulong total = (ulong)files.Sum(f => (long)f.TotalSize), done = 0;
 			var chunkJobs = new List<(string path, DepotManifest.ChunkData chunk)>();
 			string root = Path.GetFullPath(folder);
+#if HEADLESS_WORKSHOP
+			if (account != Session.OnlineUser) throw new IOException("Steam 账号已切换");
+			var resume = new DepotResume(StageRoot, account, item.Id, item.Manifest);
+#endif
 			foreach (DepotManifest.FileData file in files)
 			{
 				ct.ThrowIfCancellationRequested();
@@ -911,12 +995,26 @@ namespace PortWorkshop
 					continue;
 				}
 				Directory.CreateDirectory(Path.GetDirectoryName(path));
+#if HEADLESS_WORKSHOP
+				path = resume.Prepare(path, checked((long)file.TotalSize), out bool reuse);
+#else
 				using (var stream = new FileStream(path, FileMode.Create, FileAccess.Write))
 				{
 					stream.SetLength((long)file.TotalSize);
 				}
+#endif
 				foreach (DepotManifest.ChunkData chunk in file.Chunks)
 				{
+#if HEADLESS_WORKSHOP
+					ct.ThrowIfCancellationRequested();
+					if (reuse && DepotResume.Matches(path, chunk.Offset, chunk.UncompressedLength, chunk.ChunkID))
+					{
+						done += chunk.UncompressedLength;
+						item.DownloadedBytes = done;
+						item.Progress = total > 0 ? Math.Min(0.99f, (float)done / total) : 0f;
+						continue;
+					}
+#endif
 					chunkJobs.Add((path, chunk));
 				}
 			}
@@ -925,7 +1023,7 @@ namespace PortWorkshop
 			int next = 0;
 			var speedClock = Stopwatch.StartNew();
 			long speedWindowStartMs = 0;
-			ulong speedWindowBytes = 0;
+			ulong speedWindowBytes = done;
 			object speedLock = new object();
 			var tasks = chunkJobs.Select(async job =>
 			{
@@ -967,7 +1065,7 @@ namespace PortWorkshop
 							}
 						}
 					}
-					if (written < 0)
+					if (written < 0 || written != job.chunk.UncompressedLength)
 					{
 						throw new Exception(Texts.Say("下载文件块失败：", "A chunk could not be downloaded: ") + failure?.Message);
 					}
@@ -997,6 +1095,10 @@ namespace PortWorkshop
 				}
 			}).ToList();
 			await Task.WhenAll(tasks);
+#if HEADLESS_WORKSHOP
+			if (account != Session.OnlineUser) throw new IOException("请重新连接 Steam 后继续");
+			resume.Publish(ct);
+#endif
 		}
 
 		/// <summary>An old item that is one file on Steam's servers (a zip of the mod, as far as RimWorld goes).</summary>

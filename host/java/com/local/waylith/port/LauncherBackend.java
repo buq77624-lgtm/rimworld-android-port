@@ -7778,6 +7778,7 @@ final class LauncherBackend
         final List<String> forceLoadBefore = new ArrayList<String>();
         final List<String> incompatibleWith = new ArrayList<String>();
         final Map<String, List<String>> depAlternatives = new LinkedHashMap<String, List<String>>();
+        final Map<String, ModWorkshop.Target> dependencyHints = new LinkedHashMap<>();
     }
 
     static final class BackupOverview
@@ -8091,8 +8092,8 @@ final class LauncherBackend
             String raw = readUtf8(cacheFile);
             if (raw.isEmpty()) return null;
             JSONObject root = new JSONObject(raw);
-            // Schema 3 includes steamId, forceLoadAfter/Before, and dependency alternativePackageIds
-            if (root.optInt("schema", 1) < 7) return null;
+            // Schema 8 adds dependency display names and validated Workshop IDs.
+            if (root.optInt("schema", 1) != 8) return null;
             String savedFp = root.optString("fp", "");
             String liveFp = (knownLiveFp != null && !knownLiveFp.isEmpty()) ? knownLiveFp : computeModDirsFingerprint(c);
             if (savedFp.isEmpty() || !savedFp.equals(liveFp)) return null;
@@ -8119,6 +8120,7 @@ final class LauncherBackend
                 m.isOfficial = o.optBoolean("off", false);
                 m.steamId = o.optString("sid", "0");
                 readJsonStrArray(o.optJSONArray("deps"), m.dependencies);
+                ModWorkshop.decode(o.optJSONArray("hints"), m.dependencyHints);
                 readJsonStrArray(o.optJSONArray("la"), m.loadAfter);
                 readJsonStrArray(o.optJSONArray("lb"), m.loadBefore);
                 readJsonStrArray(o.optJSONArray("fla"), m.forceLoadAfter);
@@ -8211,8 +8213,9 @@ final class LauncherBackend
                 List<String> lbFallback16 = new ArrayList<String>();
                 List<String> incFallback16 = new ArrayList<String>();
                 Map<String, List<String>> depAltsFallback16 = new LinkedHashMap<String, List<String>>();
+                Map<String, ModWorkshop.Target> hintsFallback16 = new LinkedHashMap<>();
                 boolean hasDeps17 = false, hasLa17 = false, hasLb17 = false, hasInc17 = false;
-                String curDepPkg = "";
+                String curDepPkg = "", curDepName = "", curDepLink = "";
                 List<String> curDepAlts = new ArrayList<String>();
 
                 try
@@ -8236,7 +8239,7 @@ final class LauncherBackend
                             if ((depth == 3 && "moddependencies".equals(stack[2]) && "li".equals(stack[3]))
                                 || (depth == 4 && "moddependenciesbyversion".equals(stack[2]) && "li".equals(stack[4])))
                             {
-                                curDepPkg = "";
+                                curDepPkg = curDepName = curDepLink = "";
                                 curDepAlts.clear();
                             }
                             txt.setLength(0);
@@ -8259,49 +8262,35 @@ final class LauncherBackend
                                 if ("packageid".equals(cur) && !val.isEmpty()) item.packageId = val;
                                 else if ("name".equals(cur) && !val.isEmpty()) item.name = val;
                                 else if ("author".equals(cur) && !val.isEmpty()) item.author = val;
+                                else if ("steamworkshopurl".equals(cur)) item.steamId = WorkshopCatalog.itemId(val);
                             }
                             else if (depth == 3 && "supportedversions".equals(s2) && "li".equals(cur) && !val.isEmpty())
                             {
                                 versions.add(val);
                             }
-                            else if ("moddependencies".equals(s2))
+                            else if ("moddependencies".equals(s2) || "moddependenciesbyversion".equals(s2))
                             {
-                                if (depth == 4 && "packageid".equals(cur)) curDepPkg = normalizePkgId(val);
-                                else if (depth == 5 && "alternativepackageids".equals(s4) && "li".equals(cur)) addUniqueNormId(curDepAlts, val);
-                                else if (depth == 3 && "li".equals(cur))
+                                boolean byVersion = "moddependenciesbyversion".equals(s2);
+                                int liDepth = byVersion ? 4 : 3;
+                                if (depth == liDepth + 1 && "packageid".equals(cur)) curDepPkg = normalizePkgId(val);
+                                else if (depth == liDepth + 1 && "displayname".equals(cur)) curDepName = val;
+                                else if (depth == liDepth + 1 && "steamworkshopurl".equals(cur)) curDepLink = val;
+                                else if (depth == liDepth + 2 && "alternativepackageids".equals(byVersion ? s5 : s4) && "li".equals(cur))
+                                    addUniqueNormId(curDepAlts, val);
+                                else if (depth == liDepth && "li".equals(cur))
                                 {
                                     String pkg = !curDepPkg.isEmpty() ? curDepPkg : normalizePkgId(val);
-                                    if (!pkg.isEmpty())
+                                    boolean fallback = byVersion && "v1.6".equals(s3);
+                                    if (!pkg.isEmpty() && (!byVersion || fallback || "v1.7".equals(s3)))
                                     {
-                                        addUniqueNormId(item.dependencies, pkg);
-                                        if (!curDepAlts.isEmpty()) addDepAlternatives(item.depAlternatives, pkg, curDepAlts);
+                                        if (byVersion && !fallback) hasDeps17 = true;
+                                        addUniqueNormId(fallback ? depsFallback16 : item.dependencies, pkg);
+                                        if (!curDepAlts.isEmpty()) addDepAlternatives(fallback ? depAltsFallback16 : item.depAlternatives, pkg, curDepAlts);
+                                        if (!curDepName.isEmpty() || !curDepLink.isEmpty())
+                                            ModWorkshop.merge(fallback ? hintsFallback16 : item.dependencyHints,
+                                                new ModWorkshop.Target(pkg, curDepName, curDepLink));
                                     }
-                                    curDepPkg = "";
-                                    curDepAlts.clear();
-                                }
-                            }
-                            else if ("moddependenciesbyversion".equals(s2))
-                            {
-                                if (depth == 5 && "packageid".equals(cur)) curDepPkg = normalizePkgId(val);
-                                else if (depth == 6 && "alternativepackageids".equals(s5) && "li".equals(cur)) addUniqueNormId(curDepAlts, val);
-                                else if (depth == 4 && "li".equals(cur))
-                                {
-                                    String pkg = !curDepPkg.isEmpty() ? curDepPkg : normalizePkgId(val);
-                                    if (!pkg.isEmpty())
-                                    {
-                                        if ("v1.7".equals(s3))
-                                        {
-                                            hasDeps17 = true;
-                                            addUniqueNormId(item.dependencies, pkg);
-                                            if (!curDepAlts.isEmpty()) addDepAlternatives(item.depAlternatives, pkg, curDepAlts);
-                                        }
-                                        else if ("v1.6".equals(s3))
-                                        {
-                                            addUniqueNormId(depsFallback16, pkg);
-                                            if (!curDepAlts.isEmpty()) addDepAlternatives(depAltsFallback16, pkg, curDepAlts);
-                                        }
-                                    }
-                                    curDepPkg = "";
+                                    curDepPkg = curDepName = curDepLink = "";
                                     curDepAlts.clear();
                                 }
                             }
@@ -8351,6 +8340,7 @@ final class LauncherBackend
                 if (!hasDeps17)
                 {
                     for (String x : depsFallback16) addUniqueNormId(item.dependencies, x);
+                    for (ModWorkshop.Target hint : hintsFallback16.values()) ModWorkshop.merge(item.dependencyHints, hint);
                     for (Map.Entry<String, List<String>> e : depAltsFallback16.entrySet())
                     {
                         addDepAlternatives(item.depAlternatives, e.getKey(), e.getValue());
@@ -8412,7 +8402,8 @@ final class LauncherBackend
         }
         else
         {
-            item.steamId = readModSteamId(dir);
+            String published = readModSteamId(dir);
+            if (!"0".equals(published) || item.steamId.isEmpty()) item.steamId = published;
         }
         File stamp = new File(dir, ".port17-prepared");
         if (stamp.isFile())
@@ -8594,6 +8585,7 @@ final class LauncherBackend
                 if (m.isOfficial) o.put("off", true);
                 if (m.steamId != null && !"0".equals(m.steamId) && !m.steamId.isEmpty()) o.put("sid", m.steamId);
                 if (!m.dependencies.isEmpty()) o.put("deps", new JSONArray(m.dependencies));
+                if (!m.dependencyHints.isEmpty()) o.put("hints", ModWorkshop.encode(m.dependencyHints));
                 if (!m.loadAfter.isEmpty()) o.put("la", new JSONArray(m.loadAfter));
                 if (!m.loadBefore.isEmpty()) o.put("lb", new JSONArray(m.loadBefore));
                 if (!m.forceLoadAfter.isEmpty()) o.put("fla", new JSONArray(m.forceLoadAfter));
@@ -8611,7 +8603,7 @@ final class LauncherBackend
                 arr.put(o);
             }
             JSONObject root = new JSONObject();
-            root.put("schema", 7);
+            root.put("schema", 8);
             root.put("fp", computeModDirsFingerprint(c));
             root.put("updatedAt", System.currentTimeMillis());
             root.put("mods", arr);
@@ -8652,89 +8644,42 @@ final class LauncherBackend
         return null;
     }
 
-    static ModDetailInfo readModDetail(File modDir)
+    static ModDetailInfo readModDetail(ModInspectItem m, Map<String, ModInspectItem> local, List<String> order)
     {
         ModDetailInfo info = new ModDetailInfo();
+        File modDir = new File(m.absPath);
         info.previewFile = findModPreviewImage(modDir);
+        // Use the same version selection and alternatives as the order checker and the search buttons.
+        Set<String> enabled = new HashSet<>();
+        if (order != null) for (String id : order) enabled.add(normalizePkgId(id));
+        else for (Map.Entry<String, ModInspectItem> entry : local.entrySet())
+            if (entry.getValue().active) enabled.add(entry.getKey());
+        for (String dep : m.dependencies)
+            info.dependencies.add(ModWorkshop.dependencyLabel(m, dep, local, enabled));
+        info.loadAfter.addAll(m.loadAfter);
+        info.loadBefore.addAll(m.loadBefore);
+        info.incompatibleWith.addAll(m.incompatibleWith);
         File about = findAboutXml(modDir);
         if (about == null) return info;
         String raw = readUtf8(about);
         if (raw.isEmpty()) return info;
         if (raw.charAt(0) == '\uFEFF') raw = raw.substring(1);
-
-        Set<String> depSeen = new HashSet<String>();
-        Set<String> afterSeen = new HashSet<String>();
-        Set<String> beforeSeen = new HashSet<String>();
-        Set<String> incompSeen = new HashSet<String>();
-
         try
         {
-            XmlPullParser p = XmlPullParserFactory.newInstance().newPullParser();
-            p.setInput(new StringReader(raw));
-            int depth = 0;
-            String section = "";
-            String depPkg = "", depName = "";
-            int ev = p.getEventType();
-            while (ev != XmlPullParser.END_DOCUMENT)
+            XmlPullParser parser = XmlPullParserFactory.newInstance().newPullParser();
+            parser.setInput(new StringReader(raw));
+            while (parser.next() != XmlPullParser.END_DOCUMENT)
             {
-                if (ev == XmlPullParser.START_TAG)
+                if (parser.getEventType() == XmlPullParser.START_TAG && parser.getDepth() == 2
+                    && "description".equalsIgnoreCase(parser.getName()))
                 {
-                    depth++;
-                    String tag = p.getName();
-                    if (depth == 2)
-                    {
-                        if ("description".equalsIgnoreCase(tag))
-                        {
-                            String d = p.nextText();
-                            if (d != null)
-                            {
-                                d = d.replaceAll("<[^>]+>", "").trim();
-                                if (d.length() > 900) d = d.substring(0, 900) + "…";
-                                info.description = d;
-                            }
-                            depth--;
-                        }
-                        else if ("modDependencies".equalsIgnoreCase(tag) || "modDependenciesByVersion".equalsIgnoreCase(tag)) section = "deps";
-                        else if ("loadAfter".equalsIgnoreCase(tag) || "loadAfterByVersion".equalsIgnoreCase(tag)) section = "after";
-                        else if ("loadBefore".equalsIgnoreCase(tag) || "loadBeforeByVersion".equalsIgnoreCase(tag)) section = "before";
-                        else if ("incompatibleWith".equalsIgnoreCase(tag) || "incompatibleWithByVersion".equalsIgnoreCase(tag)) section = "incomp";
-                        else section = "";
-                    }
-                    else if ("deps".equals(section))
-                    {
-                        if ("li".equalsIgnoreCase(tag)) { depPkg = ""; depName = ""; }
-                        else if ("packageId".equalsIgnoreCase(tag)) { depPkg = p.nextText().trim(); depth--; }
-                        else if ("displayName".equalsIgnoreCase(tag)) { depName = p.nextText().trim(); depth--; }
-                    }
-                    else if (("after".equals(section) || "before".equals(section) || "incomp".equals(section)) && "li".equalsIgnoreCase(tag))
-                    {
-                        String v = p.nextText().trim();
-                        depth--;
-                        if (!v.isEmpty())
-                        {
-                            if ("after".equals(section) && info.loadAfter.size() < 16 && afterSeen.add(v)) info.loadAfter.add(v);
-                            else if ("before".equals(section) && info.loadBefore.size() < 16 && beforeSeen.add(v)) info.loadBefore.add(v);
-                            else if ("incomp".equals(section) && info.incompatibleWith.size() < 16 && incompSeen.add(v)) info.incompatibleWith.add(v);
-                        }
-                    }
+                    String d = parser.nextText().replaceAll("<[^>]+>", "").trim();
+                    info.description = d.length() > 900 ? d.substring(0, 900) + "…" : d;
+                    break;
                 }
-                else if (ev == XmlPullParser.END_TAG)
-                {
-                    String tag = p.getName();
-                    if ("deps".equals(section) && "li".equalsIgnoreCase(tag))
-                    {
-                        String label = !depName.isEmpty() ? (!depPkg.isEmpty() ? (depName + " (" + depPkg + ")") : depName) : depPkg;
-                        if (!label.isEmpty() && info.dependencies.size() < 20 && depSeen.add(label)) info.dependencies.add(label);
-                        depPkg = ""; depName = "";
-                    }
-                    if (depth == 2) section = "";
-                    depth--;
-                }
-                ev = p.next();
             }
         }
-        catch (Throwable ignored) {}
-
+        catch (Exception ignored) {}
         if (info.description.isEmpty()) info.description = readModDescription(modDir);
         return info;
     }
@@ -10657,7 +10602,7 @@ final class LauncherBackend
         if (dst == null) return null;
         if (dst.isFile() && dst.length() > 64L) return dst;
 
-        String urlStr = normalizeSteamThumbUrl(rawUrl, large ? 512 : 256, large ? 288 : 144);
+        String urlStr = normalizeSteamThumbUrl(rawUrl, large ? 768 : 384, large ? 432 : 216);
         if (urlStr.isEmpty()) return null;
 
         Proxy proxy = buildJavaProxy(effectiveProxyUrl);
@@ -10875,6 +10820,11 @@ final class LauncherBackend
         {
             if (!sub.isDirectory()) continue;
             String name = sub.getName();
+            if (new File(sub,ModBinding.CHOICE).exists() || new File(sub,ModBinding.SOURCE).exists()) {
+                JSONObject binding=ModBinding.read(sub);
+                if ("steam".equals(binding.optString("kind"))) map.put(binding.optString("steamId"),sub);
+                continue;
+            }
             if (WS_DIGITS_RE.matcher(name).matches() && !map.containsKey(name))
             {
                 map.put(name, sub);

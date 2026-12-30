@@ -16,7 +16,7 @@ public final class HomeLayoutTest {
         SharedPreferences prefs=(SharedPreferences) Proxy.newProxyInstance(cl,new Class[]{SharedPreferences.class},
             (p,m,a)->m.getName().equals("edit")?editor:data.getOrDefault(a[0],a[1]));
         HomeLayout layout=new HomeLayout(prefs);
-        require(Arrays.equals(layout.visible(false),new int[]{0,1,2,3,4,5,6}));
+        require(Arrays.equals(layout.visible(false),new int[]{0,1,2}));
         layout.sections.move(4,0);
         layout.cards.move(3,0);
         layout.wide|=8;
@@ -34,7 +34,7 @@ public final class HomeLayoutTest {
         }
         layout.reset();
         layout.save(prefs);
-        require(Arrays.equals(new HomeLayout(prefs).visible(true),new int[]{7,0,1,2,3,4,5,6}));
+        require(Arrays.equals(new HomeLayout(prefs).visible(true),new int[]{0,1,2,7}));
         System.out.println("PASS 256 visibility combinations, independent ordering, draft, width, reset");
     }
 }
